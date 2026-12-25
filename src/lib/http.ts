@@ -18,7 +18,7 @@ export async function readBody(c: Context, required = true): Promise<Record<stri
 }
 
 export function clampWait(raw: string | undefined, fallback = 30, max = 60): number {
-  if (raw === undefined) return fallback;
+  if (raw === undefined || raw.trim() === "") return fallback;
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(0, Math.min(max, Math.floor(n)));

@@ -12,5 +12,5 @@ export class ApiError extends Error {
 }
 
 export function errorBody(e: ApiError): Record<string, unknown> {
-  return { error: e.code, message: e.message, next_step: e.nextStep, ...e.extra };
+  return { ...e.extra, error: e.code, message: e.message, next_step: e.nextStep };
 }

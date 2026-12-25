@@ -50,6 +50,17 @@ describe("domains", () => {
     expect(domainOf("No-Reply@Mail.Acme.com")).toBe("mail.acme.com");
     expect(domainOf("bad")).toBeNull();
     expect(baseDomain("a.b.acme.com")).toBe("acme.com");
+    expect(baseDomain("shop.acme.co.uk")).toBe("acme.co.uk");
+    expect(baseDomain("myapp.vercel.app")).toBe("myapp.vercel.app");
+    expect(baseDomain("evil.vercel.app")).not.toBe(baseDomain("myapp.vercel.app"));
+  });
+  it("resists url and address tricks", () => {
+    expect(normalizeDomain("https://acme.com:x@evil.io/p")).toBeNull();
+    expect(normalizeDomain("https://acme.com.evil.io")).toBe("acme.com.evil.io");
+    expect(normalizeDomain("acme.com.")).toBe("acme.com");
+    expect(domainOf("a@acme.com/evil.io")).toBeNull();
+    expect(domainOf("a@acme.com:evil.io")).toBeNull();
+    expect(domainOf("a@www.x.com")).toBe("www.x.com");
   });
 });
 
@@ -60,5 +71,6 @@ describe("http", () => {
     expect(clampWait("999")).toBe(60);
     expect(clampWait("-3")).toBe(0);
     expect(clampWait("x")).toBe(30);
+    expect(clampWait("")).toBe(30);
   });
 });
