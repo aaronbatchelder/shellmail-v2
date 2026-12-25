@@ -1,0 +1,72 @@
+// test/helpers.ts
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import worker from "../src/index";
+import { memoryOutbox } from "../src/mailer";
+
+export async function call(method: string, path: string, opts: { token?: string; body?: unknown } = {}) {
+  const headers: Record<string, string> = {};
+  if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const ctx = createExecutionContext();
+  const res = await worker.fetch(
+    new Request(`https://shellmail.test${path}`, { method, headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined }),
+    env,
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  const text = await res.text();
+  let json: any = null;
+  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: res.status, json, text, res };
+}
+
+export async function signup(email = "owner@example.com"): Promise<{ owner_key: string; agent_token: string }> {
+  memoryOutbox.length = 0;
+  await call("POST", "/v2/owners", { body: { email } });
+  const code = /\b(\d{6})\b/.exec(memoryOutbox.at(-1)!.text)![1];
+  const r = await call("POST", "/v2/owners/verify", { body: { email, code } });
+  return r.json;
+}
+
+export const pass = (domain: string) =>
+  `mx.test; dkim=pass header.d=${domain}; spf=pass smtp.mailfrom=${domain}; dmarc=pass header.from=${domain}`;
+
+export function rawEmail(o: { from: string; fromName?: string; to: string; subject: string; html?: string; text?: string; auth?: string; extraHeaders?: string[] }): string {
+  const lines: string[] = [];
+  if (o.auth) lines.push(`Authentication-Results: ${o.auth}`);
+  if (o.extraHeaders) lines.push(...o.extraHeaders);
+  lines.push(
+    `From: ${o.fromName ? `"${o.fromName}" ` : ""}<${o.from}>`,
+    `To: <${o.to}>`,
+    `Subject: ${o.subject}`,
+    `Message-ID: <${crypto.randomUUID()}@test>`,
+    "Date: Thu, 25 Dec 2026 10:00:00 +0000",
+    "MIME-Version: 1.0",
+  );
+  if (o.html !== undefined) {
+    lines.push("Content-Type: text/html; charset=utf-8", "", o.html);
+  } else {
+    lines.push("Content-Type: text/plain; charset=utf-8", "", o.text ?? "");
+  }
+  return lines.join("\r\n");
+}
+
+export async function deliver(o: Parameters<typeof rawEmail>[0]): Promise<{ rejected: string | null }> {
+  const bytes = new TextEncoder().encode(rawEmail(o));
+  let rejected: string | null = null;
+  const message = {
+    from: o.from,
+    to: o.to,
+    headers: new Headers(),
+    raw: new Response(bytes).body!,
+    rawSize: bytes.byteLength,
+    setReject(reason: string) { rejected = reason; },
+    async forward() {},
+    async reply() {},
+  } as unknown as ForwardableEmailMessage;
+  const ctx = createExecutionContext();
+  await worker.email(message, env, ctx);
+  await waitOnExecutionContext(ctx);
+  return { rejected };
+}

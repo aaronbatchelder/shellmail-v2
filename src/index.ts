@@ -1,8 +1,9 @@
+// src/index.ts
 import type { Env } from "./env";
+import { app } from "./api/router";
 
 export default {
-  async fetch(request: Request, _env: Env, _ctx: ExecutionContext): Promise<Response> {
-    if (new URL(request.url).pathname === "/health") return Response.json({ ok: true });
-    return new Response("Not found", { status: 404 });
-  },
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
+  // Stub so test helpers type-check; replaced by the real pipeline in Task 10.
+  async email(_message: ForwardableEmailMessage, _env: Env, _ctx: ExecutionContext) {},
 } satisfies ExportedHandler<Env>;

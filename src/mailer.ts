@@ -1,0 +1,34 @@
+// src/mailer.ts
+import type { Env } from "./env";
+import { ApiError } from "./lib/errors";
+
+export interface OutgoingMail {
+  to: string;
+  subject: string;
+  text: string;
+}
+
+// Test-only sink, used when MAILER_MODE is "memory".
+export const memoryOutbox: OutgoingMail[] = [];
+
+export interface Mailer {
+  send(mail: OutgoingMail): Promise<void>;
+}
+
+export function getMailer(env: Env): Mailer {
+  if (env.MAILER_MODE === "memory") {
+    return { async send(mail) { memoryOutbox.push(mail); } };
+  }
+  return {
+    async send(mail) {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ from: `ShellMail <noreply@${env.DOMAIN}>`, to: [mail.to], subject: mail.subject, text: mail.text }),
+      });
+      if (!res.ok) {
+        throw new ApiError(502, "mail_send_failed", "Could not send the code email.", "Try again in a minute.");
+      }
+    },
+  };
+}
