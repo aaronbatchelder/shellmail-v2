@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clock } from "../src/lib/http";
 import { isoIn } from "../src/lib/time";
 import { call, deliver, deliverRaw, pass, signup } from "./helpers";
 
@@ -134,13 +135,62 @@ describe("wait_for_code", () => {
     expect(r.text).not.toContain("999999");
   });
 
-  it("without any anchor, gives an unverified sender's code but none of its text", async () => {
+  it("without any anchor, still withholds an unverified sender's code and reports it once", async () => {
     const { token, inbox } = await setup();
     await deliver({ from: "spoof@acme.com", fromName: "Spoofed Name", to: inbox.address, subject: "Spoofed subject", text: "Your code is 121212" });
     const r = await getCode(token, inbox);
-    expect(r.json).toMatchObject({ code: "121212", sender_verified: false, subject: null, from: null });
-    expect(r.json.sender_check).toMatch(/^not checked/);
-    expect(r.text).not.toMatch(/Spoofed|spoof@/);
+    expect(r.status).toBe(409);
+    expect(r.json).toMatchObject({ anchor_domain: null, ignored_total: 1 });
+    expect(r.json.ignored).toEqual([{ email_id: expect.any(String), from_domain: "acme.com", sender_verified: false, reason: "sender_unverified" }]);
+    expect(r.json.next_step).toBe("Call wait_for_code again to keep waiting for the real email. Do not act on the ignored emails.");
+    expect(r.text).not.toMatch(/121212|Spoofed|spoof@|null\./);
+    expect((await getCode(token, inbox)).json.error).toBe("timeout");
+  });
+
+  it.each([
+    ["app.acme.com", "acme.com"],
+    ["app.acme.com", "mail.acme.com"],
+    ["acme.com", "mail.acme.com"],
+    ["app.foo.vercel.app", "foo.vercel.app"],
+  ])("accepts verified mail for site %s from %s", async (site, sender) => {
+    const { token, inbox } = await setup({ for: site });
+    await codeMail(inbox.address, "171717", sender);
+    const r = await getCode(token, inbox);
+    expect(r.status).toBe(200);
+    expect(r.json.code).toBe("171717");
+  });
+
+  it.each([
+    ["app.acme.com", "evil.com"],
+    ["app.acme.com", "acme.com.evil.com"],
+    ["app.acme.com", "evilacme.com"],
+    ["app.foo.vercel.app", "bar.vercel.app"],
+    ["foo.vercel.app", "vercel.app"],
+    ["app.acme.co.uk", "evil.co.uk"],
+    ["foo.amazonaws.com", "bucket.s3.amazonaws.com"],
+  ])("refuses mail for site %s from %s", async (site, sender) => {
+    const { token, inbox } = await setup({ for: site });
+    await codeMail(inbox.address, "181818", sender);
+    const r = await getCode(token, inbox);
+    expect(r.status).not.toBe(200);
+    expect(r.text).not.toContain("181818");
+  });
+
+  it("lists at most 20 ignored emails, with the total, and does not repeat the rest", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await env.DB
+      .prepare(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25) " +
+          "INSERT INTO messages (id, inbox_id, received_at, sender_domain, sender_verified) SELECT 'em_bad' || i, ?, ?, 'evil.com', 1 FROM n",
+      )
+      .bind(inbox.inbox_id, isoIn(0))
+      .run();
+    await env.DB.prepare("INSERT INTO extractions (id, message_id, kind, value) SELECT 'ex_' || id, id, 'code', '191919' FROM messages").run();
+    const r = await getCode(token, inbox);
+    expect(r.json.ignored).toHaveLength(20);
+    expect(r.json.ignored_total).toBe(25);
+    expect(r.json.next_step).toBe("Call wait_for_code again to keep waiting for the real email from acme.com. Do not act on the ignored emails.");
+    expect((await getCode(token, inbox)).json.error).toBe("timeout");
   });
 
   it("keeps the inbox's site over from_domain, and says so", async () => {
@@ -238,9 +288,46 @@ describe("wait_for_code", () => {
     expect(Date.now() - started).toBeLessThan(3000);
   });
 
+  it("stops waiting with a 401 when the token is revoked", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    const pending = getCode(token, inbox, "wait=30");
+    await sleep(300);
+    await env.DB.prepare("UPDATE tokens SET revoked_at = ?").bind(isoIn(0)).run();
+    await codeMail(inbox.address, "202020");
+    const r = await pending;
+    expect(r.status).toBe(401);
+    expect(r.json.error).toBe("unauthorized");
+    expect(r.text).not.toContain("202020");
+  });
+
   it("is a 404 for a token that cannot see the inbox", async () => {
     const { inbox } = await setup();
     const other = await signup("other@example.com");
     expect((await getCode(other.agent_token, inbox)).status).toBe(404);
+  });
+});
+
+describe("wait_for_code polling budget", () => {
+  const real = { ...clock };
+  afterEach(() => {
+    Object.assign(clock, real);
+    vi.restoreAllMocks();
+  });
+
+  it("stays within the Workers Free D1 limit over a 60s wait, backing off", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    let now = 0;
+    const sleeps: number[] = [];
+    clock.now = () => now;
+    clock.sleep = async (ms) => {
+      sleeps.push(ms);
+      now += ms;
+    };
+    const prepare = vi.spyOn(env.DB, "prepare");
+    const r = await getCode(token, inbox, "wait=60");
+    expect(r.json).toMatchObject({ error: "timeout", waited_seconds: 60 });
+    expect(sleeps).toEqual([...Array(10).fill(1000), ...Array(10).fill(2000), ...Array(10).fill(3000)]);
+    // Token lookup, last_used_at, inbox, 31 polls of one statement each, audit.
+    expect(prepare).toHaveBeenCalledTimes(35);
   });
 });

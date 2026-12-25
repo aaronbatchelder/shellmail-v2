@@ -1,9 +1,9 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { newId, randomString } from "../lib/crypto";
-import { hostMatches, normalizeDomain, registrableHost } from "../lib/domains";
+import { baseDomain, normalizeDomain, registrableHost } from "../lib/domains";
 import { ApiError } from "../lib/errors";
-import { clampWait, readBody, sleep } from "../lib/http";
+import { clampWait, clock, readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso, parseTtl } from "../lib/time";
 import { purgeInbox } from "../purge";
@@ -31,6 +31,9 @@ export function agentOf(c: Context<AppEnv>) {
   return p;
 }
 
+const inboxNotFound = () => new ApiError(404, "not_found", "No inbox with that id for this token.", "List your inboxes, or create one with create_inbox.");
+const inboxExpired = (at: string) => new ApiError(410, "inbox_expired", `This inbox expired at ${at}.`, "Create a new inbox with create_inbox.", { expired_at: at });
+
 // Anything the token may not see is a 404, so it can't learn whether another's inbox exists.
 export async function loadInbox(c: Context<AppEnv>, id: string, opts: { allowExpired?: boolean } = {}): Promise<InboxRow> {
   const p = agentOf(c);
@@ -40,10 +43,8 @@ export async function loadInbox(c: Context<AppEnv>, id: string, opts: { allowExp
         .bind(id, p.ownerId, p.tokenId, p.tokenId)
         .first<InboxRow>()
     : null;
-  if (!row) throw new ApiError(404, "not_found", "No inbox with that id for this token.", "List your inboxes, or create one with create_inbox.");
-  if (!opts.allowExpired && row.expires_at && row.expires_at <= nowIso()) {
-    throw new ApiError(410, "inbox_expired", `This inbox expired at ${row.expires_at}.`, "Create a new inbox with create_inbox.", { expired_at: row.expires_at });
-  }
+  if (!row) throw inboxNotFound();
+  if (!opts.allowExpired && row.expires_at && row.expires_at <= nowIso()) throw inboxExpired(row.expires_at);
   return row;
 }
 
@@ -146,46 +147,62 @@ export async function deleteInbox(c: Context<AppEnv>) {
 }
 
 const MESSAGE_LIMIT = 200;
-// Verified mail from the anchor domain or a subdomain of it sorts first, so no flood of other mail can
-// push it past the limit. With no anchor this is plain newest-first. Binds: inbox, anchor, limit.
-// (Not LIKE: D1 limits a LIKE pattern to 50 bytes.)
-const RECENT =
-  "FROM messages WHERE inbox_id = ?1 ORDER BY " +
-  "(?2 IS NOT NULL AND sender_verified = 1 AND sender_domain IS NOT NULL AND (sender_domain = ?2 OR substr(sender_domain, -length(?2) - 1) = '.' || ?2)) DESC, " +
-  "received_at DESC, rowid DESC LIMIT ?3";
+const MAX_IGNORED_LISTED = 20;
 
-async function loadMessages(db: D1Database, inboxId: string, anchor: string | null = null) {
-  const [m, e] = await db.batch([
-    db
-      .prepare(`SELECT id, received_at, from_address, sender_domain, sender_verified, subject, flags_json, ignored_reported_at ${RECENT}`)
-      .bind(inboxId, anchor, MESSAGE_LIMIT),
-    db
-      .prepare(`SELECT message_id, kind, value FROM extractions WHERE ignored_reason IS NULL AND message_id IN (SELECT id ${RECENT}) ORDER BY rank DESC, rowid`)
-      .bind(inboxId, anchor, MESSAGE_LIMIT),
-  ]);
-  const extractions = new Map<string, ExtractionRow[]>();
-  for (const x of e!.results as unknown as ExtractionRow[]) {
-    const list = extractions.get(x.message_id);
-    if (list) list.push(x);
-    else extractions.set(x.message_id, [x]);
-  }
-  return { messages: m!.results as unknown as MessageRow[], extractions };
+// Verified, and on the site's domain when there is one. ?5 is that domain or null. Coarser than the check in
+// waitForCode (public suffixes), which decides. (Not LIKE: D1 limits a LIKE pattern to 50 bytes.)
+const TRUSTED =
+  "(m.sender_verified = 1 AND (?5 IS NULL OR (m.sender_domain IS NOT NULL AND (m.sender_domain = ?5 OR substr(m.sender_domain, -length(?5) - 1) = '.' || ?5))))";
+
+// Everything one poll needs, as one statement, so a long wait stays within D1's per-request query limit.
+// No rows: the inbox is gone or out of scope. An inbox with no mail is one row with a null id.
+// Codes and links are loaded only for trusted mail. Trusted mail sorts first when there is a site, so no flood
+// of other mail can push it past the limit. Binds: inbox, owner, token, limit, site.
+const POLL =
+  "SELECT i.expires_at, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
+  "m.id, m.received_at, m.from_address, m.sender_domain, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
+  "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) AS has_extraction, " +
+  `CASE WHEN ${TRUSTED} THEN (SELECT json_group_array(json_object('kind', e.kind, 'value', e.value, 'rank', e.rank, 'seq', e.rowid)) ` +
+  "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
+  "FROM inboxes i LEFT JOIN messages m ON m.inbox_id = i.id " +
+  "WHERE i.id = ?1 AND i.owner_id = ?2 AND (i.created_by_token = ?3 OR i.assigned_token = ?3) AND i.deleted_at IS NULL " +
+  `ORDER BY (?5 IS NOT NULL AND ${TRUSTED}) DESC, m.received_at DESC, m.rowid DESC LIMIT ?4`;
+
+type PolledMessage = MessageRow & { has_extraction: number; extractions: string | null };
+type PollRow = { expires_at: string | null; token_ok: number } & (PolledMessage | (Omit<PolledMessage, "id"> & { id: null }));
+
+async function poll(c: Context<AppEnv>, inboxId: string, site: string | null): Promise<PolledMessage[]> {
+  const p = agentOf(c);
+  const { results } = await c.env.DB.prepare(POLL).bind(inboxId, p.ownerId, p.tokenId, MESSAGE_LIMIT, site).all<PollRow>();
+  const inbox = results[0];
+  if (!inbox) throw inboxNotFound();
+  if (!inbox.token_ok) throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", "Send Authorization: Bearer <token>.");
+  if (inbox.expires_at && inbox.expires_at <= nowIso()) throw inboxExpired(inbox.expires_at);
+  return results.filter((r): r is PollRow & PolledMessage => r.id !== null);
+}
+
+function extractionsOf(m: PolledMessage): ExtractionRow[] {
+  const rows = JSON.parse(m.extractions ?? "[]") as (ExtractionRow & { rank: number; seq: number })[];
+  return rows.sort((a, b) => b.rank - a.rank || a.seq - b.seq);
 }
 
 // Marks messages as reported and returns the ids this call marked, so concurrent calls report each once.
+// The mark is made before the response is delivered, so a 409 or 422 lost on the way is not repeated.
 async function claimReports(db: D1Database, ids: string[]): Promise<Set<string>> {
-  const now = nowIso();
-  const results = await db.batch(
-    ids.map((id) => db.prepare("UPDATE messages SET ignored_reported_at = ? WHERE id = ? AND ignored_reported_at IS NULL").bind(now, id)),
-  );
-  return new Set(ids.filter((_, i) => results[i]!.meta.changes > 0));
+  const { results } = await db
+    .prepare("UPDATE messages SET ignored_reported_at = ?1 WHERE ignored_reported_at IS NULL AND id IN (SELECT value FROM json_each(?2)) RETURNING id")
+    .bind(nowIso(), JSON.stringify(ids))
+    .all<{ id: string }>();
+  return new Set(results.map((r) => r.id));
 }
 
-// The core safety rule: with an anchor domain, a code or link is returned only from a verified sender on it.
-// Responses about any other message carry ids, domains and reasons, never its content.
+// Poll every second at first, then less often: a 60s wait is about 31 polls.
+const pollDelay = (elapsedMs: number) => (elapsedMs < 10_000 ? 1000 : elapsedMs < 30_000 ? 2000 : 3000);
+
+// The core safety rule: a code or link is returned only from a verified sender, and when there is an anchor
+// domain, only from one on that site. Responses about other mail carry ids, domains and reasons, never content.
 export async function waitForCode(c: Context<AppEnv>) {
-  const id = c.req.param("id")!;
-  let inbox = await loadInbox(c, id);
+  const inbox = await loadInbox(c, c.req.param("id")!);
   // The inbox's own site wins over from_domain, which is still checked for form.
   const param = c.req.query("from_domain");
   const fromDomain = param === undefined ? null : toSite(param);
@@ -193,40 +210,42 @@ export async function waitForCode(c: Context<AppEnv>) {
     throw new ApiError(400, "invalid_domain", "`from_domain` must be a site domain, like acme.com.", "Fix from_domain or leave it out.");
   }
   const anchor = inbox.for_domain ?? fromDomain;
+  // app.acme.com is anchored on acme.com: sites often send from the parent or a sibling subdomain.
+  const site = anchor && baseDomain(anchor);
   const overridden = inbox.for_domain && fromDomain && fromDomain !== inbox.for_domain;
   // At most 60s. This also bounds the loop when the client has gone away.
   const waitS = clampWait(c.req.query("wait"));
-  const deadline = Date.now() + waitS * 1000;
+  const started = clock.now();
+  const deadline = started + waitS * 1000;
 
   for (;;) {
-    const { messages, extractions } = await loadMessages(c.env.DB, inbox.id, anchor);
+    const messages = await poll(c, inbox.id, site);
     const ignored: { email_id: string; from_domain: string | null; sender_verified: boolean; reason: string }[] = [];
     let noCode: MessageRow | null = null;
     for (const m of messages) {
-      const view = sandboxView(m, extractions.get(m.id) ?? []);
+      // Comparing registrable domains keeps other tenants of a shared suffix out.
+      const domainOk = site === null || (m.sender_domain !== null && baseDomain(m.sender_domain) === site);
+      const trusted = m.sender_verified === 1 && domainOk;
+      const view = sandboxView(m, trusted ? extractionsOf(m) : []);
       // Mail that could not be read is never a source of codes, whatever is stored for it.
       const unreadable = view.flags.includes("unparsed") || view.flags.includes("html_unparsed");
       const code = unreadable ? null : (view.codes[0] ?? null);
       const link = unreadable ? null : (view.links[0] ?? null);
-      const domainOk = anchor !== null && m.sender_domain !== null && hostMatches(m.sender_domain, anchor);
-      const trusted = view.sender_verified && (anchor === null || domainOk);
-      if (!code && !link) {
-        if (trusted && !m.ignored_reported_at) noCode ??= m;
-        continue;
-      }
-      if (anchor === null || trusted) {
+      if (trusted && (code || link)) {
         c.set("auditDetail", { email_id: m.id });
         const { codes, links, ...message } = view;
         return c.json({
           ...message,
           code,
           link,
-          sender_check: !anchor
-            ? "not checked: create the inbox with `for` (or pass from_domain) to block lookalike domains"
-            : `passed: verified sender on ${anchor}` + (overridden ? ` (from_domain ignored: this inbox was created for ${anchor})` : ""),
+          sender_check: !site
+            ? "not checked: the sender is verified, but its domain was not compared; create the inbox with `for` (or pass from_domain) to block lookalike domains"
+            : `passed: verified sender on ${site}` + (overridden ? ` (from_domain ignored: this inbox was created for ${inbox.for_domain})` : ""),
         });
       }
-      if (!m.ignored_reported_at) {
+      if (m.ignored_reported_at) continue;
+      if (trusted) noCode ??= m;
+      else if (!unreadable && m.has_extraction) {
         ignored.push({ email_id: m.id, from_domain: m.sender_domain, sender_verified: view.sender_verified, reason: domainOk ? "sender_unverified" : "other_domain" });
       }
     }
@@ -238,9 +257,9 @@ export async function waitForCode(c: Context<AppEnv>) {
         throw new ApiError(
           409,
           "ignored_other_domain",
-          `Ignored ${report.length} email(s) with a code or link that did not come from a verified sender on ${anchor}.`,
-          "Call wait_for_code again to keep waiting for the real email. If you signed up on a different site, create a new inbox with `for` set to that site.",
-          { anchor_domain: anchor, ignored: report },
+          `Ignored ${report.length} email(s) with a code or link that did not come from a verified sender${anchor ? ` on ${site}` : ""}.`,
+          `Call wait_for_code again to keep waiting for the real email${anchor ? ` from ${anchor}` : ""}. Do not act on the ignored emails.`,
+          { anchor_domain: anchor, ignored: report.slice(0, MAX_IGNORED_LISTED), ignored_total: report.length },
         );
       }
     }
@@ -253,8 +272,8 @@ export async function waitForCode(c: Context<AppEnv>) {
         { email_id: noCode.id, from_domain: noCode.sender_domain },
       );
     }
-    const left = deadline - Date.now();
-    if (left <= 0) {
+    const now = clock.now();
+    if (now >= deadline) {
       throw new ApiError(
         408,
         "timeout",
@@ -263,8 +282,6 @@ export async function waitForCode(c: Context<AppEnv>) {
         { waited_seconds: waitS, emails_received: messages.length },
       );
     }
-    await sleep(Math.min(1000, left));
-    // Throws 404 or 410 if the inbox was deleted or expired during the wait.
-    inbox = await loadInbox(c, id);
+    await clock.sleep(Math.min(pollDelay(now - started), deadline - now));
   }
 }
