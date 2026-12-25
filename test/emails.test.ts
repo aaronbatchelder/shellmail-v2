@@ -226,6 +226,38 @@ describe("list_emails narrowing and paging", () => {
   });
 });
 
+describe("walking forward with after", () => {
+  it.each(["", "&trusted_only=true"])("visits all 120 later messages exactly once (%j)", async (extra) => {
+    const { token, inbox } = await setup();
+    await mail(inbox.address, "Start");
+    let cursor: string = (await list(token, inbox)).json.latest_email_id;
+    await flood(inbox.inbox_id, 120);
+    const seen: string[] = [];
+    const pages: [number, boolean][] = [];
+    for (let i = 0; i < 5; i++) {
+      const r = (await list(token, inbox, `after=${cursor}${extra}`)).json;
+      pages.push([r.emails.length, r.has_more]);
+      if (!r.emails.length) break;
+      seen.push(...r.emails.map((e: any) => e.email_id));
+      cursor = r.latest_email_id;
+    }
+    expect(pages).toEqual([[50, true], [50, true], [20, false], [0, false]]);
+    expect(seen).toHaveLength(120);
+    expect(new Set(seen)).toEqual(new Set(Array.from({ length: 120 }, (_, i) => `em_junk${i + 1}`)));
+  });
+
+  it("takes the oldest page after the cursor, listed newest first", async () => {
+    const { token, inbox } = await setup();
+    await mail(inbox.address, "Start");
+    const start = (await list(token, inbox)).json.latest_email_id;
+    await flood(inbox.inbox_id, 60);
+    const r = (await list(token, inbox, `after=${start}`)).json;
+    expect(r.emails[0].email_id).toBe("em_junk50");
+    expect(r.emails[49].email_id).toBe("em_junk1");
+    expect(r.latest_email_id).toBe("em_junk50");
+  });
+});
+
 describe("wait_for_email", () => {
   const real = { ...clock };
   afterEach(() => {

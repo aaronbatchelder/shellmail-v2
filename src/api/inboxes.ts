@@ -178,6 +178,8 @@ const NEWEST = "m.received_at DESC, m.rowid DESC";
 const POLL_TRUSTED_FIRST = pollSql(`${TRUSTED} DESC, ${NEWEST}`);
 // For list_emails: plain newest first, read off the (inbox_id, received_at) index.
 const POLL_NEWEST = pollSql(NEWEST);
+// For list_emails with `after`: the oldest arrivals past the cursor, so that paging forward skips nothing.
+const POLL_NEXT = pollSql("m.rowid ASC");
 
 type PolledMessage = MessageRow & { arrival: number; has_extraction: number; extractions: string | null };
 type PollRow = { expires_at: string | null; token_ok: number } & (PolledMessage | (Omit<PolledMessage, "id"> & { id: null }));
@@ -320,7 +322,7 @@ export async function waitForCode(c: Context<AppEnv>) {
 const LIST_LIMIT = 50;
 
 // list_emails, and wait_for_email when `wait` is given: the same trust rule as wait_for_code, applied to each
-// message. Newest first; with `after`, only mail that arrived later. `trusted_only=true` leaves out mail that
+// message. Listed newest first. Without `after`, the newest page; with it, the next page of later arrivals. `trusted_only=true` leaves out mail that
 // fails the rule (without an anchor, any verified sender passes it). `latest_email_id` is the latest arrival
 // returned, which need not sort first: it is what to pass as the next `after`.
 export async function listEmails(c: Context<AppEnv>) {
@@ -339,9 +341,12 @@ export async function listEmails(c: Context<AppEnv>) {
 
   for (;;) {
     // One more than is returned, to know whether there is more.
-    const found = await poll(c, inbox.id, site, { sql: POLL_NEWEST, limit: LIST_LIMIT + 1, afterRow, trustedOnly });
+    const sql = afterRow === null ? POLL_NEWEST : POLL_NEXT;
+    const found = await poll(c, inbox.id, site, { sql, limit: LIST_LIMIT + 1, afterRow, trustedOnly });
     const listed = found
       .slice(0, LIST_LIMIT)
+      // POLL_NEXT picks its page by arrival; this puts it in listing order, ties going to the later arrival.
+      .sort((a, b) => b.received_at.localeCompare(a.received_at) || b.arrival - a.arrival)
       .map((m) => ({ m, reason: isUnreadable(m) ? ("unparsed" as const) : senderProblem(m, site) }))
       // The query's check is coarser than senderProblem, which decides.
       .filter(({ reason }) => !trustedOnly || !reason);
