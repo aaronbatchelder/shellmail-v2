@@ -21,13 +21,22 @@ export function getMailer(env: Env): Mailer {
   }
   return {
     async send(mail) {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: `ShellMail <noreply@${env.DOMAIN}>`, to: [mail.to], subject: mail.subject, text: mail.text }),
-      });
+      const failed = new ApiError(502, "mail_send_failed", "Could not send the code email.", "Try again in a minute.");
+      let res: Response;
+      try {
+        res = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ from: `ShellMail <noreply@${env.DOMAIN}>`, to: [mail.to], subject: mail.subject, text: mail.text }),
+        });
+      } catch (err) {
+        console.error("mail_send_failed", "network", String(err));
+        throw failed;
+      }
       if (!res.ok) {
-        throw new ApiError(502, "mail_send_failed", "Could not send the code email.", "Try again in a minute.");
+        // Status only: the response body and our request can both carry the code or address.
+        console.error("mail_send_failed", res.status);
+        throw failed;
       }
     },
   };

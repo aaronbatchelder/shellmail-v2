@@ -1,0 +1,131 @@
+// src/api/owners.ts
+import type { Context } from "hono";
+import type { AppEnv } from "./app";
+import { audit } from "../audit";
+import { getMailer } from "../mailer";
+import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/crypto";
+import { ApiError } from "../lib/errors";
+import { readBody } from "../lib/http";
+import { HOUR, checkRate } from "../lib/ratelimit";
+import { isoIn, nowIso } from "../lib/time";
+
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,253}\.[a-z]{2,63}$/;
+const INTENDED_USES = ["codes", "reading", "sending"] as const;
+type Purpose = "signup" | "recover";
+
+function normEmail(v: unknown): string {
+  const email = typeof v === "string" ? v.trim().toLowerCase() : "";
+  if (!EMAIL_RE.test(email)) throw new ApiError(400, "invalid_email", "That is not a valid email address.", "Send {\"email\": \"you@example.com\"}.");
+  return email;
+}
+
+async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
+  // IP first, so a blocked IP cannot go on using up other people's per-email allowance.
+  await checkRate(c.env.DB, `code-ip:${c.req.header("CF-Connecting-IP") ?? "unknown"}`, 20, HOUR);
+  await checkRate(c.env.DB, `code:${email}`, 5, HOUR);
+}
+
+async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): Promise<void> {
+  const code = randomCode6();
+  await c.env.DB
+    .prepare(
+      "INSERT INTO owner_codes (email, purpose, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, 0) " +
+        "ON CONFLICT(email, purpose) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0",
+    )
+    .bind(email, purpose, await sha256Hex(code), isoIn(15 * 60_000))
+    .run();
+  const what = purpose === "signup" ? "setup" : "recovery";
+  await getMailer(c.env).send({
+    to: email,
+    subject: `Your ShellMail ${what} code`,
+    text: `Your ShellMail ${what} code is ${code}. It expires in 15 minutes. If you did not ask for this, ignore this email.`,
+  });
+}
+
+async function ownerIdFor(db: D1Database, email: string): Promise<string | null> {
+  const row = await db.prepare("SELECT id FROM owners WHERE email = ?").bind(email).first<{ id: string }>();
+  return row?.id ?? null;
+}
+
+export async function createOwner(c: Context<AppEnv>) {
+  const body = await readBody(c);
+  const email = normEmail(body.email);
+  await rateLimitCodes(c, email);
+  const existing = await ownerIdFor(c.env.DB, email);
+  const purpose: Purpose = existing ? "recover" : "signup";
+  await issueCode(c, email, purpose);
+  return c.json(
+    {
+      status: "code_sent",
+      purpose,
+      message: existing ? "This email already has a ShellMail account, so we sent a recovery code." : "We sent a 6-digit code to that email.",
+      next_step: "POST /v2/owners/verify with the email and the code.",
+    },
+    202,
+  );
+}
+
+export async function recoverOwner(c: Context<AppEnv>) {
+  const body = await readBody(c);
+  const email = normEmail(body.email);
+  await rateLimitCodes(c, email);
+  // Runs after the response, so neither timing nor a mail failure shows whether the account exists.
+  c.executionCtx.waitUntil(
+    (async () => {
+      if (await ownerIdFor(c.env.DB, email)) await issueCode(c, email, "recover");
+    })().catch((err) => console.error("recover_code_failed", err)),
+  );
+  return c.json({ status: "code_sent_if_account_exists", next_step: "POST /v2/owners/verify with the email and the code." }, 202);
+}
+
+export async function verifyOwner(c: Context<AppEnv>) {
+  const body = await readBody(c);
+  const email = normEmail(body.email);
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  const intended = INTENDED_USES.find((u) => u === body.intended_use) ?? null;
+  const invalid = new ApiError(400, "invalid_code", "That code is wrong, expired, or was guessed too many times.", "Request a new code with POST /v2/owners.");
+
+  // Spend an attempt before comparing, in one statement, so parallel guesses cannot pass the limit of 5.
+  const now = nowIso();
+  const live = await c.env.DB
+    .prepare("UPDATE owner_codes SET attempts = attempts + 1 WHERE email = ? AND expires_at > ? AND attempts < 5 RETURNING code_hash")
+    .bind(email, now)
+    .all<{ code_hash: string }>();
+  if (!/^\d{6}$/.test(code)) throw invalid;
+  const hash = await sha256Hex(code);
+  const hit = live.results.find((r) => safeEqual(r.code_hash, hash));
+  if (!hit) throw invalid;
+  // Only the request that deletes the row may use the code.
+  const claimed = await c.env.DB.prepare("DELETE FROM owner_codes WHERE email = ? AND code_hash = ?").bind(email, hit.code_hash).run();
+  if (!claimed.meta.changes) throw invalid;
+  await c.env.DB.prepare("DELETE FROM owner_codes WHERE email = ?").bind(email).run();
+
+  const ownerKey = newSecret("smo");
+  const ownerKeyHash = await sha256Hex(ownerKey);
+  const existing = await ownerIdFor(c.env.DB, email);
+
+  if (existing) {
+    await c.env.DB.prepare("UPDATE owners SET owner_key_hash = ? WHERE id = ?").bind(ownerKeyHash, existing).run();
+    await audit(c.env.DB, { ownerId: existing, action: "owner.recover", result: "ok" });
+    return c.json({ owner_key: ownerKey, message: "New owner key issued. The old one no longer works. Agent tokens are unchanged." });
+  }
+
+  const ownerId = newId("own");
+  const agentToken = newSecret("sma");
+  const tokenId = newId("tok");
+  await c.env.DB.batch([
+    c.env.DB
+      .prepare("INSERT INTO owners (id, email, email_verified_at, owner_key_hash, intended_use, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(ownerId, email, now, ownerKeyHash, intended, now),
+    c.env.DB
+      .prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, label, created_at) VALUES (?, ?, ?, 'sandbox', 'default', ?)")
+      .bind(tokenId, ownerId, await sha256Hex(agentToken), now),
+  ]);
+  await audit(c.env.DB, { ownerId, action: "owner.signup", result: "ok", detail: { intended_use: intended } });
+
+  const note =
+    intended === "reading" || intended === "sending"
+      ? "Reading and sending profiles are coming in a later release. Your first token is Sandbox: verification codes and links only."
+      : undefined;
+  return c.json({ owner_key: ownerKey, agent_token: agentToken, profile: "sandbox", ...(note ? { note } : {}) });
+}
