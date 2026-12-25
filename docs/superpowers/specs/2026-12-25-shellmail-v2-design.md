@@ -61,7 +61,7 @@ A Full token calling v2 Reader endpoints gets the labelled view regardless of `r
 - Policy is deny-by-default. Each endpoint and MCP tool declares the profiles that may call it; anything undeclared is refused.
 - MCP `tools/list` returns only the tools the token's profile allows.
 - REST calls outside the profile return `not_in_profile` (403) naming the profile that would allow it.
-- Every refusal is written to the audit log.
+- Every refusal of a known owner or agent is written to the audit log. Requests with no valid credential belong to no owner; they go to the Worker logs instead, so strangers cannot grow the database.
 
 ## 5. Inboxes
 
