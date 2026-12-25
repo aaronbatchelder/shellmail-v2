@@ -31,7 +31,7 @@ export function mergeSettings(current: OwnerSettings, patch: Record<string, unkn
       case "default_ttl":
       case "max_ttl":
         if (typeof v !== "string" || parseTtl(v) === null) throw bad(k, "use a duration like 30m, 24h or 7d");
-        next[k] = v;
+        next[k] = v.trim();
         break;
       case "allow_keep":
       case "discard_bodies":

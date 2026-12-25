@@ -28,6 +28,14 @@ describe("authenticate", () => {
     expect(await authenticate(env.DB, "Bearer sma_wrong")).toEqual({ kind: "invalid" });
   });
 
+  it("rejects malformed headers and cross-prefixed secrets", async () => {
+    const { agentToken } = await seed();
+    for (const h of ["Basic abc", agentToken, "Bearer a b", "Bearer xyz_abc", "Bearer smo_wrong", `Bearer smo_${agentToken.slice(4)}`]) {
+      expect(await authenticate(env.DB, h), h).toEqual({ kind: "invalid" });
+    }
+    expect((await authenticate(env.DB, `bearer ${agentToken}`)).kind).toBe("agent");
+  });
+
   it("rejects revoked tokens", async () => {
     const { agentToken } = await seed();
     await env.DB.prepare("UPDATE tokens SET revoked_at = '2026-02-01' WHERE id = 'tok_1'").run();
@@ -53,6 +61,10 @@ describe("authorize", () => {
   it("denies an unrecognised profile", () => {
     const bogus = { ...sandbox, profile: "admin" as unknown as "sandbox" };
     expect(codeOf(() => authorize({ auth: "agent", minProfile: "sandbox" }, bogus))).toBe("not_in_profile");
+  });
+
+  it("denies unknown rule kinds", () => {
+    expect(codeOf(() => authorize({ auth: "mystery" } as never, owner))).toBe("forbidden");
   });
 
   it("has a rule for every phase 1 route", () => {

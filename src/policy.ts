@@ -35,7 +35,7 @@ export type Principal =
 
 export async function authenticate(db: D1Database, header: string | undefined): Promise<Principal> {
   if (!header) return { kind: "anonymous" };
-  const m = /^Bearer\s+(\S+)$/.exec(header.trim());
+  const m = /^Bearer\s+(\S+)$/i.exec(header.trim());
   if (!m) return { kind: "invalid" };
   const secret = m[1];
   const hash = await sha256Hex(secret);
@@ -71,5 +71,9 @@ export function authorize(rule: RouteRule, p: Principal): void {
     if (!(RANK[p.profile] >= RANK[rule.minProfile])) {
       throw new ApiError(403, "not_in_profile", `This tool needs the ${rule.minProfile} profile; this token has ${p.profile}.`, "Ask your owner to change this token's profile.", { required_profile: rule.minProfile });
     }
+    return;
   }
+  if (rule.auth === "owner") return;
+  // Any other rule kind is denied, so adding a new kind can't open a route by accident.
+  throw new ApiError(403, "forbidden", "This endpoint is not available.", "Check the API documentation.");
 }
