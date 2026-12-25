@@ -46,6 +46,8 @@ If `POST /v2/owners` gets an email that already belongs to an owner (including a
 
 A Full token calling v2 Reader endpoints gets the labelled view regardless of `reader_mode`; raw access stays on v1 paths.
 
+**Profile choice at setup:** `setup` asks "What will your agent use email for?" with three options: (1) verification codes and links (recommended, Sandbox), (2) reading emails (Reader), (3) reading and sending (Full). The first agent token gets the chosen profile; the answer is recorded (aggregate counts only) to learn which use cases people need. Until Reader ships (phase 3), option 2 explains it is coming and offers Sandbox or Full.
+
 **Reader mode** is a per-token setting chosen by the owner: `labelled` (default) or `quarantine`. In `quarantine`, `read_email` returns metadata only and `ask_email` exists; in `labelled`, `ask_email` does not exist.
 
 | Profile | Tools | What the agent sees |
@@ -209,4 +211,4 @@ Each phase gets its own implementation plan:
 ## 15. Open questions
 
 - Which model runs the quarantined reader and monitor (accuracy vs cost); decided in phase 3.
-- `npx shellmail@2 setup` UX for agent-first installs, where the agent runs setup but the code goes to the human's email; decided in phase 4.
+- `npx shellmail@2 setup` details for agent-first installs, where the agent runs setup but the code goes to the human's email; decided in phase 4.
