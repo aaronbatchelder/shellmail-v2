@@ -14,9 +14,13 @@ const BUDGET_MS = 20_000;
 const MAX_INBOXES = 200;
 const OWNER_PAGE = 200;
 const AUDIT_BATCH = 5000;
+const AUDIT_QUERIES = 50;
+// R2 or D1 is probably down: stop, and try again next run.
+const MAX_FAILURES_IN_A_ROW = 5;
 
 export interface RetentionSummary {
   inboxes_purged: number;
+  inboxes_failed: number;
   codes_deleted: number;
   rate_events_deleted: number;
   audit_deleted: number;
@@ -28,67 +32,101 @@ async function deleted(stmt: D1PreparedStatement): Promise<number> {
   return (await stmt.run()).meta.changes;
 }
 
-// Deletes one batch at a time until nothing matches or time runs out.
-async function deleteAudit(db: D1Database, where: string, args: unknown[], deadline: number, summary: RetentionSummary): Promise<void> {
-  const stmt = db.prepare(`DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log WHERE ${where} LIMIT ${AUDIT_BATCH})`).bind(...args);
-  let n = AUDIT_BATCH;
-  while (n === AUDIT_BATCH && Date.now() < deadline) {
-    n = await deleted(stmt);
-    summary.audit_deleted += n;
+const cutoff = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+
+// An owner's audit retention in days, or null if their stored settings can't be read.
+// Nothing is deleted on a guess: a bad value could otherwise wipe the whole log.
+function retentionDays(json: string | null): number | null {
+  try {
+    const days = readSettings(json).audit_retention_days;
+    return Number.isInteger(days) && days > 0 ? days : null;
+  } catch {
+    return null;
   }
 }
 
-const cutoff = (days: number) => new Date(Date.now() - days * DAY).toISOString();
-
 // Each owner sets how long their audit log is kept. Owners are read a page at a time,
-// and those in a page with the same setting share one delete.
-async function pruneAudit(db: D1Database, deadline: number, summary: RetentionSummary): Promise<void> {
-  await deleteAudit(db, "owner_id IS NULL AND ts < ?", [cutoff(DEFAULT_SETTINGS.audit_retention_days)], deadline, summary);
-  let after = "";
-  while (Date.now() < deadline) {
-    const page = await db
-      .prepare("SELECT id, settings_json FROM owners WHERE id > ? ORDER BY id LIMIT ?")
-      .bind(after, OWNER_PAGE)
-      .all<{ id: string; settings_json: string | null }>();
-    const byDays = new Map<number, string[]>();
-    for (const o of page.results) {
-      const days = readSettings(o.settings_json).audit_retention_days;
-      byDays.set(days, [...(byDays.get(days) ?? []), o.id]);
+// and those in a page with the same setting share one delete. The walk starts at a random
+// owner and wraps around, so a run that is cut short doesn't always leave out the same ones.
+async function pruneAudit(db: D1Database, maxQueries: number, deadline: number, summary: RetentionSummary): Promise<void> {
+  let queries = 0;
+  const allowed = () => queries < maxQueries && Date.now() < deadline && ++queries > 0;
+
+  // Deletes one batch at a time until nothing matches.
+  const prune = async (where: string, ...args: unknown[]) => {
+    const stmt = db.prepare(`DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log WHERE ${where} LIMIT ${AUDIT_BATCH})`).bind(...args);
+    let n = AUDIT_BATCH;
+    while (n === AUDIT_BATCH && allowed()) {
+      n = await deleted(stmt);
+      summary.audit_deleted += n;
     }
-    for (const [days, ids] of byDays) {
-      await deleteAudit(db, "owner_id IN (SELECT value FROM json_each(?)) AND ts < ?", [JSON.stringify(ids), cutoff(days)], deadline, summary);
+  };
+
+  await prune("owner_id IS NULL AND ts < ?", cutoff(DEFAULT_SETTINGS.audit_retention_days));
+  if (!allowed()) return;
+  const start = await db.prepare("SELECT id FROM owners ORDER BY random() LIMIT 1").first<string>("id");
+  if (start === null) return;
+
+  // After the starting point to the end, then from the beginning up to and including it.
+  for (const [from, to] of [[start, "\u{10FFFF}"], ["", start]] as const) {
+    let after: string = from;
+    while (allowed()) {
+      const page = await db
+        .prepare("SELECT id, settings_json FROM owners WHERE id > ? AND id <= ? ORDER BY id LIMIT ?")
+        .bind(after, to, OWNER_PAGE)
+        .all<{ id: string; settings_json: string | null }>();
+      const byDays = new Map<number, string[]>();
+      for (const o of page.results) {
+        const days = retentionDays(o.settings_json);
+        if (days === null) console.error("retention_bad_settings", JSON.stringify({ owner_id: o.id }));
+        else byDays.set(days, [...(byDays.get(days) ?? []), o.id]);
+      }
+      for (const [days, ids] of byDays) {
+        await prune("owner_id IN (SELECT value FROM json_each(?)) AND ts < ?", JSON.stringify(ids), cutoff(days));
+      }
+      if (page.results.length < OWNER_PAGE) break;
+      after = page.results.at(-1)!.id;
     }
-    if (page.results.length < OWNER_PAGE) return;
-    after = page.results.at(-1)!.id;
   }
+}
+
+function inboxLimit(value: string | undefined): number {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, MAX_INBOXES) : MAX_INBOXES;
 }
 
 // Expired inboxes, plus deleted ones that still hold mail because a late purge failed.
+// The second branch starts from messages (CROSS JOIN fixes the order), as deleted inboxes pile up forever.
 // Random order, so inboxes that keep failing can't hold back the others run after run.
-async function purgeInboxes(env: Env, max: number, deadline: number, summary: RetentionSummary): Promise<void> {
+async function purgeInboxes(env: Env, deadline: number, summary: RetentionSummary): Promise<void> {
   const due = await env.DB
     .prepare(
       "SELECT id FROM (" +
         "SELECT id FROM inboxes WHERE deleted_at IS NULL AND expires_at <= ? " +
-        "UNION SELECT i.id FROM inboxes i JOIN messages m ON m.inbox_id = i.id WHERE i.deleted_at IS NOT NULL" +
+        "UNION ALL " +
+        "SELECT DISTINCT m.inbox_id AS id FROM messages m CROSS JOIN inboxes i ON i.id = m.inbox_id WHERE i.deleted_at IS NOT NULL" +
         ") ORDER BY random() LIMIT ?",
     )
-    .bind(nowIso(), max)
+    .bind(nowIso(), inboxLimit(env.RETENTION_MAX_INBOXES))
     .all<{ id: string }>();
+  let failuresInARow = 0;
   for (const { id } of due.results) {
-    if (Date.now() >= deadline) return;
+    if (Date.now() >= deadline || failuresInARow >= MAX_FAILURES_IN_A_ROW) return;
     try {
       await purgeInbox(env, id);
       summary.inboxes_purged++;
+      failuresInARow = 0;
     } catch (error) {
+      summary.inboxes_failed++;
+      failuresInARow++;
       console.error("retention_purge_failed", JSON.stringify({ inbox_id: id, error: errorName(error) }));
     }
   }
 }
 
-export async function runRetention(env: Env, { budgetMs = BUDGET_MS, maxInboxes = MAX_INBOXES } = {}): Promise<RetentionSummary> {
+export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQueries = AUDIT_QUERIES } = {}): Promise<RetentionSummary> {
   const start = Date.now();
-  const summary: RetentionSummary = { inboxes_purged: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 };
+  const summary: RetentionSummary = { inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 };
   // One failing step must not stop the others.
   const step = async (name: string, run: () => Promise<void>) => {
     try {
@@ -106,8 +144,8 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, maxInboxes 
     summary.rate_events_deleted = await deleted(env.DB.prepare("DELETE FROM rate_events WHERE ts < ?").bind(before));
   });
   // Audit goes before the purges, which can use up the query allowance, but gets only a quarter of the time.
-  await step("audit", () => pruneAudit(env.DB, start + budgetMs / 4, summary));
-  await step("inboxes", () => purgeInboxes(env, maxInboxes, start + budgetMs, summary));
+  await step("audit", () => pruneAudit(env.DB, auditQueries, start + budgetMs / 4, summary));
+  await step("inboxes", () => purgeInboxes(env, start + budgetMs, summary));
 
   console.log("retention_run", JSON.stringify(summary));
   return summary;

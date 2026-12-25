@@ -43,7 +43,7 @@ it("purges expired inboxes, old codes, rate events and old audit entries", async
 
   const summary = await runRetention(env);
 
-  expect(summary).toEqual({ inboxes_purged: 1, codes_deleted: 1, rate_events_deleted: 1, audit_deleted: 1 });
+  expect(summary).toEqual({ inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 1, rate_events_deleted: 1, audit_deleted: 1 });
   expect((await env.DB.prepare("SELECT deleted_at FROM inboxes WHERE id = ?").bind(inbox.inbox_id).first<any>()).deleted_at).toBeTruthy();
   expect(await env.MAIL.head(key)).toBeNull();
   expect(await env.MAIL.head(keptKey)).not.toBeNull();
@@ -55,12 +55,13 @@ it("purges expired inboxes, old codes, rate events and old audit entries", async
   expect(await count("audit_log WHERE action = 'owner.signup'")).toBe(1);
 
   // Running again finds nothing left to do.
-  expect(await runRetention(env)).toEqual({ inboxes_purged: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 });
+  expect(await runRetention(env)).toEqual({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 });
 });
 
 it("finishes purging a deleted inbox that still holds mail", async () => {
   const { agent_token } = await signup();
   const inbox = await createInbox(agent_token);
+  await mail(inbox.address);
   await mail(inbox.address);
   const key = await keyOf(inbox.inbox_id);
   // What a failed late purge leaves behind.
@@ -139,13 +140,124 @@ it("carries on when one inbox fails, logging only its id and the error name", as
   expect((await runRetention(env)).inboxes_purged).toBe(1);
 });
 
-it("leaves the rest for the next run when the inbox limit or time budget is reached", async () => {
-  const { agent_token } = await signup();
-  for (let i = 0; i < 3; i++) await expire((await createInbox(agent_token)).inbox_id);
+// Expired inboxes with no mail, written directly: the API would rate limit this many.
+const addExpiredInboxes = async (n: number) => {
+  await addOwner("bulk").run();
+  await env.DB.batch(
+    Array.from({ length: n }, (_, i) =>
+      env.DB
+        .prepare("INSERT INTO inboxes (id, owner_id, address, expires_at, created_at) VALUES (?1, 'bulk', ?1, '2000-01-01', '2000-01-01')")
+        .bind(`in_${i}`),
+    ),
+  );
+};
 
+it("leaves a live inbox and its mail alone", async () => {
+  const { agent_token } = await signup();
+  const inbox = await createInbox(agent_token);
+  await mail(inbox.address);
+  const key = await keyOf(inbox.inbox_id);
+
+  expect((await runRetention(env)).inboxes_purged).toBe(0);
+
+  const row = await env.DB.prepare("SELECT deleted_at, expires_at FROM inboxes WHERE id = ?").bind(inbox.inbox_id).first<any>();
+  expect(row.deleted_at).toBeNull();
+  expect(row.expires_at > new Date().toISOString()).toBe(true);
+  expect(await count("messages WHERE inbox_id = ?", inbox.inbox_id)).toBe(1);
+  expect(await env.MAIL.head(key)).not.toBeNull();
+});
+
+// An R2 binding whose list fails on the calls `fails` picks. A purge of an empty inbox lists once.
+const flakyMail = (fails: (call: number) => boolean) => {
+  let calls = 0;
+  const list = vi.fn(async (o: R2ListOptions) => {
+    if (fails(++calls)) throw new TypeError("down");
+    return env.MAIL.list(o);
+  });
+  return { list, delete: (keys: string[]) => env.MAIL.delete(keys) };
+};
+
+it("stops purging after 5 failures in a row", async () => {
+  await addExpiredInboxes(8);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const store = flakyMail(() => true);
+  const summary = await runRetention({ ...env, MAIL: store as unknown as R2Bucket });
+  expect(summary).toMatchObject({ inboxes_purged: 0, inboxes_failed: 5 });
+  expect(store.list).toHaveBeenCalledTimes(5);
+});
+
+it("starts the failure count again after a success", async () => {
+  await addExpiredInboxes(10);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const store = flakyMail((n) => n % 5 !== 0);
+  const summary = await runRetention({ ...env, MAIL: store as unknown as R2Bucket });
+  expect(summary).toMatchObject({ inboxes_purged: 2, inboxes_failed: 8 });
+});
+
+it("leaves the rest for the next run when the inbox limit or time budget is reached", async () => {
+  await addExpiredInboxes(3);
   expect((await runRetention(env, { budgetMs: 0 })).inboxes_purged).toBe(0);
-  expect((await runRetention(env, { maxInboxes: 2 })).inboxes_purged).toBe(2);
-  expect((await runRetention(env, { maxInboxes: 2 })).inboxes_purged).toBe(1);
+  const limited = { ...env, RETENTION_MAX_INBOXES: "2" };
+  expect((await runRetention(limited)).inboxes_purged).toBe(2);
+  expect((await runRetention(limited)).inboxes_purged).toBe(1);
+});
+
+it.each(["", "0", "-1", "2.5", "lots"])("ignores RETENTION_MAX_INBOXES=%j", async (value) => {
+  await addExpiredInboxes(3);
+  expect((await runRetention({ ...env, RETENTION_MAX_INBOXES: value })).inboxes_purged).toBe(3);
+});
+
+it("never purges more than 200 inboxes in a run", async () => {
+  await addExpiredInboxes(201);
+  expect((await runRetention({ ...env, RETENTION_MAX_INBOXES: "9999" })).inboxes_purged).toBe(200);
+});
+
+it("has an index for finding due inboxes", async () => {
+  expect(await count("sqlite_master WHERE type = 'index' AND name = 'idx_inboxes_due'")).toBe(1);
+});
+
+it("deletes more audit rows than fit in one batch", async () => {
+  await env.DB.batch([
+    addOwner("busy"),
+    env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12001) " +
+        "INSERT INTO audit_log (ts, owner_id, action, result) SELECT '2000-01-01', 'busy', 'gone', 'ok' FROM n",
+    ),
+  ]);
+  expect((await runRetention(env)).audit_deleted).toBe(12001);
+});
+
+it("skips an owner with unreadable settings and prunes the others", async () => {
+  await env.DB.batch([
+    addOwner("ok"),
+    addOwner("garbled"),
+    addOwner("wrong", { audit_retention_days: "soon" }),
+    addOwner("negative", { audit_retention_days: -5 }),
+    env.DB.prepare("UPDATE owners SET settings_json = '{secret' WHERE id = 'garbled'"),
+    ...["ok", "garbled", "wrong", "negative"].map((id) => addAudit(id, "old", "2000-01-01")),
+  ]);
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  expect((await runRetention(env)).audit_deleted).toBe(1);
+
+  expect(await count("audit_log WHERE owner_id = 'ok'")).toBe(0);
+  expect(logged.mock.calls.sort()).toEqual(
+    ["garbled", "negative", "wrong"].map((id) => ["retention_bad_settings", JSON.stringify({ owner_id: id })]),
+  );
+});
+
+it("limits the queries spent on audit, and still reaches every owner over several runs", async () => {
+  const stmts = [];
+  for (let i = 0; i < 450; i++) {
+    const id = `ow_${String(i).padStart(3, "0")}`;
+    stmts.push(addOwner(id), addAudit(id, "gone", "2000-01-01"));
+  }
+  await env.DB.batch(stmts);
+  // Six queries: ownerless rows, the starting point, then two pages of owners and their deletes.
+  // That is the fewest that lets a run wrap around to the first owners.
+  expect((await runRetention(env, { auditQueries: 6 })).audit_deleted).toBeLessThanOrEqual(400);
+  for (let run = 0; run < 60 && (await count("audit_log")) > 0; run++) await runRetention(env, { auditQueries: 6 });
+  expect(await count("audit_log")).toBe(0);
 });
 
 it("runs from the scheduled handler and logs counts only", async () => {
@@ -156,5 +268,5 @@ it("runs from the scheduled handler and logs counts only", async () => {
   await waitOnExecutionContext(ctx);
 
   expect(await count("rate_events")).toBe(0);
-  expect(logged).toHaveBeenCalledWith("retention_run", JSON.stringify({ inboxes_purged: 0, codes_deleted: 0, rate_events_deleted: 1, audit_deleted: 0 }));
+  expect(logged).toHaveBeenCalledWith("retention_run", JSON.stringify({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 1, audit_deleted: 0 }));
 });
