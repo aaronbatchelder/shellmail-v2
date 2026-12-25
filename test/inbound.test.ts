@@ -230,7 +230,7 @@ describe("inbound storage failures", () => {
     const logs = captureLogs();
     const inbox = await makeInbox();
     await env.DB.prepare(`CREATE TRIGGER fail_insert BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT, 'boom'); END`).run();
-    await expect(send(inbox.address)).rejects.toThrow("boom");
+    await expect(send(inbox.address)).rejects.toThrow(/^inbound_transient_failure: /);
     expect(await stored()).toEqual([]);
     expect(await count("messages")).toBe(0);
     expect(await count("audit_log")).toBe(0);
@@ -243,7 +243,7 @@ describe("inbound storage failures", () => {
     const inbox = await makeInbox();
     await env.DB.prepare("CREATE TRIGGER fail_insert BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'boom'); END").run();
     vi.spyOn(env.MAIL, "delete").mockRejectedValue(new Error("r2 down"));
-    await expect(send(inbox.address)).rejects.toThrow("boom");
+    await expect(send(inbox.address)).rejects.toThrow(/^inbound_transient_failure: /);
     expect(logs.join("\n")).toContain("email_orphan");
   });
 
@@ -251,7 +251,7 @@ describe("inbound storage failures", () => {
     captureLogs();
     const inbox = await makeInbox();
     vi.spyOn(env.MAIL, "put").mockRejectedValue(new Error("r2 down"));
-    await expect(send(inbox.address)).rejects.toThrow("r2 down");
+    await expect(send(inbox.address)).rejects.toThrow(/^inbound_transient_failure: /);
     expect(await count("messages")).toBe(0);
   });
 

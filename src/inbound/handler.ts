@@ -189,6 +189,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
         console.error("email_orphan", JSON.stringify({ r2_key: r2Key, error: errorName(cleanup) }));
       }
     }
-    throw error;
+    // Content-free: Cloudflare records the message of an uncaught error. No `cause`, for the same reason.
+    throw new Error(`inbound_transient_failure: ${errorName(error)}`);
   }
 }
