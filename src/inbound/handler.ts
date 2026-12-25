@@ -5,6 +5,7 @@ import type { Env } from "../env";
 import { newId } from "../lib/crypto";
 import { domainOf } from "../lib/domains";
 import { nowIso } from "../lib/time";
+import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
 import { isSenderVerified, readAuthResults } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
@@ -173,6 +174,12 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     }
     const summary = await summarizeOrFailClosed(raw, inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
     await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, summary);
+    // The inbox may have been deleted while this message was being processed, after the purge had already run.
+    const live = await env.DB
+      .prepare("SELECT 1 FROM inboxes WHERE id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)")
+      .bind(inbox.id, nowIso())
+      .first();
+    if (!live) await purgeInbox(env, inbox.id);
     await audit(env.DB, {
       ownerId: inbox.owner_id,
       action: "email.received",

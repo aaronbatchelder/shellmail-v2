@@ -1,5 +1,6 @@
 // src/api/router.ts
 import { createApp, register } from "./app";
+import { createInbox, deleteInbox, listInboxes } from "./inboxes";
 import { createToken, listAudit, listTokens, revokeToken, updateSettings } from "./owner-admin";
 import { createOwner, recoverOwner, verifyOwner } from "./owners";
 
@@ -14,3 +15,6 @@ register(app, "GET /v2/tokens", listTokens);
 register(app, "DELETE /v2/tokens/:id", revokeToken);
 register(app, "PUT /v2/settings", updateSettings);
 register(app, "GET /v2/audit", listAudit);
+register(app, "POST /v2/inboxes", createInbox);
+register(app, "GET /v2/inboxes", listInboxes);
+register(app, "DELETE /v2/inboxes/:id", deleteInbox);

@@ -19,10 +19,7 @@ describe("tokens", () => {
 
     const del = await call("DELETE", `/v2/tokens/${made.json.id}`, { token: owner_key });
     expect(del.status).toBe(200);
-    // TODO Task 11 Step 5: GET /v2/inboxes does not exist yet; change back to toBe(401).
-    expect((await call("GET", "/v2/inboxes", { token: made.json.token })).status).not.toBe(200);
-    // Proves revocation today, on a route that exists: a live agent token would get 403 here, not 401.
-    expect((await call("GET", "/v2/tokens", { token: made.json.token })).status).toBe(401);
+    expect((await call("GET", "/v2/inboxes", { token: made.json.token })).status).toBe(401);
   });
 
   it("refuses profiles that are not available yet", async () => {
