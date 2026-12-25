@@ -38,9 +38,13 @@ v2 is written from this spec and from v1's public interface (README, `openapi.js
 2. `POST /v2/owners/verify {email, code}` returns the owner key and a first agent token with the Sandbox profile. Codes expire after 15 minutes and are invalidated after 5 wrong guesses.
 3. Recovery: `POST /v2/owners/recover {email}` sends a code; verifying it issues a new owner key and revokes the old one. Agent tokens are unaffected.
 
-**Agent token** (given to the agent): uses only the tools its profile allows. It cannot create tokens, change profiles, configure webhooks, or read the audit log.
+**Agent token** (given to the agent): uses only the tools its profile allows. It cannot create tokens, change profiles, configure webhooks (exception: Full tokens, through v1's webhook paths, for their own inbox), or read the audit log.
 
 **Inbox visibility:** an agent token sees only inboxes it created plus inboxes the owner assigned to it. The owner key sees all of the owner's inboxes. Full ⊇ Reader ⊇ Sandbox: a token may call every v2 endpoint its profile or a lower profile allows.
+
+If `POST /v2/owners` gets an email that already belongs to an owner (including a migrated v1 owner), it sends a recovery code instead and says so.
+
+A Full token calling v2 Reader endpoints gets the labelled view regardless of `reader_mode`; raw access stays on v1 paths.
 
 **Reader mode** is a per-token setting chosen by the owner: `labelled` (default) or `quarantine`. In `quarantine`, `read_email` returns metadata only and `ask_email` exists; in `labelled`, `ask_email` does not exist.
 
@@ -63,7 +67,7 @@ v2 is written from this spec and from v1's public interface (README, `openapi.js
 - `--for <domain>` anchors the inbox to a site. Codes and links count only from a verified sender on that domain or its subdomains; anything else returns an immediate "ignored" result naming both domains.
 - Without `--for`, `wait_for_code` accepts `--from-domain`. If neither is given, results carry `sender_check: "not checked"`.
 - Lifetime: owner default (initially 24 hours), per-inbox `--ttl` capped by an owner maximum, and `--keep` for a named persistent inbox when the owner allows it.
-- Addresses: random local part on the service domain, or on an owner's custom domain.
+- Addresses: random local part on the service domain.
 - Webhooks are configured by the owner key (per owner, optionally per token) and by Full tokens through v1's webhook paths. Each delivery carries only the fields the receiving token's profile allows.
 - Custom domains are not in this release. Addresses use the service domain.
 
@@ -78,7 +82,7 @@ All on Cloudflare: Email Routing (inbound), Workers (code), D1 (metadata), R2 (r
 | API | REST endpoints (v2 and v1-compatible), thin over Policy | Policy |
 | Safety (Reader) | Quarantined reader and restrict-only monitor via the AI gateway; typed outputs; can hold or withhold, never grant | Model provider |
 | Audit | Append-only log; no update or delete path | D1 |
-| Outbound (minimal) | Sending for Full tokens only, with v1's daily quotas and anti-spam checks; Correspondent extends it later | Email provider (Resend, as in v1) |
+| Outbound (minimal) | Sending for Full tokens only. Each token has a configured daily quota (migrated tokens keep their v1 plan's quota: 10, 50 or 100/day per v1's public docs). Checks: quota, a per-minute burst limit, and suspension after repeated hard bounces. Correspondent extends it later | Email provider (Resend, as in v1) |
 | Clients | MCP server, CLI, SDK, skill; thin over the REST API, no logic of their own | API |
 
 The API never reads message data except through Policy. Identity (later) attaches to Policy and the owner's domain settings.
@@ -87,12 +91,12 @@ The API never reads message data except through Policy. Identity (later) attache
 
 - `owners(id, email, email_verified_at, owner_key_hash, settings_json, created_at)`
 - `owner_codes(email, code_hash, purpose, expires_at, attempts)`: setup and recovery codes
-- `tokens(id, owner_id, token_hash, hash_scheme, profile, reader_mode, label, created_at, last_used_at, revoked_at)`: `hash_scheme` lets migrated v1 tokens keep authenticating however v1 stored them
+- `tokens(id, owner_id, token_hash, hash_scheme, profile, reader_mode, send_quota_daily, label, created_at, last_used_at, revoked_at)`: `hash_scheme` lets migrated v1 tokens keep authenticating however v1 stored them
 - `inboxes(id, owner_id, created_by_token, assigned_token, address, for_domain, keep, expires_at, created_at, deleted_at)`
 - `messages(id, inbox_id, received_at, from_address, from_name, subject, message_id_header, in_reply_to, thread_id, sender_domain, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained, read_at, archived_at)`
 - `extractions(id, message_id, kind, value, host, ignored_reason)`, where `kind` is `code` or `link`
 - `holds(id, message_id, categories_json, created_at)`
-- `sent_messages(id, token_id, inbox_id, to_address, subject, provider_id, status, created_at)`: Full tokens only
+- `sent_messages(id, token_id, inbox_id, to_address, subject, body_text, message_id_header, provider_id, status, created_at)`: Full tokens only
 - `webhooks(id, owner_id, token_id, url, secret, format, created_at)`: `token_id` null means owner-wide; `secret` is stored so deliveries can be signed
 - `forwarders(owner_id, address, verified_at)`
 - `audit_log(id, ts, owner_id, token_id, action, target, result, detail_json)`: insert only, never contains email bodies
@@ -134,7 +138,7 @@ Limits (message size, inboxes per owner, request rates, send quotas) are configu
 
 **v1-compatible:** v1's authenticated paths in `openapi.json` (mail, send, sent, search, threads, read/archive, delete, webhook, delete address), served by an adapter over Policy, for Full tokens only. Its unauthenticated paths change:
 - `POST /api/addresses` returns `410 Gone` with "upgrade to `npx shellmail@2 setup`". No new Full tokens can be created without an owner key.
-- `POST /api/recover` works only for addresses that existed before cutover and returns their migrated Full token.
+- `POST /api/recover` works only for addresses that existed before cutover. As in v1's public spec, a match issues a new Full token, sends it to the recovery email (never in the HTTP response), and revokes the old token.
 - `GET /health` stays public.
 
 v1 tokens are migrated as Full tokens. Each v1 address becomes a persistent inbox (`keep`, its existing local part) assigned to that token. v1 recovery emails become owner emails. A new opt-in Full token gets its address through `POST /v2/tokens` with a persistent address.
