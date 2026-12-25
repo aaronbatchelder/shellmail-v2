@@ -9,7 +9,7 @@ import { readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso } from "../lib/time";
 
-const EMAIL_RE = /^[^\s@,;<>"']{1,64}@[^\s@,;<>"']{1,253}\.[a-z]{2,63}$/;
+const EMAIL_RE = /^[^\s@,;<>"]{1,64}@[^\s@,;<>"']{1,253}\.[a-z]{2,63}$/; // apostrophes allowed in the local part (o'brien@)
 const INTENDED_USES = ["codes", "reading", "sending"] as const;
 type Purpose = "signup" | "recover";
 

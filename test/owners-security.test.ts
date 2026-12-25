@@ -70,12 +70,17 @@ describe("input that cannot be a code", () => {
 });
 
 describe("email validation", () => {
-  it.each([",", "<", ">", '"', "'", ";", " ", "\t", "\n"])("rejects %j anywhere in the address", async (ch) => {
+  it.each([",", "<", ">", '"', ";", " ", "\t", "\n"])("rejects %j anywhere in the address", async (ch) => {
     for (const email of [`a${ch}b@example.com`, `a@exa${ch}mple.com`]) {
       const r = await start(email);
       expect(r.json.error).toBe("invalid_email");
     }
     expect(memoryOutbox).toHaveLength(0);
+  });
+
+  it("rejects an apostrophe in the domain but allows one in the local part", async () => {
+    expect((await start("a@exa'mple.com")).json.error).toBe("invalid_email");
+    expect((await start("o'brien@example.com")).status).toBe(202);
   });
 });
 
