@@ -46,6 +46,9 @@ export function mergeSettings(current: OwnerSettings, patch: Record<string, unkn
         throw bad(k, "unknown setting");
     }
   }
-  if (parseTtl(next.default_ttl)! > parseTtl(next.max_ttl)!) throw bad("default_ttl", "cannot be longer than max_ttl");
+  if (parseTtl(next.default_ttl)! > parseTtl(next.max_ttl)!) {
+    const field = "default_ttl" in patch ? "default_ttl" : "max_ttl";
+    throw bad(field, field === "default_ttl" ? "cannot be longer than max_ttl" : "cannot be shorter than default_ttl");
+  }
   return next;
 }

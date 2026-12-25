@@ -26,6 +26,7 @@ export async function createToken(c: Context<AppEnv>) {
     .prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, label, created_at) VALUES (?, ?, ?, 'sandbox', ?, ?)")
     .bind(id, ownerId(c), await sha256Hex(token), label, nowIso())
     .run();
+  c.set("auditTarget", id);
   return c.json({ id, token, profile: "sandbox", label, message: "Store this token now; it is not shown again." }, 201);
 }
 
@@ -52,6 +53,7 @@ export async function updateSettings(c: Context<AppEnv>) {
   const row = await c.env.DB.prepare("SELECT settings_json FROM owners WHERE id = ?").bind(id).first<{ settings_json: string | null }>();
   const next = mergeSettings(readSettings(row?.settings_json), body);
   await c.env.DB.prepare("UPDATE owners SET settings_json = ? WHERE id = ?").bind(JSON.stringify(next), id).run();
+  c.set("auditDetail", { changed: Object.keys(body) });
   return c.json({ settings: next });
 }
 

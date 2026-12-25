@@ -5,7 +5,11 @@ import { audit } from "../audit";
 import { ApiError, errorBody } from "../lib/errors";
 import { ROUTES, authenticate, authorize, type Principal } from "../policy";
 
-export type AppEnv = { Bindings: Env; Variables: { principal: Principal } };
+export type AppEnv = {
+  Bindings: Env;
+  // auditTarget / auditDetail let a handler say what it acted on (e.g. the new token's id), never email content.
+  Variables: { principal: Principal; auditTarget?: string; auditDetail?: Record<string, unknown> };
+};
 
 export function createApp(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
@@ -50,7 +54,7 @@ function guard(routeKey: string): MiddlewareHandler<AppEnv> {
     await next();
     if (rule.auth !== "none") {
       const result = c.error instanceof ApiError ? c.error.code : c.error ? "error" : c.res.status < 400 ? "ok" : String(c.res.status);
-      await audit(c.env.DB, { ...ids, action: routeKey, target, result });
+      await audit(c.env.DB, { ...ids, action: routeKey, target: c.get("auditTarget") ?? target, result, detail: c.get("auditDetail") });
     }
   };
   guards.add(middleware);

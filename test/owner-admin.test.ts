@@ -155,3 +155,20 @@ describe("mergeSettings", () => {
     expect(current).toEqual(DEFAULT_SETTINGS);
   });
 });
+
+describe("audit detail", () => {
+  it("records which token was created and which settings changed", async () => {
+    const { owner_key } = await signup("trace@example.com");
+    const made = await call("POST", "/v2/tokens", { token: owner_key, body: { label: "x" } });
+    await call("PUT", "/v2/settings", { token: owner_key, body: { discard_bodies: true } });
+    const entries = (await call("GET", "/v2/audit", { token: owner_key })).json.entries;
+    expect(entries.find((e: any) => e.action === "POST /v2/tokens").target).toBe(made.json.id);
+    expect(JSON.parse(entries.find((e: any) => e.action === "PUT /v2/settings").detail_json)).toEqual({ changed: ["discard_bodies"] });
+  });
+
+  it("names max_ttl when only max_ttl is too short", async () => {
+    const { owner_key } = await signup("ttl@example.com");
+    const r = await call("PUT", "/v2/settings", { token: owner_key, body: { max_ttl: "1h" } });
+    expect(r.json.field).toBe("max_ttl");
+  });
+});
