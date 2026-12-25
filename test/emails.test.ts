@@ -258,6 +258,59 @@ describe("walking forward with after", () => {
   });
 });
 
+describe("cursor over rows the trust check drops, and after=start", () => {
+  // The query's suffix match lets x.s3.amazonaws.com through for amazonaws.com; the trust check does not.
+  async function stuck() {
+    const s = await setup({ for: "amazonaws.com" });
+    await flood(s.inbox.inbox_id, 60);
+    await env.DB.prepare("UPDATE messages SET sender_domain = 'x.s3.amazonaws.com'").run();
+    await mail(s.inbox.address, "Real", "amazonaws.com");
+    return s;
+  }
+
+  it("moves past a whole page of dropped rows, without waiting", async () => {
+    const { token, inbox } = await stuck();
+    const started = Date.now();
+    const first = (await list(token, inbox, "after=start&trusted_only=true&wait=30")).json;
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(first).toEqual({ emails: [], has_more: true, latest_email_id: "em_junk50" });
+    const next = await list(token, inbox, `after=${first.latest_email_id}&trusted_only=true`);
+    expect(subjects(next)).toEqual(["Real"]);
+    expect(next.json.has_more).toBe(false);
+  });
+
+  it("moves the cursor over dropped rows when a wait ends with nothing to list", async () => {
+    const { token, inbox } = await setup({ for: "amazonaws.com" });
+    await flood(inbox.inbox_id, 3);
+    await env.DB.prepare("UPDATE messages SET sender_domain = 'x.s3.amazonaws.com'").run();
+    const r = await list(token, inbox, "after=start&trusted_only=true");
+    expect(r.json).toEqual({ emails: [], has_more: false, latest_email_id: "em_junk3" });
+  });
+
+  it("walks the whole inbox from after=start", async () => {
+    const { token, inbox } = await setup();
+    await flood(inbox.inbox_id, 120);
+    const seen: string[] = [];
+    let cursor = "start";
+    for (let i = 0; i < 3; i++) {
+      const r = (await list(token, inbox, `after=${cursor}`)).json;
+      seen.push(...r.emails.map((e: any) => e.email_id));
+      cursor = r.latest_email_id;
+    }
+    expect(seen).toHaveLength(120);
+    expect(new Set(seen).size).toBe(120);
+  });
+
+  it("keeps `start` as the cursor on an empty inbox, and waits from it", async () => {
+    const { token, inbox } = await setup();
+    expect((await list(token, inbox, "after=start")).json).toEqual({ emails: [], has_more: false, latest_email_id: "start" });
+    const pending = list(token, inbox, "after=start&wait=5");
+    await sleep(300);
+    await mail(inbox.address, "Arrived");
+    expect(subjects(await pending)).toEqual(["Arrived"]);
+  });
+});
+
 describe("wait_for_email", () => {
   const real = { ...clock };
   afterEach(() => {

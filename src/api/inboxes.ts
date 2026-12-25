@@ -322,16 +322,19 @@ export async function waitForCode(c: Context<AppEnv>) {
 const LIST_LIMIT = 50;
 
 // list_emails, and wait_for_email when `wait` is given: the same trust rule as wait_for_code, applied to each
-// message. Listed newest first. Without `after`, the newest page; with it, the next page of later arrivals. `trusted_only=true` leaves out mail that
-// fails the rule (without an anchor, any verified sender passes it). `latest_email_id` is the latest arrival
-// returned, which need not sort first: it is what to pass as the next `after`.
+// message. Listed newest first. Without `after`, the newest page; with it, the next page of later arrivals
+// (`after=start`: from the beginning of the inbox). `trusted_only=true` leaves out mail that fails the rule
+// (without an anchor, any verified sender passes it). `latest_email_id` is the latest arrival on the page
+// read, which need not sort first or even be listed: it is what to pass as the next `after`.
 export async function listEmails(c: Context<AppEnv>) {
   const inbox = await loadInbox(c, c.req.param("id")!);
   const { site } = anchorOf(c, inbox);
   const trustedOnly = c.req.query("trusted_only") === "true";
   const after = c.req.query("after");
   let afterRow: number | null = null;
-  if (after !== undefined) {
+  if (after === "start") {
+    afterRow = 0; // rowids start at 1
+  } else if (after !== undefined) {
     const row = await c.env.DB.prepare("SELECT rowid AS n FROM messages WHERE id = ? AND inbox_id = ?").bind(after, inbox.id).first<{ n: number }>();
     if (!row) throw new ApiError(404, "not_found", "`after` is not an email in this inbox.", "Pass an email_id from list_emails, or leave `after` out.");
     afterRow = row.n;
@@ -343,19 +346,22 @@ export async function listEmails(c: Context<AppEnv>) {
     // One more than is returned, to know whether there is more.
     const sql = afterRow === null ? POLL_NEWEST : POLL_NEXT;
     const found = await poll(c, inbox.id, site, { sql, limit: LIST_LIMIT + 1, afterRow, trustedOnly });
-    const listed = found
-      .slice(0, LIST_LIMIT)
+    const page = found.slice(0, LIST_LIMIT);
+    // Taken before rows are dropped or re-ordered, so the cursor always gets past the whole page.
+    const latest = page.reduce<PolledMessage | null>((max, m) => (max && max.arrival > m.arrival ? max : m), null);
+    const listed = page
       // POLL_NEXT picks its page by arrival; this puts it in listing order, ties going to the later arrival.
       .sort((a, b) => b.received_at.localeCompare(a.received_at) || b.arrival - a.arrival)
       .map((m) => ({ m, reason: isUnreadable(m) ? ("unparsed" as const) : senderProblem(m, site) }))
       // The query's check is coarser than senderProblem, which decides.
       .filter(({ reason }) => !trustedOnly || !reason);
     const now = clock.now();
-    if (listed.length || now >= deadline) {
-      const latest = listed.reduce<PolledMessage | null>((max, { m }) => (max && max.arrival > m.arrival ? max : m), null);
+    const hasMore = found.length > LIST_LIMIT;
+    // A full page past the cursor won't change by waiting, even if none of it is listed.
+    if (listed.length || now >= deadline || (afterRow !== null && hasMore)) {
       return c.json({
         emails: listed.map(({ m, reason }) => (reason ? withheldView(m, reason) : sandboxView(m, extractionsOf(m)))),
-        has_more: found.length > LIST_LIMIT,
+        has_more: hasMore,
         // With nothing new the cursor stays where it was.
         latest_email_id: latest?.id ?? after ?? null,
       });
