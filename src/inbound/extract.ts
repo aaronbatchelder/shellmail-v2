@@ -1,12 +1,40 @@
 import { baseDomain, isValidHost } from "../lib/domains";
 
 // Only words that name a code can qualify a number. "Confirm", "security" or "sign in" appear on mail
-// with no code at all, and a wrong code is worse than none.
-const CODE_KEYWORDS = /\b(codes?|passcode|otp|pin|one[- ]time|2fa|two[- ]factor)\b/i;
+// with no code at all, and a wrong code is worse than none. Bare "code" needs a word before it from this
+// list, so that "status code", "tax code" or whatever comes next doesn't count unless we allow it.
+const SPECIFIC = /\b(?:passcodes?|otp|pin|one[- ]time[ \t]password|verification[ \t-]code)\b/gi;
+const CODE_WORD = /\bcodes?\b(?![ \t-](?:review|of conduct))/gi;
+const BEFORE_CODE =
+  /(?:\b(?:verification|security|log-?in|sign-?in|one-?time|access|confirmation|auth|authentication|two-factor|2fa|mfa|otp|your|the|this|a|enter|use)|[a-z]['’]s)[ \t\r\n]{1,3}$/i;
+// "Steam Guard code", "Microsoft code". A capital that only starts the sentence says nothing.
+const BRAND_BEFORE = /[A-Z][A-Za-z0-9]{1,20}[ \t]{1,3}$/;
+const SENTENCE_START = /(?:^|[.!?:\n])[ \t\r]{0,3}$/;
+const REACH = 25; // how far along its line a keyword reaches; further down, a code needs a line to itself
 // "Use 123-456 to sign in": the number is what the reader is told to use.
 const USE_BEFORE = /\b(use|enter|type|input)[ \t]{1,3}$/i;
 const USE_AFTER = /^[ \t]{1,3}to[ \t]{1,3}(sign|log|verify|confirm|continue)\b/i;
+// "code is X" and "code: X", or the other way round: "X is your Acme code".
 const STATED = /\b(code|otp|passcode|pin)\b[ \t]{0,3}(is\b|:)\s{0,4}$/i;
+const STATED_AFTER = /^[ \t]{1,3}is[ \t]{1,3}(?:your|the)\b[^.\n]{0,40}?\b(?:code|otp|passcode|pin)\b/i;
+
+// Where each keyword in `text` ends.
+function keywordEnds(text: string): number[] {
+  const ends = [...text.matchAll(SPECIFIC)].map((m) => m.index + m[0].length);
+  for (const m of text.matchAll(CODE_WORD)) {
+    const before = text.slice(Math.max(0, m.index - 30), m.index);
+    const brand = BRAND_BEFORE.exec(before);
+    const counts =
+      SENTENCE_START.test(before) ||
+      BEFORE_CODE.test(before) ||
+      (brand !== null && !SENTENCE_START.test(before.slice(0, brand.index)));
+    if (counts) ends.push(m.index + m[0].length);
+  }
+  return ends;
+}
+
+// `gap` runs from a keyword to a candidate on its own line: allow the next two non-blank lines.
+const isNearbyLine = (gap: string) => gap.includes("\n") && gap.split("\n").slice(1).filter((line) => line.trim()).length <= 1;
 const YEAR = /^(19|20)\d{2}$/;
 const MAX_CODES = 3;
 const SCORE_MARGIN = 1;
@@ -58,6 +86,9 @@ const DECOYS: RegExp[] = [
   // Street numbers: "1455 Market Street", "500 Howard St"
   /(?<![\w-])\d{1,6}(?=[ \t]{1,3}(?:[A-Z0-9][\w.'-]{0,20}[ \t]{1,3}){0,4}(?:St|Street|Ave|Avenue|Road|Rd|Blvd|Boulevard|Suite|Way|Lane|Ln|Drive|Dr|Parkway|Pkwy|Place|Court|Square|Terrace|Highway)\b)/g,
   // Labelled values
+  labelled("account|acct|incident|ticket|case|issue|flight(?:[ \\t]{1,3}[A-Z]{2})?|seat|gate|room|pull[ \\t]{1,3}request", "[ \\t#:]"),
+  labelled("employee[ \\t]{1,3}(?:number|no\\.|id)|sort[ \\t-]{0,3}code"),
+  /\bPR[ \t#]{0,3}\d{1,10}/g,
   // No colon here: "verify your order: 482913" introduces a code.
   labelled("order|invoice|receipt|ticket|suite|ste|apt|unit|floor|box|parcel", "[ \\t#]"),
   labelled("acct|ref|reference|error(?:[ \\t]{1,3}code)?"),
@@ -80,7 +111,8 @@ export function extractCodes(subject: string, body: string): string[] {
   const scan = (input: string, isSubject: boolean) => {
     const text = input.replace(/[^\S\r\n]/g, " "); // non-breaking and other spaces, one for one
     const masked = maskDecoys(text);
-    if (isSubject) subjectHasKeyword = CODE_KEYWORDS.test(masked);
+    const keywords = keywordEnds(masked);
+    if (isSubject) subjectHasKeyword = keywords.length > 0;
     for (const m of masked.matchAll(CANDIDATE_RE)) {
       const raw = m[0];
       const value = m.groups?.digits ?? m.groups?.dashed ?? raw.replace(/[-\s]/g, "");
@@ -91,13 +123,19 @@ export function extractCodes(subject: string, body: string): string[] {
       // Short slices only: this runs once per candidate.
       const before = masked.slice(Math.max(0, at - 80), at);
       const after = masked.slice(end, end + 40);
-      const stated = STATED.test(before);
+      const stated = STATED.test(before) || STATED_AFTER.test(after);
       if (YEAR.test(value) && !stated) continue;
       // Lowercase is usually a word or an identifier, so it needs to be called the code.
       if (/[a-z]/.test(value) && !stated && !isSubject) continue;
       const ownLine = /(^|\n)[ \r]*$/.test(before) && /^[ \r]*(\n|$)/.test(after);
+      const nearKeyword = keywords.some((k) => {
+        if (k > at || at - k > 250) return false;
+        const gap = masked.slice(k, at);
+        return (gap.length <= REACH && !gap.includes("\n")) || (ownLine && isNearbyLine(gap));
+      });
       const qualified =
-        CODE_KEYWORDS.test(before + raw + after) ||
+        stated ||
+        nearKeyword ||
         (USE_BEFORE.test(before) && USE_AFTER.test(after)) ||
         (!isSubject && subjectHasKeyword && ownLine);
       if (!qualified) continue;

@@ -114,6 +114,55 @@ describe("extractCodes evidence", () => {
     expect(extractCodes("Your receipt", body)).toEqual([]);
   });
 
+  it.each(["status", "tax", "sort", "airport", "referral", "building"])("does not count '%s code' as evidence", (word) => {
+    expect(extractCodes(`New ${word} code`, `We updated the ${word} code 48291 today.`)).toEqual([]);
+    expect(extractCodes("", `${word[0]!.toUpperCase()}${word.slice(1)} code 48291`)).toEqual([]);
+  });
+
+  it.each([
+    "Your security code 482913",
+    "Your login code 482913",
+    "Your access code 482913",
+    "Your MFA code 482913",
+    "Here is a code 482913",
+    "Open Acme's code 482913",
+    "Your Steam Guard code 482913",
+    "Code 482913",
+    "Thanks. Code 482913",
+    "482913 is your Acme code",
+  ])("counts the phrase in %j", (body) => {
+    expect(extractCodes("", body)).toEqual(["482913"]);
+  });
+
+  it("only looks a short way past a keyword, unless the code has its own line", () => {
+    const filler = "and here is some more text first";
+    expect(extractCodes("", `Your passcode ${filler} 482913 ok`)).toEqual([]);
+    expect(extractCodes("", `482913 was mentioned before the passcode`)).toEqual([]);
+    expect(extractCodes("", `Your passcode ${filler}:\n\n482913`)).toEqual(["482913"]);
+    expect(extractCodes("", "Your passcode:\nUse it soon.\n482913")).toEqual(["482913"]);
+    expect(extractCodes("", "Your passcode is below.\nOne.\nTwo.\n482913")).toEqual([]);
+  });
+
+  it.each([
+    "account 41829137",
+    "acct 41829137",
+    "incident 48291",
+    "ticket 48291",
+    "case 48291",
+    "employee number 48291",
+    "pull request 48291",
+    "PR 48291",
+    "issue 48291",
+    "flight BA 2490",
+    "seat 1432A",
+    "gate B1432",
+    "room 4012",
+    "sort code 20-45-53",
+  ])("blanks the labelled value in %j", (phrase) => {
+    expect(extractCodes("", `Your code ${phrase}`)).toEqual([]);
+    expect(extractCodes("", `Your code is 731904. See ${phrase}.`)).toEqual(["731904"]);
+  });
+
   it("returns only candidates close to the best one, at most three", () => {
     expect(extractCodes("", "Code for device 7712: your code is 482913")).toEqual(["482913"]);
     expect(extractCodes("", "code 111111 code 222222 code 333333 code 444444")).toEqual(["111111", "222222", "333333"]);

@@ -122,6 +122,31 @@ const NEGATIVES: [string, string][] = [
   ["Welcome to Acme", "Thanks for signing up! Confirm your email to get started. Your account number is 4829137."],
   ["Getting started", "To sign in, follow steps 1 2 3 4 in the app. Verify your profile when done."],
   ["Your weekly security digest", "CVE-2026-48291 affects 3 projects. Sign in to verify the fix in build 7731."],
+  // "<word> code" phrases that are not sign-in codes
+  ["API incident summary", "Requests returned status code 50312 for part of the morning."],
+  ["Payroll update", "HMRC sent us a new tax code 1257L for you. It applies from your next payslip."],
+  ["New payee added", "Sort code 20-45-53, account 41829137 was added to your payees."],
+  ["Travel plans", "Your departure airport code and gate are printed on page 2. Fare basis 77812."],
+  ["Invite friends", "Share your referral code FRIEND2026 and you both get a month free."],
+  ["Review requested", "Priya asked for your code review on build 48291."],
+  ["Code review reminder", "Code review for release 77120 is still open."],
+  ["Response report", "Status code 20415 was logged by the gateway."],
+  // numbers that sit near, but not after, a real keyword
+  ["Security notice", "Your verification settings changed. Nobody will ask for a passcode by email. Our records list reference point 66120."],
+  ["Card PIN mailed", "Your PIN is on its way by post and should reach you by the 29th, along with leaflet 88231."],
+  ["Lost badge", "Never tell anyone your passcode.\nThe facilities desk opens daily.\nLockers are on level 3.\n55012"],
+  // labelled values
+  ["Incident opened", "Incident 48291 was opened. Do not post your access code in the channel."],
+  ["Support update", "About the code: ticket 77812 is with engineering."],
+  ["Case closed", "Your code question, case 50391, is now closed."],
+  ["HR record", "Keep your code handy. Employee number 004182 is now active."],
+  ["Merged", "This code change in pull request 48211 was merged."],
+  ["Build notice", "The code in PR 90412 passed checks."],
+  ["Issue assigned", "You own the code for issue 33107 now."],
+  ["Gate change", "Have your code ready: flight BA 2490 leaves from gate B1432."],
+  ["Seat assigned", "Show your code at boarding, seat 1432A."],
+  ["Meeting moved", "The code walkthrough is now in room 4012."],
+  ["Account notice", "About your code of conduct form for account 41829137."],
 ];
 
 it("returns a code for at most one of the code-less emails", async () => {
