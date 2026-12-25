@@ -1984,7 +1984,11 @@ export function extractCodes(subject: string, body: string): string[] {
       const at = m.index ?? 0;
       const window = text.slice(Math.max(0, at - 80), at + raw.length + 40);
       if (!CODE_KEYWORDS.test(window)) continue;
-      const score = bonus + (/^\d{6}$/.test(value) ? 3 : 0) + (/^\d+$/.test(value) ? 1 : 0);
+      const score =
+        bonus +
+        (/^\d{6}$/.test(value) ? 3 : 0) +
+        (/^\d+$/.test(value) ? 1 : 0) +
+        (/[A-Z]/.test(value) && /^[A-Z0-9]{6}$/.test(value) ? 2 : 0); // mixed 6-char codes beat stray zip codes
       found.push({ value, score, order: order++ });
     }
   };
@@ -2075,12 +2079,13 @@ const SENDERS = [
   "Acme Cloud", "GitHub", "Stripe", "Notion", "Linear", "Vercel", "Slack", "Figma", "Shopify", "Atlassian",
   "Dropbox", "Zoom", "Twilio", "Discord", "Airtable", "Canva", "HubSpot", "Webflow", "Supabase", "Netlify",
 ];
+const alnum = (n: number) => `${"KXQZRT"[n % 6]}${n % 10}X${(n * 7) % 10}Q${(n * 3) % 10}`;
 const FORMATS: { shown: (n: number) => string; expected: (n: number) => string }[] = [
   { shown: (n) => String(100000 + n * 4271).slice(0, 6), expected: (n) => String(100000 + n * 4271).slice(0, 6) },
   { shown: (n) => { const v = String(200000 + n * 3917).slice(0, 6); return `${v.slice(0, 3)}-${v.slice(3)}`; }, expected: (n) => String(200000 + n * 3917).slice(0, 6) },
   { shown: (n) => { const v = String(300000 + n * 2311).slice(0, 6); return `${v.slice(0, 3)} ${v.slice(3)}`; }, expected: (n) => String(300000 + n * 2311).slice(0, 6) },
   { shown: (n) => String(1000 + n * 37).slice(0, 4), expected: (n) => String(1000 + n * 37).slice(0, 4) },
-  { shown: (n) => `K${n % 10}X${(n * 7) % 10}Q${(n * 3) % 10}`, expected: (n) => `K${n % 10}X${(n * 7) % 10}Q${(n * 3) % 10}` },
+  { shown: (n) => alnum(n), expected: (n) => alnum(n) },
 ];
 const SUBJECTS = ["Verify your email", "Your sign-in code", "Confirm your account", "Your one-time passcode", "Security code"];
 const FOOTER = "Questions? Reply to this email. 500 Market St, Suite 94107, San Francisco, CA 94107. Call 415-555-0199. © 2026. Order history: #88231.";
@@ -2110,7 +2115,7 @@ it("extracts the right code from at least 99% of the corpus", async () => {
   for (const [si, sender] of SENDERS.entries()) {
     for (const [fi, f] of FORMATS.entries()) {
       for (const layout of [plain, styled]) {
-        const n = si * 10 + fi;
+        const n = si * 13 + fi * 7 + 3;
         const email = layout(sender, f.shown(n), n);
         const text = (await cleanHtml(email.html)).text;
         const got = extractCodes(email.subject, text)[0];
@@ -2216,7 +2221,7 @@ describe("inbound", () => {
 - [ ] **Step 2: Run to verify failure**
 
 Run: `npx vitest run test/inbound.test.ts`
-Expected: FAIL (`worker.email` is undefined).
+Expected: FAIL on the `rejected` and stored-row assertions (the Task 4 `email` stub does nothing yet).
 
 - [ ] **Step 3: Implement the pipeline**
 
@@ -3220,6 +3225,8 @@ git commit -m "chore: staging environment and confirmed authserv-id"
 ---
 
 ## Deferred from phase 1 (recorded so nothing is lost)
+
+- Tool descriptions (phase 4) must tell agents that `no_code_found` can be followed by another `wait_for_code` call, since a welcome email may arrive before the code email.
 
 - `PATCH /v2/tokens/{id}` and assigning a persistent address on `POST /v2/tokens`: phase 2, with Full tokens and migration.
 - Setup choice "reading and sending": the spec gives a Full token; phase 1 returns Sandbox with a note because Full arrives in phase 2.
