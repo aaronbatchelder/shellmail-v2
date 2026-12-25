@@ -3,7 +3,7 @@
 import { audit } from "../audit";
 import type { Env } from "../env";
 import { newId } from "../lib/crypto";
-import { domainOf } from "../lib/domains";
+import { domainOf, senderSite } from "../lib/domains";
 import { nowIso } from "../lib/time";
 import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
@@ -195,7 +195,8 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       action: "email.received",
       target: messageId,
       result: "ok",
-      detail: { sender_domain: summary.senderDomain, sender_verified: summary.verified, flags: summary.flags },
+      // The site only: the labels in front of it are free text the sender chose.
+      detail: { sender_site: senderSite(summary.senderDomain), sender_verified: summary.verified, flags: summary.flags },
     });
   } catch (error) {
     console.error("email_store_failed", JSON.stringify({ message_id: messageId, recipient_domain: recipientDomain, error: errorName(error) }));

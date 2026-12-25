@@ -95,7 +95,7 @@ describe("inbound pipeline", () => {
     const rows = (await env.DB.prepare("SELECT * FROM audit_log").all<any>()).results;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ owner_id: "own_i", token_id: null, action: "email.received", target: m.id, result: "ok" });
-    expect(JSON.parse(rows[0].detail_json)).toEqual({ sender_domain: "acme.com", sender_verified: true, flags: [] });
+    expect(JSON.parse(rows[0].detail_json)).toEqual({ sender_site: "acme.com", sender_verified: true, flags: [] });
     expect(logs.join("\n")).not.toMatch(/secret|482913/i);
   });
 
