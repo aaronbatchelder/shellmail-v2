@@ -321,3 +321,18 @@ describe("scanFlags", () => {
     expect(scanFlags({ subject, fromName: "Acme", body }, 0, true)).toEqual([]);
   });
 });
+
+describe("reach stops at sentence ends; subject is capped", () => {
+  it.each([
+    "Questions about your code? Call extension: 48291",
+    "Your code was sent. Request time: 1412 UTC",
+  ])("returns nothing for %j", (body) => {
+    expect(extractCodes("", body)).toEqual([]);
+  });
+
+  it("handles a 1 MB subject quickly", () => {
+    const t = performance.now();
+    extractCodes("code 123456 ".repeat(90_000), "");
+    expect(performance.now() - t).toBeLessThan(200);
+  });
+});

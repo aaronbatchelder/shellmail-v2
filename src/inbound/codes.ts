@@ -93,7 +93,8 @@ function keywordReaches(text: string, ends: number[], at: number, ownLine: boole
   }
   for (let i = low; i < ends.length && ends[i]! <= at; i++) {
     const gap = text.slice(ends[i], at);
-    if (gap.length <= REACH && !gap.includes("\n")) return true;
+    // The reach never crosses a line break or a sentence end ("? ", "! ", ". ").
+    if (gap.length <= REACH && !/[\n?!]|\.\s/.test(gap)) return true;
     if (AFTER_COLON.test(gap) || (ownLine && isNearbyLine(gap))) return true;
   }
   return false;
@@ -106,6 +107,9 @@ function head(body: string): string {
   while (end > 0 && !/\s/.test(body[end]!)) end--;
   return body.slice(0, end);
 }
+
+// Subjects are short in real mail; cap them so a huge subject can't burn CPU.
+const MAX_SUBJECT_CHARS = 1000;
 
 export function extractCodes(subject: string, body: string): string[] {
   const best = new Map<string, number>(); // value -> score, in order of first appearance
@@ -146,7 +150,7 @@ export function extractCodes(subject: string, body: string): string[] {
       best.set(value, Math.max(score, best.get(value) ?? 0));
     }
   };
-  scan(subject, true);
+  scan(subject.slice(0, MAX_SUBJECT_CHARS), true);
   scan(head(body), false);
   const top = Math.max(...best.values());
   return [...best]
