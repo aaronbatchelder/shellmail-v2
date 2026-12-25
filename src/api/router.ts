@@ -1,7 +1,7 @@
 // src/api/router.ts
 import { createApp, register } from "./app";
-import { createInbox, deleteInbox, listInboxes, waitForCode } from "./inboxes";
-import { createToken, listAudit, listTokens, revokeToken, updateSettings } from "./owner-admin";
+import { createInbox, deleteInbox, listEmails, listInboxes, waitForCode } from "./inboxes";
+import { createToken, listAudit, listTokens, rawEmail, revokeToken, updateSettings } from "./owner-admin";
 import { createOwner, recoverOwner, verifyOwner } from "./owners";
 
 export const app = createApp();
@@ -19,3 +19,5 @@ register(app, "POST /v2/inboxes", createInbox);
 register(app, "GET /v2/inboxes", listInboxes);
 register(app, "DELETE /v2/inboxes/:id", deleteInbox);
 register(app, "GET /v2/inboxes/:id/code", waitForCode);
+register(app, "GET /v2/inboxes/:id/emails", listEmails);
+register(app, "GET /v2/emails/:id/raw", rawEmail);

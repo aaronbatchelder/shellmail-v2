@@ -8,7 +8,7 @@ import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso, parseTtl } from "../lib/time";
 import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
-import { sandboxView, type ExtractionRow, type MessageRow } from "./views";
+import { sandboxView, withheldView, type ExtractionRow, type MessageRow } from "./views";
 
 export interface InboxRow {
   id: string;
@@ -156,26 +156,36 @@ const TRUSTED =
 
 // Everything one poll needs, as one statement, so a long wait stays within D1's per-request query limit.
 // No rows: the inbox is gone or out of scope. An inbox with no mail is one row with a null id.
-// Codes and links are loaded only for trusted mail. Trusted mail sorts first when there is a site, so no flood
-// of other mail can push it past the limit. Binds: inbox, owner, token, limit, site.
-const POLL =
+// Codes and links are loaded only for trusted mail. Binds: inbox, owner, token, limit, site, after (a rowid or null).
+const pollSql = (order: string) =>
   "SELECT i.expires_at, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
   "m.id, m.received_at, m.from_address, m.sender_domain, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
   "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) AS has_extraction, " +
   `CASE WHEN ${TRUSTED} THEN (SELECT json_group_array(json_object('kind', e.kind, 'value', e.value, 'rank', e.rank, 'seq', e.rowid)) ` +
   "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
-  "FROM inboxes i LEFT JOIN messages m ON m.inbox_id = i.id " +
+  // Rowids follow arrival order, which received_at (stamped before the message is stored) may not.
+  "FROM inboxes i LEFT JOIN messages m ON m.inbox_id = i.id AND (?6 IS NULL OR m.rowid > ?6) " +
   "WHERE i.id = ?1 AND i.owner_id = ?2 AND (i.created_by_token = ?3 OR i.assigned_token = ?3) AND i.deleted_at IS NULL " +
-  // Trusted mail sorts first in both modes (with no anchor TRUSTED reduces to sender_verified = 1),
-  // so a flood of junk can never push the real code out of the LIMIT window.
-  `ORDER BY ${TRUSTED} DESC, m.received_at DESC, m.rowid DESC LIMIT ?4`;
+  `ORDER BY ${order} LIMIT ?4`;
+
+const NEWEST = "m.received_at DESC, m.rowid DESC";
+// For wait_for_code. Trusted mail sorts first (with no anchor TRUSTED reduces to sender_verified = 1),
+// so a flood of junk can never push the real code out of the LIMIT window.
+const POLL_TRUSTED_FIRST = pollSql(`${TRUSTED} DESC, ${NEWEST}`);
+// For list_emails: plain newest first, read off the (inbox_id, received_at) index.
+const POLL_NEWEST = pollSql(NEWEST);
 
 type PolledMessage = MessageRow & { has_extraction: number; extractions: string | null };
 type PollRow = { expires_at: string | null; token_ok: number } & (PolledMessage | (Omit<PolledMessage, "id"> & { id: null }));
 
-async function poll(c: Context<AppEnv>, inboxId: string, site: string | null): Promise<PolledMessage[]> {
+async function poll(
+  c: Context<AppEnv>,
+  inboxId: string,
+  site: string | null,
+  { sql = POLL_TRUSTED_FIRST, limit = MESSAGE_LIMIT, afterRow = null as number | null } = {},
+): Promise<PolledMessage[]> {
   const p = agentOf(c);
-  const { results } = await c.env.DB.prepare(POLL).bind(inboxId, p.ownerId, p.tokenId, MESSAGE_LIMIT, site).all<PollRow>();
+  const { results } = await c.env.DB.prepare(sql).bind(inboxId, p.ownerId, p.tokenId, limit, site, afterRow).all<PollRow>();
   const inbox = results[0];
   if (!inbox) throw inboxNotFound();
   if (!inbox.token_ok) throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", "Send Authorization: Bearer <token>.");
@@ -201,19 +211,36 @@ async function claimReports(db: D1Database, ids: string[]): Promise<Set<string>>
 // Poll every second at first, then less often: a 60s wait is about 31 polls.
 const pollDelay = (elapsedMs: number) => (elapsedMs < 10_000 ? 1000 : elapsedMs < 30_000 ? 2000 : 3000);
 
-// The core safety rule: a code or link is returned only from a verified sender, and when there is an anchor
-// domain, only from one on that site. Responses about other mail carry ids, domains and reasons, never content.
-export async function waitForCode(c: Context<AppEnv>) {
-  const inbox = await loadInbox(c, c.req.param("id")!);
-  // The inbox's own site wins over from_domain, which is still checked for form.
+// The domain that mail must come from: the inbox's own site, else the from_domain param (checked for form
+// either way). app.acme.com is anchored on the site acme.com: sites often send from the parent or a sibling.
+function anchorOf(c: Context<AppEnv>, inbox: InboxRow) {
   const param = c.req.query("from_domain");
   const fromDomain = param === undefined ? null : toSite(param);
   if (param !== undefined && !fromDomain) {
     throw new ApiError(400, "invalid_domain", "`from_domain` must be a site domain, like acme.com.", "Fix from_domain or leave it out.");
   }
   const anchor = inbox.for_domain ?? fromDomain;
-  // app.acme.com is anchored on acme.com: sites often send from the parent or a sibling subdomain.
-  const site = anchor && baseDomain(anchor);
+  return { anchor, fromDomain, site: anchor && baseDomain(anchor) };
+}
+
+// The core safety rule: a sender's content (subject, address, codes, links) is shown only for a readable
+// message from a verified sender and, when there is an anchor, from that site.
+function senderProblem(m: PolledMessage, site: string | null): "other_domain" | "sender_unverified" | null {
+  // Comparing registrable domains keeps other tenants of a shared suffix out.
+  if (site !== null && (m.sender_domain === null || baseDomain(m.sender_domain) !== site)) return "other_domain";
+  return m.sender_verified === 1 ? null : "sender_unverified";
+}
+
+// Mail that could not be read is never a source of content, whatever is stored for it.
+function isUnreadable(m: PolledMessage): boolean {
+  const flags = JSON.parse(m.flags_json) as string[];
+  return flags.includes("unparsed") || flags.includes("html_unparsed");
+}
+
+// Responses about mail that fails the rule carry ids, domains and reasons, never content.
+export async function waitForCode(c: Context<AppEnv>) {
+  const inbox = await loadInbox(c, c.req.param("id")!);
+  const { anchor, fromDomain, site } = anchorOf(c, inbox);
   const overridden = inbox.for_domain && fromDomain && fromDomain !== inbox.for_domain;
   // At most 60s. This also bounds the loop when the client has gone away.
   const waitS = clampWait(c.req.query("wait"));
@@ -225,30 +252,28 @@ export async function waitForCode(c: Context<AppEnv>) {
     const ignored: { email_id: string; from_domain: string | null; sender_verified: boolean; reason: string }[] = [];
     let noCode: MessageRow | null = null;
     for (const m of messages) {
-      // Comparing registrable domains keeps other tenants of a shared suffix out.
-      const domainOk = site === null || (m.sender_domain !== null && baseDomain(m.sender_domain) === site);
-      const trusted = m.sender_verified === 1 && domainOk;
-      const view = sandboxView(m, trusted ? extractionsOf(m) : []);
-      // Mail that could not be read is never a source of codes, whatever is stored for it.
-      const unreadable = view.flags.includes("unparsed") || view.flags.includes("html_unparsed");
-      const code = unreadable ? null : (view.codes[0] ?? null);
-      const link = unreadable ? null : (view.links[0] ?? null);
-      if (trusted && (code || link)) {
-        c.set("auditDetail", { email_id: m.id });
-        const { codes, links, ...message } = view;
-        return c.json({
-          ...message,
-          code,
-          link,
-          sender_check: !site
-            ? "not checked: the sender is verified, but its domain was not compared; create the inbox with `for` (or pass from_domain) to block lookalike domains"
-            : `passed: verified sender on ${site}` + (overridden ? ` (from_domain ignored: this inbox was created for ${inbox.for_domain})` : ""),
-        });
+      const reason = senderProblem(m, site);
+      const unreadable = isUnreadable(m);
+      if (!reason && !unreadable) {
+        const { codes, links, ...message } = sandboxView(m, extractionsOf(m));
+        const code = codes[0] ?? null;
+        const link = links[0] ?? null;
+        if (code || link) {
+          c.set("auditDetail", { email_id: m.id });
+          return c.json({
+            ...message,
+            code,
+            link,
+            sender_check: !site
+              ? "not checked: the sender is verified, but its domain was not compared; create the inbox with `for` (or pass from_domain) to block lookalike domains"
+              : `passed: verified sender on ${site}` + (overridden ? ` (from_domain ignored: this inbox was created for ${inbox.for_domain})` : ""),
+          });
+        }
       }
       if (m.ignored_reported_at) continue;
-      if (trusted) noCode ??= m;
+      if (!reason) noCode ??= m;
       else if (!unreadable && m.has_extraction) {
-        ignored.push({ email_id: m.id, from_domain: m.sender_domain, sender_verified: view.sender_verified, reason: domainOk ? "sender_unverified" : "other_domain" });
+        ignored.push({ email_id: m.id, from_domain: m.sender_domain, sender_verified: m.sender_verified === 1, reason });
       }
     }
 
@@ -283,6 +308,38 @@ export async function waitForCode(c: Context<AppEnv>) {
         messages.length ? "Emails arrived but none had a matching code; check them with list_emails." : "Check that the signup used this inbox's address, then call wait_for_code again.",
         { waited_seconds: waitS, emails_received: messages.length },
       );
+    }
+    await clock.sleep(Math.min(pollDelay(now - started), deadline - now));
+  }
+}
+
+const LIST_LIMIT = 50;
+
+// list_emails, and wait_for_email when `wait` is given: the same trust rule as wait_for_code, applied to each
+// message. Newest first; with `after`, only mail that arrived later.
+export async function listEmails(c: Context<AppEnv>) {
+  const inbox = await loadInbox(c, c.req.param("id")!);
+  const { site } = anchorOf(c, inbox);
+  const after = c.req.query("after");
+  let afterRow: number | null = null;
+  if (after !== undefined) {
+    const row = await c.env.DB.prepare("SELECT rowid AS n FROM messages WHERE id = ? AND inbox_id = ?").bind(after, inbox.id).first<{ n: number }>();
+    if (!row) throw new ApiError(404, "not_found", "`after` is not an email in this inbox.", "Pass an email_id from list_emails, or leave `after` out.");
+    afterRow = row.n;
+  }
+  const started = clock.now();
+  const deadline = started + clampWait(c.req.query("wait"), 0) * 1000;
+
+  for (;;) {
+    const messages = await poll(c, inbox.id, site, { sql: POLL_NEWEST, limit: LIST_LIMIT, afterRow });
+    const now = clock.now();
+    if (messages.length || now >= deadline) {
+      return c.json({
+        emails: messages.map((m) => {
+          const reason = isUnreadable(m) ? "unparsed" : senderProblem(m, site);
+          return reason ? withheldView(m, reason) : sandboxView(m, extractionsOf(m));
+        }),
+      });
     }
     await clock.sleep(Math.min(pollDelay(now - started), deadline - now));
   }

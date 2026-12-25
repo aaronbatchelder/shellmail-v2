@@ -89,3 +89,11 @@ export async function deliverRaw(
   await waitOnExecutionContext(ctx);
   return { rejected, read };
 }
+
+// Nested too deeply for the parser; carries a sender name, subject and code that must go nowhere.
+export function unparsable(to: string): string {
+  const lines = [`From: "Secret Name" <a@acme.com>`, `To: <${to}>`, "Subject: secret subject 482913", "MIME-Version: 1.0"];
+  for (let i = 0; i < 300; i++) lines.push(`Content-Type: multipart/mixed; boundary=b${i}`, "", `--b${i}`);
+  lines.push("Content-Type: text/plain", "", "Your code is 482913");
+  return lines.join("\r\n");
+}

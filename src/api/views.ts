@@ -17,6 +17,21 @@ export interface ExtractionRow {
 
 const MAX_SUBJECT = 120;
 
+// Why a message's content is kept from the agent.
+export type Withheld = "other_domain" | "sender_unverified" | "unparsed";
+
+// What an agent may see about a message it must not act on: nothing the sender wrote.
+export function withheldView(m: MessageRow, reason: Withheld) {
+  return {
+    email_id: m.id,
+    received_at: m.received_at,
+    sender_domain: m.sender_domain,
+    sender_verified: m.sender_verified === 1,
+    flags: JSON.parse(m.flags_json) as string[],
+    withheld: reason,
+  };
+}
+
 // The Sandbox view: everything an agent may see about a message. Never a body. The subject and From
 // address are sender-written text, so they are shown only when the sender is verified.
 export function sandboxView(m: MessageRow, ex: ExtractionRow[]) {
