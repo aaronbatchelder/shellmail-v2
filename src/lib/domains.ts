@@ -50,6 +50,10 @@ export function baseDomain(host: string): string {
   return getDomain(h, PSL) ?? h;
 }
 
+// What is named of a sender that is not trusted: the registrable domain only, since the labels in front of it
+// are free text the sender chose.
+export const senderSite = (domain: string | null) => domain && baseDomain(domain);
+
 // A valid host that one party can register, i.e. not a TLD or a shared suffix like co.uk or github.io.
 export function registrableHost(input: string): string | null {
   const h = cleanHost(input);

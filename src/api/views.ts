@@ -1,3 +1,5 @@
+import { senderSite } from "../lib/domains";
+
 export interface MessageRow {
   id: string;
   received_at: string;
@@ -25,7 +27,7 @@ export function withheldView(m: MessageRow, reason: Withheld) {
   return {
     email_id: m.id,
     received_at: m.received_at,
-    sender_domain: m.sender_domain,
+    sender_site: senderSite(m.sender_domain),
     sender_verified: m.sender_verified === 1,
     flags: JSON.parse(m.flags_json) as string[],
     withheld: reason,

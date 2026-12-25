@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { newId, randomString } from "../lib/crypto";
-import { baseDomain, normalizeDomain, registrableHost } from "../lib/domains";
+import { baseDomain, normalizeDomain, registrableHost, senderSite } from "../lib/domains";
 import { ApiError } from "../lib/errors";
 import { clampWait, clock, readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
@@ -156,15 +156,19 @@ const TRUSTED =
 
 // Everything one poll needs, as one statement, so a long wait stays within D1's per-request query limit.
 // No rows: the inbox is gone or out of scope. An inbox with no mail is one row with a null id.
-// Codes and links are loaded only for trusted mail. Binds: inbox, owner, token, limit, site, after (a rowid or null).
+// Codes and links are loaded only for trusted mail. Binds: inbox, owner, token, limit, site, after (a rowid or
+// null), trustedOnly (0 or 1). Without an anchor (no site) any verified sender counts as trusted.
 const pollSql = (order: string) =>
   "SELECT i.expires_at, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
-  "m.id, m.received_at, m.from_address, m.sender_domain, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
+  "m.id, m.rowid AS arrival, m.received_at, m.from_address, m.sender_domain, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
   "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) AS has_extraction, " +
   `CASE WHEN ${TRUSTED} THEN (SELECT json_group_array(json_object('kind', e.kind, 'value', e.value, 'rank', e.rank, 'seq', e.rowid)) ` +
   "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
   // Rowids follow arrival order, which received_at (stamped before the message is stored) may not.
+  // Filters on messages sit in the join, ahead of the LIMIT, so that matching none still returns the inbox row.
   "FROM inboxes i LEFT JOIN messages m ON m.inbox_id = i.id AND (?6 IS NULL OR m.rowid > ?6) " +
+  // 'unparsed' also matches the html_unparsed flag.
+  `AND (?7 = 0 OR (${TRUSTED} AND instr(m.flags_json, 'unparsed') = 0)) ` +
   "WHERE i.id = ?1 AND i.owner_id = ?2 AND (i.created_by_token = ?3 OR i.assigned_token = ?3) AND i.deleted_at IS NULL " +
   `ORDER BY ${order} LIMIT ?4`;
 
@@ -175,17 +179,17 @@ const POLL_TRUSTED_FIRST = pollSql(`${TRUSTED} DESC, ${NEWEST}`);
 // For list_emails: plain newest first, read off the (inbox_id, received_at) index.
 const POLL_NEWEST = pollSql(NEWEST);
 
-type PolledMessage = MessageRow & { has_extraction: number; extractions: string | null };
+type PolledMessage = MessageRow & { arrival: number; has_extraction: number; extractions: string | null };
 type PollRow = { expires_at: string | null; token_ok: number } & (PolledMessage | (Omit<PolledMessage, "id"> & { id: null }));
 
 async function poll(
   c: Context<AppEnv>,
   inboxId: string,
   site: string | null,
-  { sql = POLL_TRUSTED_FIRST, limit = MESSAGE_LIMIT, afterRow = null as number | null } = {},
+  { sql = POLL_TRUSTED_FIRST, limit = MESSAGE_LIMIT, afterRow = null as number | null, trustedOnly = false } = {},
 ): Promise<PolledMessage[]> {
   const p = agentOf(c);
-  const { results } = await c.env.DB.prepare(sql).bind(inboxId, p.ownerId, p.tokenId, limit, site, afterRow).all<PollRow>();
+  const { results } = await c.env.DB.prepare(sql).bind(inboxId, p.ownerId, p.tokenId, limit, site, afterRow, trustedOnly ? 1 : 0).all<PollRow>();
   const inbox = results[0];
   if (!inbox) throw inboxNotFound();
   if (!inbox.token_ok) throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", "Send Authorization: Bearer <token>.");
@@ -237,7 +241,7 @@ function isUnreadable(m: PolledMessage): boolean {
   return flags.includes("unparsed") || flags.includes("html_unparsed");
 }
 
-// Responses about mail that fails the rule carry ids, domains and reasons, never content.
+// Responses about mail that fails the rule carry ids, registrable domains and reasons, never content.
 export async function waitForCode(c: Context<AppEnv>) {
   const inbox = await loadInbox(c, c.req.param("id")!);
   const { anchor, fromDomain, site } = anchorOf(c, inbox);
@@ -249,7 +253,7 @@ export async function waitForCode(c: Context<AppEnv>) {
 
   for (;;) {
     const messages = await poll(c, inbox.id, site);
-    const ignored: { email_id: string; from_domain: string | null; sender_verified: boolean; reason: string }[] = [];
+    const ignored: { email_id: string; from_site: string | null; sender_verified: boolean; reason: string }[] = [];
     let noCode: MessageRow | null = null;
     for (const m of messages) {
       const reason = senderProblem(m, site);
@@ -273,7 +277,7 @@ export async function waitForCode(c: Context<AppEnv>) {
       if (m.ignored_reported_at) continue;
       if (!reason) noCode ??= m;
       else if (!unreadable && m.has_extraction) {
-        ignored.push({ email_id: m.id, from_domain: m.sender_domain, sender_verified: m.sender_verified === 1, reason });
+        ignored.push({ email_id: m.id, from_site: senderSite(m.sender_domain), sender_verified: m.sender_verified === 1, reason });
       }
     }
 
@@ -316,10 +320,13 @@ export async function waitForCode(c: Context<AppEnv>) {
 const LIST_LIMIT = 50;
 
 // list_emails, and wait_for_email when `wait` is given: the same trust rule as wait_for_code, applied to each
-// message. Newest first; with `after`, only mail that arrived later.
+// message. Newest first; with `after`, only mail that arrived later. `trusted_only=true` leaves out mail that
+// fails the rule (without an anchor, any verified sender passes it). `latest_email_id` is the latest arrival
+// returned, which need not sort first: it is what to pass as the next `after`.
 export async function listEmails(c: Context<AppEnv>) {
   const inbox = await loadInbox(c, c.req.param("id")!);
   const { site } = anchorOf(c, inbox);
+  const trustedOnly = c.req.query("trusted_only") === "true";
   const after = c.req.query("after");
   let afterRow: number | null = null;
   if (after !== undefined) {
@@ -331,14 +338,21 @@ export async function listEmails(c: Context<AppEnv>) {
   const deadline = started + clampWait(c.req.query("wait"), 0) * 1000;
 
   for (;;) {
-    const messages = await poll(c, inbox.id, site, { sql: POLL_NEWEST, limit: LIST_LIMIT, afterRow });
+    // One more than is returned, to know whether there is more.
+    const found = await poll(c, inbox.id, site, { sql: POLL_NEWEST, limit: LIST_LIMIT + 1, afterRow, trustedOnly });
+    const listed = found
+      .slice(0, LIST_LIMIT)
+      .map((m) => ({ m, reason: isUnreadable(m) ? ("unparsed" as const) : senderProblem(m, site) }))
+      // The query's check is coarser than senderProblem, which decides.
+      .filter(({ reason }) => !trustedOnly || !reason);
     const now = clock.now();
-    if (messages.length || now >= deadline) {
+    if (listed.length || now >= deadline) {
+      const latest = listed.reduce<PolledMessage | null>((max, { m }) => (max && max.arrival > m.arrival ? max : m), null);
       return c.json({
-        emails: messages.map((m) => {
-          const reason = isUnreadable(m) ? "unparsed" : senderProblem(m, site);
-          return reason ? withheldView(m, reason) : sandboxView(m, extractionsOf(m));
-        }),
+        emails: listed.map(({ m, reason }) => (reason ? withheldView(m, reason) : sandboxView(m, extractionsOf(m)))),
+        has_more: found.length > LIST_LIMIT,
+        // With nothing new the cursor stays where it was.
+        latest_email_id: latest?.id ?? after ?? null,
       });
     }
     await clock.sleep(Math.min(pollDelay(now - started), deadline - now));
