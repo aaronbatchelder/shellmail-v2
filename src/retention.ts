@@ -14,7 +14,8 @@ const BUDGET_MS = 20_000;
 const MAX_INBOXES = 200;
 const OWNER_PAGE = 200;
 const AUDIT_BATCH = 5000;
-const AUDIT_QUERIES = 50;
+// Small enough to leave room for inbox purges on Workers Free (50 D1 queries per run).
+const AUDIT_QUERIES = 15;
 // R2 or D1 is probably down: stop, and try again next run.
 const MAX_FAILURES_IN_A_ROW = 5;
 
@@ -39,7 +40,7 @@ const cutoff = (days: number) => new Date(Date.now() - days * DAY).toISOString()
 function retentionDays(json: string | null): number | null {
   try {
     const days = readSettings(json).audit_retention_days;
-    return Number.isInteger(days) && days > 0 ? days : null;
+    return Number.isInteger(days) && days > 0 && days <= 3650 ? days : null;
   } catch {
     return null;
   }
