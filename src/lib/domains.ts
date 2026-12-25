@@ -54,3 +54,9 @@ export function baseDomain(host: string): string {
   }
   return labels.slice(-2).join(".");
 }
+
+// A valid host that one party can register, i.e. not a TLD or a shared suffix like co.uk or github.io.
+export function registrableHost(input: string): string | null {
+  const h = cleanHost(input);
+  return h && !MULTI_PART_SUFFIXES.has(h) ? h : null;
+}

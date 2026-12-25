@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { isSenderVerified, readAuthResults } from "../src/inbound/auth-results";
 import { parseEmail } from "../src/inbound/parse";
 import { domainOf } from "../src/lib/domains";
-import { pass, rawEmail } from "./helpers";
+import { dkimSignature, pass, rawEmail } from "./helpers";
 
 const H = (key: string, value: string) => ({ key, value });
-const AR = (value: string) => [H("authentication-results", value)];
+const SIG = (domain: string) => H("dkim-signature", dkimSignature(domain));
+const AR = (value: string, signers = ["acme.com"]) => [H("authentication-results", value), ...signers.map(SIG)];
 const parse = (raw: string) => parseEmail(new TextEncoder().encode(raw).buffer as ArrayBuffer);
 
 // The whole path: raw bytes -> parsed headers and From -> verdict.
@@ -13,8 +14,8 @@ async function verdict(raw: string): Promise<boolean> {
   const p = await parse(raw);
   return isSenderVerified(readAuthResults(p.headers, "mx.test"), domainOf(p.fromAddress));
 }
-const mail = (auth: string | undefined, from = "no-reply@acme.com", extraHeaders?: string[]) =>
-  rawEmail({ from, to: "x@shellmail.test", subject: "Verify", text: "hi", auth, extraHeaders });
+const mail = (auth: string | undefined, from = "no-reply@acme.com", extraHeaders?: string[], dkim?: string[]) =>
+  rawEmail({ from, to: "x@shellmail.test", subject: "Verify", text: "hi", auth, extraHeaders, dkim });
 
 describe("readAuthResults", () => {
   it("reads the topmost trusted header", () => {
@@ -31,6 +32,7 @@ describe("readAuthResults", () => {
       [
         H("authentication-results", "mx.test; dkim=fail header.d=acme.com; dmarc=fail header.from=acme.com"),
         H("authentication-results", "mx.test; dkim=pass header.d=acme.com; dmarc=pass header.from=acme.com"),
+        SIG("acme.com"),
       ],
       "mx.test",
     );
@@ -41,7 +43,7 @@ describe("readAuthResults", () => {
   it("never looks past the first header, even when that one is from another server", () => {
     for (const first of ["authentication-results", "arc-authentication-results"]) {
       const a = readAuthResults(
-        [H(first, "i=1; other.example; dkim=none"), H("authentication-results", pass("acme.com"))],
+        [H(first, "i=1; other.example; dkim=none"), H("authentication-results", pass("acme.com")), SIG("acme.com")],
         "mx.test",
       );
       expect(a).toEqual({ trusted: false, dkimPass: [], spf: null, dmarc: null, dmarcFrom: null });
@@ -49,7 +51,7 @@ describe("readAuthResults", () => {
   });
 
   it("reads ARC authentication results", () => {
-    const a = readAuthResults([H("arc-authentication-results", "i=1; mx.test; dkim=pass header.d=acme.com")], "mx.test");
+    const a = readAuthResults([H("arc-authentication-results", "i=1; mx.test; dkim=pass header.d=acme.com"), SIG("acme.com")], "mx.test");
     expect(a.dkimPass).toEqual(["acme.com"]);
   });
 
@@ -76,7 +78,7 @@ describe("readAuthResults", () => {
   });
 
   it("never reads results or properties out of a comment", () => {
-    const a = readAuthResults(AR("mx.test; dkim=pass (header.d=acme.com; dmarc=pass header.from=acme.com) header.d=evil.com"), "mx.test");
+    const a = readAuthResults(AR("mx.test; dkim=pass (header.d=acme.com; dmarc=pass header.from=acme.com) header.d=evil.com", ["acme.com", "evil.com"]), "mx.test");
     expect(a).toMatchObject({ dkimPass: ["evil.com"], dmarc: null, dmarcFrom: null });
   });
 
@@ -89,7 +91,7 @@ describe("readAuthResults", () => {
   });
 
   it("never reads a property out of a quoted value", () => {
-    const a = readAuthResults(AR('mx.test; dkim=pass header.i="x header.d=acme.com"@evil.com header.d=evil.com'), "mx.test");
+    const a = readAuthResults(AR('mx.test; dkim=pass header.i="x header.d=acme.com"@evil.com header.d=evil.com', ["acme.com", "evil.com"]), "mx.test");
     expect(a.dkimPass).toEqual(["evil.com"]);
   });
 
@@ -165,12 +167,12 @@ describe("sender verification from raw mail", () => {
 
   it("reads folded multi-line headers", async () => {
     const folded = "mx.test;\r\n\tdkim=pass (good signature)\r\n header.d=acme.com;\r\n  spf=none";
-    expect(await verdict(mail(folded))).toBe(true);
+    expect(await verdict(mail(folded, "no-reply@acme.com", [], ["acme.com"]))).toBe(true);
   });
 
   it("ignores a forged header below another server's header", async () => {
     const forged = [`Authentication-Results: ${pass("acme.com")}`];
-    expect(await verdict(mail("other.example; dkim=none", "no-reply@acme.com", forged))).toBe(false);
+    expect(await verdict(mail("other.example; dkim=none", "no-reply@acme.com", forged, ["acme.com"]))).toBe(false);
   });
 
   it("does not verify mail with two From headers", async () => {
@@ -183,5 +185,70 @@ describe("sender verification from raw mail", () => {
     const raw = mail(pass("acme.com"), "a@acme.com>, <b@evil.com");
     expect((await parse(raw)).fromAddress).toBe("");
     expect(await verdict(raw)).toBe(false);
+  });
+});
+
+describe("text injected into the trusted header", () => {
+  const acme = "no-reply@acme.com";
+  const injected: [string, string[]][] = [
+    ["mx.test; dkim=fail header.d=evil.com; dkim=pass header.d=acme.com; spf=none; dmarc=fail header.from=acme.com", ["evil.com"]],
+    ["mx.test; spf=none smtp.helo=x; dkim=pass header.d=acme.com; dmarc=none header.from=acme.com", []],
+    ["mx.test; spf=none smtp.helo=x; dmarc=pass header.from=acme.com (; dmarc=fail header.from=acme.com)", []],
+    ['mx.test; spf=none smtp.helo=x; dmarc=pass header.from=acme.com "; dmarc=fail header.from=acme.com"', []],
+  ];
+  it.each(injected)("does not verify %s", async (auth, signers) => {
+    expect(await verdict(mail(auth, acme, [], signers))).toBe(false);
+    // A sender can also attach a junk signature naming acme.com; the server then reports it as failed.
+    if (auth.includes("dmarc=pass")) expect(await verdict(mail(auth, acme, [], ["acme.com"]))).toBe(false);
+  });
+
+  it("does not verify a domain with both a passing and a non-passing DKIM result", async () => {
+    for (const bad of ["fail", "neutral", "permerror"]) {
+      const auth = `mx.test; dkim=pass header.d=acme.com; dkim=${bad} header.d=ACME.com; dmarc=pass header.from=acme.com`;
+      expect(await verdict(mail(auth))).toBe(false);
+    }
+  });
+
+  it("keeps a passing signer when a different domain fails", async () => {
+    expect(await verdict(mail("mx.test; dkim=fail header.d=esp.example; dkim=pass header.d=acme.com"))).toBe(true);
+  });
+
+  it("requires the signing domain to appear in a DKIM-Signature on the message", async () => {
+    const auth = "mx.test; dkim=pass header.d=acme.com";
+    expect(await verdict(mail(auth, acme, [], []))).toBe(false);
+    expect(await verdict(mail(auth, acme, [], ["evil.com"]))).toBe(false);
+    expect(await verdict(mail(auth, acme, ["DKIM-Signature: v=1; a=rsa-sha256;\r\n\td=ACME.com; s=s1; b=x"], []))).toBe(true);
+    expect(await verdict(mail(auth, acme, ["DKIM-Signature: v=1; i=@acme.com; h=from:d=acme.com; d=evil.com; b=x"], []))).toBe(false);
+  });
+
+  it("accepts DMARC alone only when no comment or quoted string could hide later text", async () => {
+    const spfOnly = "mx.test; spf=pass smtp.mailfrom=acme.com; dmarc=pass header.from=acme.com";
+    expect(await verdict(mail(spfOnly))).toBe(true);
+    expect(await verdict(mail(`${spfOnly} (p=REJECT)`))).toBe(false);
+    expect(await verdict(mail(`${spfOnly}; arc=none reason="x"`))).toBe(false);
+    expect(await verdict(mail("mx.test; spf=pass (ok) smtp.mailfrom=acme.com; dmarc=pass header.from=acme.com"))).toBe(true);
+  });
+});
+
+describe("public-suffix and malformed signers", () => {
+  it.each(["com", "co.uk", "github.io", "GitHub.io.", "acme..com", "-acme.com", "acme.com/x"])("rejects header.d=%s", (d) => {
+    expect(readAuthResults(AR(`mx.test; dkim=pass header.d=${d}`, [d]), "mx.test").dkimPass).toEqual([]);
+  });
+
+  it("accepts a name registered under a public suffix", () => {
+    expect(readAuthResults(AR("mx.test; dkim=pass header.d=acme.co.uk", ["acme.co.uk"]), "mx.test").dkimPass).toEqual(["acme.co.uk"]);
+  });
+});
+
+describe("ambiguous From", () => {
+  it("blanks the name along with the address", async () => {
+    const p = await parse(rawEmail({ from: "a@acme.com", fromName: "Acme", to: "x@shellmail.test", subject: "s", extraHeaders: ['From: "Boss" <b@evil.com>'] }));
+    expect([p.fromAddress, p.fromName]).toEqual(["", ""]);
+  });
+
+  it("counts a From header written with a space before the colon", async () => {
+    const p = await parse(rawEmail({ from: "c@acme.com", to: "x@shellmail.test", subject: "s", extraHeaders: ["From : <b@evil.com>"] }));
+    expect(p.headers.filter((h) => h.key === "from")).toHaveLength(2);
+    expect(p.fromAddress).toBe("");
   });
 });

@@ -1,5 +1,5 @@
 // src/inbound/auth-results.ts
-import { hostMatches } from "../lib/domains";
+import { hostMatches, registrableHost } from "../lib/domains";
 
 export interface AuthResults {
   trusted: boolean;
@@ -7,15 +7,17 @@ export interface AuthResults {
   spf: string | null;
   dmarc: string | null;
   dmarcFrom: string | null;
+  dmarcUnsafe?: true; // DMARC alone must not verify, see readAuthResults
 }
 
 const UNTRUSTED: AuthResults = { trusted: false, dkimPass: [], spf: null, dmarc: null, dmarcFrom: null };
 
 // Splits a header value into ";" sections of words. Comments are dropped and a quoted string stays
 // part of its word, because both can carry sender-chosen text (e.g. smtp.mailfrom="a; dkim=pass"@x).
-// Returns null when a quote or comment never closes.
-function tokenize(value: string): string[][] | null {
+// `opaque` marks the sections holding either. Returns null when a quote or comment never closes.
+function tokenize(value: string): { sections: string[][]; opaque: Set<number> } | null {
   const sections: string[][] = [[]];
+  const opaque = new Set<number>();
   let word = "";
   let quoted = false;
   let depth = 0;
@@ -37,8 +39,10 @@ function tokenize(value: string): string[][] | null {
     } else if (c === '"') {
       word += c;
       quoted = true;
+      opaque.add(sections.length - 1);
     } else if (c === "(") {
       endWord();
+      opaque.add(sections.length - 1);
       depth = 1;
     } else if (c === ";") {
       endWord();
@@ -56,7 +60,19 @@ function tokenize(value: string): string[][] | null {
   }
   if (quoted || depth > 0) return null;
   endWord();
-  return sections;
+  return { sections, opaque };
+}
+
+// The d= domains of the message's own DKIM-Signature headers.
+function signingDomains(headers: { key: string; value: string }[]): Set<string> {
+  const domains = new Set<string>();
+  for (const h of headers) {
+    if (h.key !== "dkim-signature") continue;
+    const tags = h.value.split(";").map((t) => t.replace(/\s+/g, ""));
+    const d = tags.filter((t) => t.startsWith("d="));
+    if (d.length === 1) domains.add(d[0]!.slice(2).toLowerCase().replace(/\.$/, ""));
+  }
+  return domains;
 }
 
 // The value of a property such as header.d, only when it appears exactly once.
@@ -69,41 +85,62 @@ function property(words: string[], name: string): string | null {
 
 // Only the topmost Authentication-Results (or ARC-Authentication-Results) header can come from our
 // receiving server; anything below it may have been written by the sender, so it is never read.
+// Even that header may echo sender text unescaped, so its passes are cross-checked against the message.
 export function readAuthResults(headers: { key: string; value: string }[], trustedId: string): AuthResults {
   const first = headers.find((h) => h.key === "authentication-results" || h.key === "arc-authentication-results");
   if (!first || !trustedId) return UNTRUSTED;
-  const sections = tokenize(first.value);
-  if (!sections) return UNTRUSTED;
-  if (first.key === "arc-authentication-results" && /^i=\d+$/i.test(sections[0]?.join("") ?? "")) sections.shift();
+  const tokens = tokenize(first.value);
+  if (!tokens) return UNTRUSTED;
+  const sections = [...tokens.sections];
+  let shifted = 0;
+  if (first.key === "arc-authentication-results" && /^i=\d+$/i.test(sections[0]?.join("") ?? "")) {
+    sections.shift();
+    shifted = 1;
+  }
   const [authserv, ...results] = sections;
   if (authserv?.[0]?.toLowerCase() !== trustedId.toLowerCase()) return UNTRUSTED;
 
   const out: AuthResults = { trusted: true, dkimPass: [], spf: null, dmarc: null, dmarcFrom: null };
   let dmarcCount = 0;
-  for (const words of results) {
+  let dmarcIndex = -1;
+  const failed = new Set<string>(); // domains with any non-passing DKIM result
+  for (const [index, words] of results.entries()) {
+    if (/^dkim\b/i.test(words[0] ?? "") && words[0]!.toLowerCase() !== "dkim=pass") {
+      for (const w of words) {
+        const d = /^header\.d="?([^"]*?)\.?"?$/i.exec(w);
+        if (d) failed.add(d[1]!.toLowerCase());
+      }
+    }
     const m = /^(dkim|spf|dmarc)=([a-z]+)$/i.exec(words[0] ?? "");
     if (!m) continue;
     const method = m[1]!.toLowerCase();
     const result = m[2]!.toLowerCase();
     if (method === "dkim" && result === "pass") {
       const d = property(words, "header.d");
-      if (d) out.dkimPass.push(d);
+      const host = d ? registrableHost(d) : null;
+      if (host) out.dkimPass.push(host);
     } else if (method === "spf") {
       out.spf = result;
     } else if (method === "dmarc") {
       dmarcCount++;
+      dmarcIndex = shifted + 1 + index; // position among all sections, past i= and the authserv-id
       out.dmarc = result;
       out.dmarcFrom = property(words, "header.from");
     }
   }
   // A server reports DMARC once; a second result means something was injected.
   if (dmarcCount > 1) out.dmarc = out.dmarcFrom = null;
+  const signed = signingDomains(headers);
+  out.dkimPass = out.dkimPass.filter((d) => signed.has(d) && !failed.has(d));
+  // A comment or quote at or after the DMARC result could be hiding the server's real verdict.
+  const hidden = [...tokens.opaque].some((i) => i >= dmarcIndex);
+  if (out.dmarcFrom && (hidden || failed.has(out.dmarcFrom))) out.dmarcUnsafe = true;
   return out;
 }
 
 export function isSenderVerified(a: AuthResults, fromDomain: string | null): boolean {
   if (!a.trusted || !fromDomain) return false;
   // DMARC vouches for the exact From domain it evaluated; DKIM also covers subdomains of the signer.
-  if (a.dmarc === "pass" && a.dmarcFrom === fromDomain.toLowerCase()) return true;
+  if (a.dmarc === "pass" && !a.dmarcUnsafe && a.dmarcFrom === fromDomain.toLowerCase()) return true;
   return a.dkimPass.some((d) => hostMatches(fromDomain, d));
 }

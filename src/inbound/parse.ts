@@ -23,14 +23,17 @@ function soleFrom(headers: { key: string; value: string }[]): string {
 
 export async function parseEmail(raw: ArrayBuffer): Promise<ParsedEmail> {
   const e = await PostalMime.parse(raw);
+  // postal-mime keeps space before the colon ("From :") in the key; other readers ignore it.
+  const headers = e.headers.map((h) => ({ key: h.key.trim().toLowerCase(), value: h.value }));
+  const fromAddress = soleFrom(headers);
   return {
-    fromAddress: soleFrom(e.headers),
-    fromName: e.from?.name ?? "",
+    fromAddress,
+    fromName: fromAddress ? (e.from?.name ?? "") : "",
     subject: e.subject ?? "",
     messageId: e.messageId ?? null,
     inReplyTo: e.inReplyTo ?? null,
     html: e.html ?? null,
     text: e.text ?? null,
-    headers: e.headers.map((h) => ({ key: h.key.toLowerCase(), value: h.value })),
+    headers,
   };
 }
