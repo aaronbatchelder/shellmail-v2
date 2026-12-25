@@ -58,14 +58,28 @@ export function rawEmail(o: { from: string; fromName?: string; to: string; subje
 }
 
 export async function deliver(o: Parameters<typeof rawEmail>[0]): Promise<{ rejected: string | null }> {
-  const bytes = new TextEncoder().encode(rawEmail(o));
+  return deliverRaw(o.to, rawEmail(o), { from: o.from });
+}
+
+// Delivers a hand-built message. `rawSize` can be overstated to exercise the size limit;
+// `read` says whether the handler touched the body.
+export async function deliverRaw(
+  to: string,
+  source: string,
+  opts: { from?: string; rawSize?: number } = {},
+): Promise<{ rejected: string | null; read: boolean }> {
+  const bytes = new TextEncoder().encode(source);
   let rejected: string | null = null;
+  let read = false;
   const message = {
-    from: o.from,
-    to: o.to,
+    from: opts.from ?? "envelope@sender.test",
+    to,
     headers: new Headers(),
-    raw: new Response(bytes).body!,
-    rawSize: bytes.byteLength,
+    get raw() {
+      read = true;
+      return new Response(bytes).body!;
+    },
+    rawSize: opts.rawSize ?? bytes.byteLength,
     setReject(reason: string) { rejected = reason; },
     async forward() {},
     async reply() {},
@@ -73,5 +87,5 @@ export async function deliver(o: Parameters<typeof rawEmail>[0]): Promise<{ reje
   const ctx = createExecutionContext();
   await worker.email(message, env, ctx);
   await waitOnExecutionContext(ctx);
-  return { rejected };
+  return { rejected, read };
 }
