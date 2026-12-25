@@ -20,21 +20,30 @@ export function createApp(): Hono<AppEnv> {
   return app;
 }
 
+const guards = new WeakSet<Function>();
+
+export function isGuard(h: Function): boolean {
+  return guards.has(h);
+}
+
 function guard(routeKey: string): MiddlewareHandler<AppEnv> {
   const rule = ROUTES[routeKey];
-  return async (c, next) => {
+  const middleware: MiddlewareHandler<AppEnv> = async (c, next) => {
     const principal = await authenticate(c.env.DB, c.req.header("Authorization"));
     c.set("principal", principal);
     const ids = {
       ownerId: principal.kind === "owner" || principal.kind === "agent" ? principal.ownerId : null,
       tokenId: principal.kind === "agent" ? principal.tokenId : null,
     };
-    const target = c.req.param("id") ?? null;
+    const target = c.req.param("id")?.slice(0, 64) ?? null;
     try {
       authorize(rule, principal);
     } catch (e) {
       if (rule.auth !== "none") {
-        await audit(c.env.DB, { ...ids, action: routeKey, target, result: e instanceof ApiError ? e.code : "error" });
+        const entry = { ...ids, action: routeKey, target, result: e instanceof ApiError ? e.code : "error" };
+        // An owner-less refusal would never be shown or purged, and anyone could grow the table with them.
+        if (entry.ownerId === null) console.warn("refused", JSON.stringify(entry));
+        else await audit(c.env.DB, entry);
       }
       throw e;
     }
@@ -44,6 +53,8 @@ function guard(routeKey: string): MiddlewareHandler<AppEnv> {
       await audit(c.env.DB, { ...ids, action: routeKey, target, result });
     }
   };
+  guards.add(middleware);
+  return middleware;
 }
 
 // The only way to add a route. Throws at startup if the route has no policy rule.
