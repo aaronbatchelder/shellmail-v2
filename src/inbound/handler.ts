@@ -19,6 +19,8 @@ const MAX_FROM_NAME_CHARS = 120;
 const MAX_HEADER_CHARS = 998; // addresses and message ids: one header line
 const MAX_LINKS = 20; // each of kept and ignored
 const MAX_URL_CHARS = 4096;
+// One answer for every permanent rejection, so it doesn't reveal whether an address exists.
+const REJECT_MESSAGE = "Address not accepted";
 
 interface InboxRow {
   id: string;
@@ -48,8 +50,8 @@ const errorName = (error: unknown) => (error instanceof Error ? error.name : typ
 
 const storable = <T extends { url: string }>(links: T[]) => links.filter((l) => l.url.length <= MAX_URL_CHARS).slice(0, MAX_LINKS);
 
-// What we store when the message can't be parsed: nothing taken from it.
-const UNPARSED: Summary = {
+// What we store when the message can't be processed: nothing taken from it.
+const unparsed = (): Summary => ({
   fromAddress: null,
   fromName: null,
   subject: null,
@@ -61,7 +63,7 @@ const UNPARSED: Summary = {
   flags: ["unparsed", "sender_unverified"],
   codes: [],
   links: { kept: [], ignored: [] },
-};
+});
 
 async function summarize(parsed: ParsedEmail, forDomain: string | null, env: Env): Promise<Summary> {
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
@@ -121,14 +123,33 @@ async function store(
   await db.batch(stmts);
 }
 
-// Never throws: a thrown error would make Email Routing retry or bounce with no control over either.
-// When we can't keep a message we reject it, so the sender learns of it instead of it vanishing.
+// Parses and summarizes, failing closed: mail we can't process is kept as unparsed with nothing extracted.
+async function summarizeOrFailClosed(raw: ArrayBuffer, forDomain: string | null, env: Env, ids: { message_id: string; inbox_id: string }): Promise<Summary> {
+  const failClosed = (event: string, error: unknown) => {
+    console.warn(event, JSON.stringify({ ...ids, error: errorName(error) }));
+    return unparsed();
+  };
+  let parsed: ParsedEmail;
+  try {
+    parsed = await parseEmail(raw);
+  } catch (error) {
+    return failClosed("email_parse_failed", error);
+  }
+  try {
+    return await summarize(parsed, forDomain, env);
+  } catch (error) {
+    return failClosed("email_summarize_failed", error);
+  }
+}
+
+// setReject is a permanent (5xx) refusal, used only for mail we will never accept. A transient failure
+// (D1 or R2 down) is thrown, so Cloudflare answers with a temporary 4xx and the sender retries.
 export async function handleEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
   const address = message.to.trim().toLowerCase();
   const recipientDomain = domainOf(address);
-  const reject = (reason: string) => {
+  const reject = (reason: "unknown_address" | "too_large") => {
     console.warn("email_rejected", JSON.stringify({ recipient_domain: recipientDomain, reason }));
-    message.setReject(reason);
+    message.setReject(REJECT_MESSAGE);
   };
   const messageId = newId("em");
   let r2Key: string | null = null;
@@ -141,27 +162,16 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       )
       .bind(address, now)
       .first<InboxRow>();
-    if (!inbox) return reject("Unknown or expired address");
-    if (message.rawSize > MAX_MESSAGE_BYTES) return reject("Message too large");
+    if (!inbox) return reject("unknown_address");
+    if (message.rawSize > MAX_MESSAGE_BYTES) return reject("too_large");
 
-    const settings = readSettings(inbox.settings_json);
     const raw = await new Response(message.raw).arrayBuffer();
-    r2Key = `${inbox.id}/${messageId}.eml`;
-    await env.MAIL.put(r2Key, raw);
-
-    let summary: Summary;
-    try {
-      summary = await summarize(await parseEmail(raw), inbox.for_domain, env);
-    } catch (error) {
-      console.warn("email_parse_failed", JSON.stringify({ message_id: messageId, inbox_id: inbox.id, error: errorName(error) }));
-      summary = UNPARSED;
+    // An owner who discards bodies never has one written; extraction works from memory.
+    if (!readSettings(inbox.settings_json).discard_bodies) {
+      r2Key = `${inbox.id}/${messageId}.eml`;
+      await env.MAIL.put(r2Key, raw);
     }
-
-    // The owner's choice applies to unparsed mail too.
-    if (settings.discard_bodies) {
-      await env.MAIL.delete(r2Key);
-      r2Key = null;
-    }
+    const summary = await summarizeOrFailClosed(raw, inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
     await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, summary);
     await audit(env.DB, {
       ownerId: inbox.owner_id,
@@ -179,6 +189,6 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
         console.error("email_orphan", JSON.stringify({ r2_key: r2Key, error: errorName(cleanup) }));
       }
     }
-    reject("Temporary processing error");
+    throw error;
   }
 }

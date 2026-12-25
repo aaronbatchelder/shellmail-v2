@@ -47,7 +47,7 @@ describe("inbound rejection", () => {
     const logs = captureLogs();
     const to = await address();
     const r = await deliverRaw(to, rawEmail({ from: "a@acme.com", to, subject: "secret subject", text: "y" }));
-    expect(r.rejected).toBeTruthy();
+    expect(r.rejected).toBe("Address not accepted");
     expect(r.read).toBe(false);
     expect(await count("messages")).toBe(0);
     expect(await count("audit_log")).toBe(0);
@@ -60,7 +60,8 @@ describe("inbound rejection", () => {
   it("rejects oversized mail without reading it", async () => {
     const inbox = await makeInbox();
     const r = await deliverRaw(inbox.address, "Subject: x\r\n\r\ny", { rawSize: MAX_MESSAGE_BYTES + 1 });
-    expect(r.rejected).toBeTruthy();
+    // Same answer as an unknown address, so size can't be used to probe which addresses exist.
+    expect(r.rejected).toBe("Address not accepted");
     expect(r.read).toBe(false);
     expect(await count("messages")).toBe(0);
     expect(await stored()).toEqual([]);
@@ -163,7 +164,25 @@ describe("inbound pipeline", () => {
     expect(logs.join("\n")).not.toMatch(/secret|482913/i);
   });
 
-  it("discards bodies when the owner asks", async () => {
+  it("fails closed, under its own log key, when processing a parsed message throws", async () => {
+    const logs = captureLogs();
+    vi.spyOn(HTMLRewriter.prototype, "on").mockImplementation(() => {
+      throw new RangeError("secret 482913");
+    });
+    const inbox = await makeInbox();
+    const r = await deliver({ from: "a@acme.com", to: inbox.address, subject: "secret subject", html: "<p>Your code is 482913</p>", auth: pass("acme.com") });
+    expect(r.rejected).toBeNull();
+    const m = await message(inbox.id);
+    expect(JSON.parse(m.flags_json)).toEqual(["unparsed", "sender_unverified"]);
+    expect(m).toMatchObject({ subject: null, sender_verified: 0 });
+    expect(await count("extractions")).toBe(0);
+    expect(logs.join("\n")).toContain("email_summarize_failed");
+    expect(logs.join("\n")).not.toContain("email_parse_failed");
+    expect(logs.join("\n")).not.toMatch(/secret|482913/i);
+  });
+
+  it("never writes the body to R2 when the owner discards bodies", async () => {
+    const put = vi.spyOn(env.MAIL, "put");
     const inbox = await makeInbox({ settings: { discard_bodies: true } });
     await deliver({ from: "a@acme.com", to: inbox.address, subject: "Your code", text: "Your code is 482913", auth: pass("acme.com") });
     const m = await message(inbox.id);
@@ -171,14 +190,16 @@ describe("inbound pipeline", () => {
     expect(m.r2_key).toBeNull();
     expect(await stored()).toEqual([]);
     expect((await extractions(m.id)).map((e) => e.value)).toEqual(["482913"]);
+    expect(put).not.toHaveBeenCalled();
   });
 
   it("discards an unparsable body too when the owner asks", async () => {
     captureLogs();
+    const put = vi.spyOn(env.MAIL, "put");
     const inbox = await makeInbox({ settings: { discard_bodies: true } });
     await deliverRaw(inbox.address, unparsable(inbox.address));
     expect(await message(inbox.id)).toMatchObject({ r2_key: null, body_retained: 0 });
-    expect(await stored()).toEqual([]);
+    expect(put).not.toHaveBeenCalled();
   });
 
   it("truncates the subject and sender name", async () => {
@@ -201,35 +222,44 @@ describe("inbound pipeline", () => {
   });
 });
 
+// Transient failures must escape the handler: Cloudflare then answers 4xx and the sender retries.
 describe("inbound storage failures", () => {
   const send = (to: string) => deliver({ from: "a@acme.com", to, subject: "secret subject", text: "Your code is 482913", auth: pass("acme.com") });
 
-  it.each(["messages", "extractions"])("leaves no orphan when the %s insert fails", async (table) => {
+  it.each(["messages", "extractions"])("throws and leaves no orphan when the %s insert fails", async (table) => {
     const logs = captureLogs();
     const inbox = await makeInbox();
     await env.DB.prepare(`CREATE TRIGGER fail_insert BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT, 'boom'); END`).run();
-    const r = await send(inbox.address);
-    expect(r.rejected).toBeTruthy();
+    await expect(send(inbox.address)).rejects.toThrow("boom");
     expect(await stored()).toEqual([]);
     expect(await count("messages")).toBe(0);
     expect(await count("audit_log")).toBe(0);
     expect(logs.join("\n")).toContain("email_store_failed");
-    expect(logs.join("\n")).not.toMatch(/secret|482913/i);
+    expect(logs.join("\n")).not.toMatch(/secret|482913|boom/i);
   });
 
-  it("rejects without storing a row when R2 is down", async () => {
+  it("throws the original error even if the cleanup delete also fails", async () => {
+    const logs = captureLogs();
+    const inbox = await makeInbox();
+    await env.DB.prepare("CREATE TRIGGER fail_insert BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'boom'); END").run();
+    vi.spyOn(env.MAIL, "delete").mockRejectedValue(new Error("r2 down"));
+    await expect(send(inbox.address)).rejects.toThrow("boom");
+    expect(logs.join("\n")).toContain("email_orphan");
+  });
+
+  it("throws and stores no row when R2 is down", async () => {
     captureLogs();
     const inbox = await makeInbox();
     vi.spyOn(env.MAIL, "put").mockRejectedValue(new Error("r2 down"));
-    expect((await send(inbox.address)).rejected).toBeTruthy();
+    await expect(send(inbox.address)).rejects.toThrow("r2 down");
     expect(await count("messages")).toBe(0);
   });
 
-  it("does not throw when the inbox lookup fails", async () => {
+  it("throws when the inbox lookup fails", async () => {
     captureLogs();
     const inbox = await makeInbox();
     await env.DB.prepare("ALTER TABLE owners RENAME COLUMN settings_json TO gone").run();
-    expect((await send(inbox.address)).rejected).toBeTruthy();
+    await expect(send(inbox.address)).rejects.toThrow();
     expect(await stored()).toEqual([]);
   });
 });
