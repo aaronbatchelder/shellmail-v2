@@ -1,66 +1,124 @@
-import { baseDomain } from "../lib/domains";
+import { baseDomain, isValidHost } from "../lib/domains";
 
-const CODE_KEYWORDS = /(code|verification|verify|otp|passcode|pin\b|one[- ]time|security|confirm|log ?in|sign[- ]?in|2fa|token)/i;
-const CODE_RE = /(?<![\w-])(\d{3}[- ]\d{3}|[A-Z0-9]{4,8})(?![\w-])/g;
-// Codes drawn one digit per <span> or <td> arrive as "4 8 2 9 1 3" or one digit per line.
-const SPACED_RE = /(?<![\w-])\d(?:(?: |\r?\n)\d)+(?![\w-])/g;
-const STATED = /\b(code|otp|passcode|pin)\b[ \t]*(is\b|:)\s*$/i;
+// Only words that name a code can qualify a number. "Confirm", "security" or "sign in" appear on mail
+// with no code at all, and a wrong code is worse than none.
+const CODE_KEYWORDS = /\b(codes?|passcode|otp|pin|one[- ]time|2fa|two[- ]factor)\b/i;
+// "Use 123-456 to sign in": the number is what the reader is told to use.
+const USE_BEFORE = /\b(use|enter|type|input)[ \t]{1,3}$/i;
+const USE_AFTER = /^[ \t]{1,3}to[ \t]{1,3}(sign|log|verify|confirm|continue)\b/i;
+const STATED = /\b(code|otp|passcode|pin)\b[ \t]{0,3}(is\b|:)\s{0,4}$/i;
 const YEAR = /^(19|20)\d{2}$/;
+const MAX_CODES = 3;
+const SCORE_MARGIN = 1;
 
-// Numbers that are something other than a code. Each is blanked before looking for candidates.
-// Patterns run over untrusted mail, so keep their repetition bounded or anchored.
+// One pass, longest shapes first, so a group is never also read as its parts.
+const CANDIDATE_RE = new RegExp(
+  [
+    // One digit per <span> or <td>: "4 8 2 9 1 3" or one per line.
+    String.raw`(?<![\w-])\d(?:(?: |\r?\n)\d){1,20}(?![\w-])`,
+    // Grouped digits: 482 913, 4829-1337, 48 29 13.
+    String.raw`(?<![\w-]|\d )(?:\d{4}[- ]\d{4}|\d{3}[- ]\d{3}|\d{2}[- ]\d{2}[- ]\d{2})(?![\w-]| \d)`,
+    // Google and Facebook prefixes. The user types only the digits, so only those are captured.
+    String.raw`(?<![\w-])(?:G|FB)-(?<digits>\d{4,8})(?![\w-])`,
+    // Dashed letters and digits (KXQ-7R2) stay as shown: sites differ on whether the dash is typed.
+    String.raw`(?<![\w-])(?<dashed>(?=[A-Z-]{0,8}\d)(?=[\d-]{0,8}[A-Z])[A-Z0-9]{3,4}-[A-Z0-9]{3,4})(?![\w-])`,
+    String.raw`(?<![\w-])[A-Za-z0-9]{4,8}(?![\w-])`,
+  ].join("|"),
+  "g",
+);
+
+// Things that are not codes, including "... code" phrases that must not count as evidence. Each is blanked
+// before looking for keywords or candidates. They run over untrusted mail: never put two repetitions that
+// can match the same character next to each other, and bound or anchor the rest.
+const VALUE = String.raw`(?=[A-Za-z-]{0,20}\d)[A-Za-z0-9-]{1,30}`; // a token with a digit in it
+const labelled = (label: string, separator = "[ \\t:#]") =>
+  new RegExp(String.raw`\b(?:${label})${separator}{0,6}(?:is[ \t:]{1,3})?${VALUE}`, "gi");
+
 const DECOYS: RegExp[] = [
   /https?:\/\/\S+/g,
-  /(?<![\w.+-])[\w.+-]+@[\w.-]+/g, // email addresses
+  /(?<![\w.-])(?:[\w-]{1,63}\.){1,5}[a-z]{2,10}\/\S{0,300}/gi, // links written without a scheme
+  /(?<![\w.+-])[\w.+-]{1,64}@[\w.-]{1,255}/g, // email addresses
   /(?<!\d)\d{1,4}([/.-])\d{1,2}\1\d{1,4}(?!\d)/g, // dates
   /(?<!\d)\d{1,2}(:\d{2}){1,2}(?!\d)/g, // times
   /(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\)[ .-]?|(?<!\d)\d{3}[ .-])\d{3}[ .-]?\d{4}(?!\d)/g, // phone numbers
   /\b(call|phone|tel|fax)\b[^\d\n]{0,12}\d[\d .()-]{4,20}\d/gi,
-  /(?<!\d)\d{3,}(?:[ -]\d{3,}){2,}(?!\d)/g, // long grouped numbers: tracking, cards
-  /[$€£¥₹][ \t]?\d[\d,.]*/g, // prices
-  /(?<![\d,.])\d[\d,.]*[ \t]?(USD|EUR|GBP|CAD|AUD|dollars|points|seconds|minutes|hours|days)\b/gi,
+  /(?<!\d)\d{3,30}(?:[ -]\d{3,30}){2,20}(?!\d)/g, // long grouped numbers: tracking, cards
+  /[$€£¥₹][ \t]?\d[\d,.]{0,20}/g, // prices
+  /(?<![\d,.])\d[\d,.]{0,20}[ \t]?(USD|EUR|GBP|CAD|AUD|dollars|points|seconds|minutes|hours|days)\b/gi,
   /(?<![\d,.])\d+(?:[.,]\d+)+/g, // decimals and thousands
-  // US state and ZIP
+  // Card endings
+  /\b(?:ending(?:[ \t]{1,3}(?:in|with))?|ends[ \t]{1,3}in|last[ \t]{1,3}(?:4|four)(?:[ \t]{1,3}digits)?)[ \t:#*•]{0,8}\d{4}/gi,
+  /\b(?:visa|mastercard|amex|card)[ \t:#*•·x-]{1,12}\d{4}/gi,
+  /[*•]{2,12}[ \t]{0,3}\d{2,6}/g,
+  // Postcodes: US state and ZIP, a ZIP after a place name or ending a line, UK
   /\b(A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY]) \d{5}(-\d{4})?(?!\d)/g,
-  /\b(zip|postal)([ \t]?code)?[ \t]*:?[ \t]*\d{4,6}/gi,
-  // "Order 88231", "Suite 1200"
-  /\b(order|invoice|receipt|ticket|suite|ste|apt|unit|floor|box|parcel)[ \t]+[A-Z-]{0,4}\d[A-Z0-9-]{0,30}/gi,
-  // "Invoice number: 5566", "ref# 99812", "Tracking no. 9400"
-  /\b(order|invoice|receipt|ticket|case|reference|ref|account|acct|booking|confirmation|transaction|shipment|tracking|customer|member|policy)[ \t]*(number\b|no\.|id\b|#)[ \t]*(is\b)?[ \t]*[:#]?[ \t]*[A-Z-]{0,4}\d[A-Z0-9-]{0,30}/gi,
-  /(?<!\bcode[ \t]{0,3}:?[ \t]{0,3})#[ \t]?\d[\d-]{0,30}/gi,
+  /(?<=\b(?!(?:Code|Passcode|OTP|PIN|Is|Enter|Use)\b)[A-Z][a-z]{2,20},?[ \t])\d{5}(?:-\d{4})?(?=[ \t]{0,3}(?:[,.]|\r?$))/gm,
+  /(?<=,[ \t]{0,3})\d{5}(?:-\d{4})?(?=[ \t]{0,3}(?:[,.]|\r?$))/gm,
+  /\b[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}\b/g,
+  // Street numbers: "1455 Market Street", "500 Howard St"
+  /(?<![\w-])\d{1,6}(?=[ \t]{1,3}(?:[A-Z0-9][\w.'-]{0,20}[ \t]{1,3}){0,4}(?:St|Street|Ave|Avenue|Road|Rd|Blvd|Boulevard|Suite|Way|Lane|Ln|Drive|Dr|Parkway|Pkwy|Place|Court|Square|Terrace|Highway)\b)/g,
+  // Labelled values
+  // No colon here: "verify your order: 482913" introduces a code.
+  labelled("order|invoice|receipt|ticket|suite|ste|apt|unit|floor|box|parcel", "[ \\t#]"),
+  labelled("acct|ref|reference|error(?:[ \\t]{1,3}code)?"),
+  labelled("(?:promo|discount|coupon|zip|postal|area)(?:[ \\t-]{0,3}codes?)?"),
+  labelled("booking(?:[ \\t]{1,3}(?:confirmation|reference|number|code))?|confirmation[ \\t]{1,3}(?:number|no\\.)"),
+  labelled("(?:order|invoice|receipt|ticket|case|account|transaction|shipment|tracking|customer|member|policy|device|trip|reservation)[ \\t]{0,3}(?:number\\b|no\\.|id\\b|#)"),
+  /\b(?:account|id)[ \t]{0,3}:[ \t]{0,3}[A-Z-]{0,4}\d[A-Z0-9-]{0,30}/gi,
+  /\bID[ \t#]{1,4}\d[\d-]{0,30}/g,
+  /\bsteps?[ \t:#]{0,6}\d(?:[ ,]{1,3}\d){0,9}/gi,
+  /\b(?:zip|postal|promo|discount|coupon|error|area|qr|source|country|dress)[ \t-]{0,3}codes?\b/gi,
+  /(?<!\bcode[ \t:]{0,4})#[ \t]?\d[\d-]{0,30}/gi,
 ];
 
 // Same length as the input, so candidate positions still index into the original text.
 const maskDecoys = (text: string) => DECOYS.reduce((t, re) => t.replace(re, (m) => "~".repeat(m.length)), text);
 
 export function extractCodes(subject: string, body: string): string[] {
-  const found: { value: string; score: number; order: number }[] = [];
-  let order = 0;
-  const scan = (text: string, bonus: number) => {
+  const best = new Map<string, number>(); // value -> score, in order of first appearance
+  let subjectHasKeyword = false;
+  const scan = (input: string, isSubject: boolean) => {
+    const text = input.replace(/[^\S\r\n]/g, " "); // non-breaking and other spaces, one for one
     const masked = maskDecoys(text);
-    const candidates = [...masked.matchAll(SPACED_RE), ...masked.matchAll(CODE_RE)].sort((a, b) => a.index - b.index);
-    for (const m of candidates) {
+    if (isSubject) subjectHasKeyword = CODE_KEYWORDS.test(masked);
+    for (const m of masked.matchAll(CANDIDATE_RE)) {
       const raw = m[0];
-      const value = raw.replace(/[-\s]/g, "");
-      if (value.length < 4 || value.length > 8 || !/\d/.test(value)) continue;
+      const value = m.groups?.digits ?? m.groups?.dashed ?? raw.replace(/[-\s]/g, "");
+      if (!m.groups?.dashed && (value.length < 4 || value.length > 8)) continue;
+      if (!/\d/.test(value)) continue;
       const at = m.index;
-      const stated = STATED.test(text.slice(Math.max(0, at - 30), at));
+      const end = at + raw.length;
+      // Short slices only: this runs once per candidate.
+      const before = masked.slice(Math.max(0, at - 80), at);
+      const after = masked.slice(end, end + 40);
+      const stated = STATED.test(before);
       if (YEAR.test(value) && !stated) continue;
-      const window = text.slice(Math.max(0, at - 80), at + raw.length + 40);
-      if (!CODE_KEYWORDS.test(window)) continue;
+      // Lowercase is usually a word or an identifier, so it needs to be called the code.
+      if (/[a-z]/.test(value) && !stated && !isSubject) continue;
+      const ownLine = /(^|\n)[ \r]*$/.test(before) && /^[ \r]*(\n|$)/.test(after);
+      const qualified =
+        CODE_KEYWORDS.test(before + raw + after) ||
+        (USE_BEFORE.test(before) && USE_AFTER.test(after)) ||
+        (!isSubject && subjectHasKeyword && ownLine);
+      if (!qualified) continue;
       const score =
-        bonus +
+        (isSubject ? 5 : 0) +
         (stated ? 4 : 0) +
+        (ownLine && !isSubject ? 2 : 0) +
         (/^\d{6}$/.test(value) ? 3 : 0) +
         (/^\d+$/.test(value) ? 1 : 0) +
-        (/[A-Z]/.test(value) && /^[A-Z0-9]{6}$/.test(value) ? 2 : 0); // mixed 6-char codes beat stray numbers
-      found.push({ value, score, order: order++ });
+        (/^(?=.*[A-Za-z])[A-Za-z0-9]{6}$/.test(value) ? 2 : 0); // mixed 6-char codes beat stray numbers
+      best.set(value, Math.max(score, best.get(value) ?? 0));
     }
   };
-  scan(subject, 5);
-  scan(body, 0);
-  found.sort((a, b) => b.score - a.score || a.order - b.order);
-  return [...new Set(found.map((f) => f.value))];
+  scan(subject, true);
+  scan(body, false);
+  const top = Math.max(...best.values());
+  return [...best]
+    .filter(([, score]) => score >= top - SCORE_MARGIN)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_CODES)
+    .map(([value]) => value);
 }
 
 export interface LinkResult {
@@ -76,6 +134,7 @@ const IP_HOST = /^(\[.*\]|\d{1,3}(\.\d{1,3}){3})$/;
 function refusal(u: URL, host: string, site: string | null): string | null {
   if (u.username || u.password) return "userinfo";
   if (IP_HOST.test(host)) return "ip_host";
+  if (!isValidHost(host)) return "invalid_host"; // the URL parser lets ";", "$" and "!" through
   if (u.port) return "nonstandard_port"; // empty for the protocol's default port
   if (!site) return "no_sender_domain";
   // Redirect wrappers (click tracking) are not followed or decoded: they count as their own domain.

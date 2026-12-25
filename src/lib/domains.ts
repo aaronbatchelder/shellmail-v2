@@ -6,6 +6,9 @@ function cleanHost(s: string): string | null {
   return HOST_RE.test(h) ? h : null;
 }
 
+// A lower-case ASCII (or punycode) host name with a TLD.
+export const isValidHost = (host: string) => HOST_RE.test(host);
+
 // Accepts a bare host or a URL. Uses the URL parser so tricks like "https://acme.com:x@evil.io" resolve to evil.io.
 export function normalizeDomain(input: string): string | null {
   const s = input.trim();

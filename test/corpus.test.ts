@@ -57,3 +57,79 @@ it("extracts the right code from at least 99% of the corpus", async () => {
   expect(total).toBe(200);
   expect(misses.length, misses.join("\n")).toBeLessThanOrEqual(2);
 });
+
+// Transactional mail that carries no code. Returning anything for one of these is a wrong code.
+const STREET = "Acme Inc, 1455 Market Street, Suite 600, San Francisco, CA 94103";
+const NEGATIVES: [string, string][] = [
+  // magic links and verification links
+  ["Sign in to Linear", "Click the button below to sign in. This link expires in 15 minutes and can only be used once.\nLinear Orbit, Inc. 2261 Market Street #4855, San Francisco, CA 94114"],
+  ["Your login link", "Use this link to log in: https://acme.com/auth?token=482913\nIf you did not request it, ignore this email. " + STREET],
+  ["Confirm your email", "Confirm your email address to finish signing up. Verify at acme.com/confirm/48291337\n" + STREET],
+  ["Verify your email", "Please verify your email to activate your account.\n548 Market St, PMB 62411, San Francisco, California 94104"],
+  ["Your secure sign-in link", "Tap to sign in securely. Requested from San Francisco 94107 at 10:45 on 12/25/2026."],
+  ["Verify your device", "We did not recognize this device. Approve the sign in from the link. Device ID: 7741823"],
+  ["Confirm your account", "Hi, verify your account by clicking the link. Account: 48291337"],
+  ["Activate your workspace", "Workspace acme-2026 is waiting. Log in to confirm. 500 Howard Street, San Francisco, CA 94105"],
+  ["Sign in to your security dashboard", "Security review is due. Sign in to confirm your settings. Policy 88231."],
+  // receipts and orders
+  ["Your receipt from Acme #2041-7782", "Receipt #2041-7782\nAmount paid $20.00\nDate paid December 24, 2026\nPayment method Visa - 4242\nConfirm your billing details in the dashboard."],
+  ["Your order has shipped", "Order #112-4829137-5512331 will arrive Dec 28. Sign in to track it.\n410 Terry Avenue N., Seattle, WA 98109"],
+  ["Order confirmation", "Thanks! Your order number is 556677. Total $1,299.00. Ship to 1600 Amphitheatre Parkway, Mountain View, CA 94043"],
+  ["Order 884213 confirmed", "We received order 884213. Please confirm the delivery address: 77 King Street, London EC2A 4BX"],
+  ["Invoice INV-20931 is available", "Invoice number: INV-20931. Amount due 4,500.00 USD. Log in to pay."],
+  ["Your Uber receipt", "Total $23.48. Trip on 12/24/2026, 18:05. Verify charges in the app. Trip ID: 99812734"],
+  ["Payment received", "We received your payment of $49.00. Transaction ID 7381920. Keep this for your records and security."],
+  ["Your subscription renewed", "Plan Pro 2026. Next charge 01/25/2027. Customer number 448812. Sign in to manage."],
+  ["Refund processed", "A refund of €35,00 was issued to your card ending in 4242. Reference 55667788."],
+  ["Your parcel is on its way", "Tracking number 9400 1112 0620 3947 5512 00. Confirm a delivery window online."],
+  ["Delivery update", "UPS 1Z999AA10123456784 is out for delivery to 12 Oak Road, Springfield 62701."],
+  // security alerts
+  ["Security alert", "A new sign-in to your account from Chrome on Windows.\nIf this was you, you don't need to do anything. Device ID 7741823."],
+  ["Security alert", "New sign-in from San Francisco 94107, United States."],
+  ["Security alert", "We noticed a login from Chrome 120 on macOS 14. Error 4031."],
+  ["New login to your account", "Location: Austin, TX 78701\nIP: 203.0.113.7\nTime: 2026-12-25 09:14\nIf this wasn't you, secure your account."],
+  ["Unusual sign-in activity", "Someone tried to log in from Berlin, 10115, Germany. Please verify it was you."],
+  ["Was this you?", "Sign-in blocked for account 48291337. Case #99120. Review your security settings."],
+  ["A new SSH key was added", "Key fingerprint SHA256:9f8a2b1c was added on 25 Dec 2026. Verify it at github.com/settings/keys/99812"],
+  ["Failed login attempts", "There were 5000 failed attempts in 24 hours. Confirm your security settings."],
+  // password notices
+  ["Your password was changed", "The password for your account was changed on 12/25/2026 at 10:45. If this wasn't you, call 1-800-555-0199."],
+  ["Reset your password", "We received a request to reset the password for your account (ID 48291337). The link expires in 60 minutes.\n100 Main St, Springfield, IL 62701"],
+  ["Password reset confirmation", "Your password has been reset. Ticket 9981. Contact support at +1 (415) 555-0199 to verify."],
+  ["Two-factor authentication enabled", "Two-factor authentication is now on for your account. You enrolled a phone ending 4242 on 12/25/2026."],
+  ["Your PIN was changed", "The PIN for your card ending 9921 was changed. If not you, call 0800 123 4567."],
+  ["Recovery codes viewed", "Your backup codes were viewed from Portland 97201. Sign in to review."],
+  // card payments
+  ["Confirm your payment", "Confirm the payment of 49.99 on card ending 4242."],
+  ["Card payment confirmation", "You paid £12.50 at TESCO STORES 3297 with card **** 8812. Verify in the app."],
+  ["Transaction alert", "A charge of $980 was made on your card, last 4 digits 1234. Ref: 77120933"],
+  ["Your statement is ready", "Statement for account ending in 5521 is ready. Sign in securely to view. P.O. Box 15298, Wilmington, DE 19850"],
+  ["Payment declined", "Your Mastercard 4444 was declined. Error code 51002. Update your card to confirm your subscription."],
+  ["Wire transfer sent", "Confirmation number 44810293. Amount $5,000. Log in to verify."],
+  // bookings and appointments
+  ["Booking confirmed", "Booking confirmation ABC123 for your flight on Dec 28."],
+  ["Your reservation", "Booking reference: QX7R2K. Check in 15:00, 4 nights. 250 Ocean Drive, Miami Beach, FL 33139"],
+  ["Flight itinerary", "Flight UA 1482 departs 06:40. Confirmation number K7XQ92. Verify your passport details."],
+  ["Appointment confirmed", "See you on 12/29/2026 at 14:30, Room 4012, 30 Harbour Square, Toronto. Call 416-555-0100 to confirm."],
+  ["Table confirmed", "Dinner for 4 at 19:30. Reservation ID: 66120. Please confirm if plans change."],
+  ["Event registration", "You're registered for DevCon 2026. Ticket #A88231. Sign in at the desk."],
+  // newsletters and product mail
+  ["This week at Acme", "10000 teams joined in 2026. Read how security teams save 1500 hours. Unsubscribe: acme.com/u/99213"],
+  ["Your AI assistant is ready", "Meet the new assistant, built on GPT4 and trained for 2000 workflows. Log in to try it."],
+  ["Holiday sale", "Use promo code SAVE2026 at checkout. Ends 12/31/2026."],
+  ["20% off this week", "Your discount code XMAS25 is waiting. Sign in to shop."],
+  ["Monthly usage report", "You used 48291 requests and 1337 builds this month. Confirm your plan limits."],
+  ["Welcome to Acme", "Thanks for signing up! Confirm your email to get started. Your account number is 4829137."],
+  ["Getting started", "To sign in, follow steps 1 2 3 4 in the app. Verify your profile when done."],
+  ["Your weekly security digest", "CVE-2026-48291 affects 3 projects. Sign in to verify the fix in build 7731."],
+];
+
+it("returns a code for at most one of the code-less emails", async () => {
+  const wrong: string[] = [];
+  for (const [subject, body] of NEGATIVES) {
+    const got = extractCodes(subject, (await cleanHtml(`<pre>${body}</pre>`)).text);
+    if (got.length) wrong.push(`${subject}: ${got.join(",")}`);
+  }
+  expect(NEGATIVES.length).toBeGreaterThanOrEqual(50);
+  expect(wrong.length, wrong.join("\n")).toBeLessThanOrEqual(1);
+});
