@@ -14,3 +14,8 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 ## Owner settings
 - Concurrent `PUT /v2/settings` can lose an update (use compare-and-set on settings_json).
 - Code extraction: colon-rule wrong codes on contrived lines ("postal district: 94107", "valid for: 1440"); consider a labelled-number decoy family (see Task 9 review). Codes after 32k chars of body text are not scanned.
+
+## Inbound (src/inbound/handler.ts)
+- Duplicate delivery of an already-accepted message creates a second row. If deduping: scope to inbox + Message-ID, never match a missing id, and only drop when the stored row has the same sender_domain and sender_verified (so a forged pre-send with the expected Message-ID can't suppress the real mail).
+- Plus-addressing (`name+tag@`) is not supported; addresses are matched exactly. Generated addresses must stay lowercase without `+`. Keep Email Routing subaddressing disabled, or strip the tag only after an exact match fails.
+- Task 16: confirm a thrown email handler yields a temporary 4xx in practice.
