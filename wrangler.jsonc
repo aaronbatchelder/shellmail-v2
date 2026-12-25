@@ -11,5 +11,6 @@
     "TRUSTED_AUTHSERV_ID": "mx.cloudflare.net",
     "MAILER_MODE": "resend"
   },
+  "observability": { "enabled": true },
   "triggers": { "crons": ["17 * * * *"] }
 }

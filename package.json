@@ -18,5 +18,8 @@
     "typescript": "^7.1.2",
     "vitest": "^4.1.12",
     "wrangler": "4.172.1"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }
