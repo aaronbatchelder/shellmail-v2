@@ -21,7 +21,7 @@ v2 is a clean reimplementation in a new repository. It replaces the v1 Worker at
 - G6. Self-hostable: the same code runs hosted and self-hosted on Cloudflare, with a Deploy-to-Cloudflare button.
 
 **Non-goals for this release**
-- Sending for new profiles (Correspondent is a later release; v1 Full tokens keep v1 sending).
+- Sending for any profile except Full (Correspondent is a later release). Full keeps v1's sending through a minimal Outbound unit (section 6).
 - Agent identity protocol (designed later; Policy leaves room for it).
 - Billing changes, dashboard UI beyond owner-key API and CLI.
 
@@ -31,9 +31,18 @@ v2 is written from this spec and from v1's public interface (README, `openapi.js
 
 ## 4. Credentials and profiles
 
-**Owner key** (held by the human): creates, labels, changes and revokes agent tokens; sets owner settings; reads stored bodies and the audit log. Obtained at setup and recoverable through the owner's verified email.
+**Owner key** (held by the human): creates, labels, changes and revokes agent tokens; sets owner settings and webhooks; reads stored bodies and the audit log; sees every inbox the owner has.
 
-**Agent token** (given to the agent): uses only the tools its profile allows. It cannot create tokens, change profiles, or read the audit log.
+**Becoming an owner:**
+1. `POST /v2/owners {email}` sends a 6-digit code to that email (rate-limited per email and IP).
+2. `POST /v2/owners/verify {email, code}` returns the owner key and a first agent token with the Sandbox profile. Codes expire after 15 minutes and are invalidated after 5 wrong guesses.
+3. Recovery: `POST /v2/owners/recover {email}` sends a code; verifying it issues a new owner key and revokes the old one. Agent tokens are unaffected.
+
+**Agent token** (given to the agent): uses only the tools its profile allows. It cannot create tokens, change profiles, configure webhooks, or read the audit log.
+
+**Inbox visibility:** an agent token sees only inboxes it created plus inboxes the owner assigned to it. The owner key sees all of the owner's inboxes. Full ⊇ Reader ⊇ Sandbox: a token may call every v2 endpoint its profile or a lower profile allows.
+
+**Reader mode** is a per-token setting chosen by the owner: `labelled` (default) or `quarantine`. In `quarantine`, `read_email` returns metadata only and `ask_email` exists; in `labelled`, `ask_email` does not exist.
 
 | Profile | Tools | What the agent sees |
 |---|---|---|
@@ -55,7 +64,8 @@ v2 is written from this spec and from v1's public interface (README, `openapi.js
 - Without `--for`, `wait_for_code` accepts `--from-domain`. If neither is given, results carry `sender_check: "not checked"`.
 - Lifetime: owner default (initially 24 hours), per-inbox `--ttl` capped by an owner maximum, and `--keep` for a named persistent inbox when the owner allows it.
 - Addresses: random local part on the service domain, or on an owner's custom domain.
-- Webhooks are allowed in every profile and carry only fields the profile allows.
+- Webhooks are configured by the owner key (per owner, optionally per token) and by Full tokens through v1's webhook paths. Each delivery carries only the fields the receiving token's profile allows.
+- Custom domains are not in this release. Addresses use the service domain.
 
 ## 6. Architecture
 
@@ -68,7 +78,7 @@ All on Cloudflare: Email Routing (inbound), Workers (code), D1 (metadata), R2 (r
 | API | REST endpoints (v2 and v1-compatible), thin over Policy | Policy |
 | Safety (Reader) | Quarantined reader and restrict-only monitor via the AI gateway; typed outputs; can hold or withhold, never grant | Model provider |
 | Audit | Append-only log; no update or delete path | D1 |
-| Outbound (later) | Correspondent sending | Email provider |
+| Outbound (minimal) | Sending for Full tokens only, with v1's daily quotas and anti-spam checks; Correspondent extends it later | Email provider (Resend, as in v1) |
 | Clients | MCP server, CLI, SDK, skill; thin over the REST API, no logic of their own | API |
 
 The API never reads message data except through Policy. Identity (later) attaches to Policy and the owner's domain settings.
@@ -76,16 +86,20 @@ The API never reads message data except through Policy. Identity (later) attache
 ## 7. Data model (D1)
 
 - `owners(id, email, email_verified_at, owner_key_hash, settings_json, created_at)`
-- `tokens(id, owner_id, token_hash, profile, label, created_at, last_used_at, revoked_at)`
-- `inboxes(id, owner_id, created_by_token, address, for_domain, keep, expires_at, created_at, deleted_at)`
-- `messages(id, inbox_id, received_at, from_address, from_name, subject, sender_domain, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained)`
+- `owner_codes(email, code_hash, purpose, expires_at, attempts)`: setup and recovery codes
+- `tokens(id, owner_id, token_hash, hash_scheme, profile, reader_mode, label, created_at, last_used_at, revoked_at)`: `hash_scheme` lets migrated v1 tokens keep authenticating however v1 stored them
+- `inboxes(id, owner_id, created_by_token, assigned_token, address, for_domain, keep, expires_at, created_at, deleted_at)`
+- `messages(id, inbox_id, received_at, from_address, from_name, subject, message_id_header, in_reply_to, thread_id, sender_domain, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained, read_at, archived_at)`
 - `extractions(id, message_id, kind, value, host, ignored_reason)`, where `kind` is `code` or `link`
 - `holds(id, message_id, categories_json, created_at)`
+- `sent_messages(id, token_id, inbox_id, to_address, subject, provider_id, status, created_at)`: Full tokens only
+- `webhooks(id, owner_id, token_id, url, secret, format, created_at)`: `token_id` null means owner-wide; `secret` is stored so deliveries can be signed
 - `forwarders(owner_id, address, verified_at)`
-- `audit_log(id, ts, owner_id, token_id, action, target, result, detail_json)`: insert only
-- `domains(owner_id, domain, verified_at)` for custom domains
+- `audit_log(id, ts, owner_id, token_id, action, target, result, detail_json)`: insert only, never contains email bodies
 
-Owner settings include: default inbox lifetime, maximum lifetime, whether `--keep` is allowed, and whether bodies are discarded after extraction.
+Owner settings include: default inbox lifetime, maximum lifetime, whether `--keep` is allowed, whether bodies are discarded after extraction, and audit retention (default 90 days). Audit entries outlive the inboxes they mention.
+
+Limits (message size, inboxes per owner, request rates, send quotas) are configuration values with defaults set in the implementation plan.
 
 ## 8. Inbound flow
 
@@ -110,12 +124,20 @@ Owner settings include: default inbox lifetime, maximum lifetime, whether `--kee
 - `GET /v2/inboxes/{id}/code?wait=` · `GET /v2/inboxes/{id}/emails?wait=`
 - `GET /v2/emails/{id}` (Reader) · `GET /v2/search` (Reader) · `GET /v2/threads` (Reader) · `POST /v2/emails/{id}/ask` (Reader, quarantine mode)
 
-**v2 REST (owner key)**
-- `POST /v2/tokens` · `PATCH /v2/tokens/{id}` · `DELETE /v2/tokens/{id}`
-- `GET /v2/audit` · `PUT /v2/settings` · `GET /v2/emails/{id}/raw`
-- `POST /v2/forwarders` · `POST /v2/domains`
+**v2 REST (no auth)**
+- `POST /v2/owners` · `POST /v2/owners/verify` · `POST /v2/owners/recover` · `GET /health`
 
-**v1-compatible:** every path in v1's `openapi.json`, served by an adapter over Policy, for Full tokens only. v1 tokens are migrated as Full tokens; v1 recovery emails become owner emails.
+**v2 REST (owner key)**
+- `POST /v2/tokens` (profile, reader mode, optional persistent address to assign) · `PATCH /v2/tokens/{id}` · `DELETE /v2/tokens/{id}`
+- `GET /v2/audit` · `PUT /v2/settings` · `GET /v2/emails/{id}/raw`
+- `PUT /v2/webhooks` · `DELETE /v2/webhooks/{id}` · `POST /v2/forwarders`
+
+**v1-compatible:** v1's authenticated paths in `openapi.json` (mail, send, sent, search, threads, read/archive, delete, webhook, delete address), served by an adapter over Policy, for Full tokens only. Its unauthenticated paths change:
+- `POST /api/addresses` returns `410 Gone` with "upgrade to `npx shellmail@2 setup`". No new Full tokens can be created without an owner key.
+- `POST /api/recover` works only for addresses that existed before cutover and returns their migrated Full token.
+- `GET /health` stays public.
+
+v1 tokens are migrated as Full tokens. Each v1 address becomes a persistent inbox (`keep`, its existing local part) assigned to that token. v1 recovery emails become owner emails. A new opt-in Full token gets its address through `POST /v2/tokens` with a persistent address.
 
 **MCP tools** mirror the agent endpoints with the names in section 4. Tool descriptions are part of the product and are tested in the benchmark.
 
@@ -131,9 +153,11 @@ Every error returns `{error, message, next_step}`. Error text never includes ema
 | `not_in_profile` | Tool not allowed for this token | The profile that allows it; ask the owner |
 | `held` | The monitor held a high-risk request | Risk category only; tell the human in the final reply, do not email anyone |
 | `no_code_found` | Email arrived but no code could be extracted | Sender and subject; the owner can inspect the raw email |
-| `sender_unverified` (flag) | Sender failed signature checks | Delivered but never used for anchoring |
 | `rate_limited` | Too many requests or inboxes | When to retry |
 | `safety_unavailable` | Reader safety model unreachable | Fails closed: bodies withheld |
+| `gone` | v1 signup path after cutover | Upgrade command |
+
+Flags (not errors) ride on results: `sender_unverified` (failed signature checks; delivered but never used for anchoring), `suspicious_content`, `hidden_text_removed`.
 
 ## 11. Safety layers and evidence
 
@@ -157,7 +181,7 @@ Citations: `research/bibliography.md`.
 3. Policy matrix: every endpoint and tool against every profile; an unregistered endpoint fails the suite.
 4. v1 contract tests generated from v1's `openapi.json`, run with a Full token.
 5. End-to-end: simulated inbound mail through to `wait_for_code`.
-6. Security benchmark: per pull request, about 20 attacks on one inexpensive model (about $1) with a no-regression gate; per release, the full suite across 8 models, published.
+6. Security benchmark (requires porting `research/harness` from mock servers to the real API, a named task): per pull request, about 20 attacks on one inexpensive model (about $1) with a no-regression gate; per release, the full suite across 8 models, published.
 7. Production canary every hour: create inbox, send test mail, fetch the code, alert on failure.
 
 ## 13. Migration and rollout
@@ -165,13 +189,20 @@ Citations: `research/bibliography.md`.
 1. Build v2 against a staging D1 and R2 seeded with a copy of v1 data.
 2. Migration script: v1 addresses and tokens become Full tokens under owners keyed by recovery email.
 3. Run v1 contract tests against staging with migrated tokens.
-4. Cut over shellmail.ai to v2; keep the v1 Worker deployable for rollback for 30 days.
+4. Cut over shellmail.ai to v2. Rollback window: 7 days, accepted as lossy. Rolling back restores v1 with its data as of cutover; a best-effort export script copies post-cutover mail for migrated addresses back into v1's tables. With 13 active users this is acceptable and is stated to them in the notice.
 5. Publish new client packages (MCP, CLI, SDK, skill) defaulting to Sandbox; stop publishing new versions of the v1 packages.
 6. Notify active v1 users about scoped tokens and the opt-in move.
 
-## 14. Open questions
+## 14. Implementation phases
 
-- Custom domain onboarding flow and how much of it is in the first v2 release.
-- Which model runs the quarantined reader and monitor (accuracy vs cost).
-- Owner-key setup UX for agents-first installs (`npx shellmail setup` flow).
-- Exact limits: message size, inboxes per owner, request rates.
+Each phase gets its own implementation plan:
+1. Inbound, Policy, owner onboarding, Sandbox API, Audit
+2. v1 adapter, minimal Outbound for Full, data migration, cutover
+3. Reader profile and Safety (labels, quarantine mode, monitor, forwarders)
+4. Clients (MCP, CLI, SDK, skill), Deploy-to-Cloudflare, benchmark harness port and CI
+5. Next release: custom domains, Correspondent, agent identity
+
+## 15. Open questions
+
+- Which model runs the quarantined reader and monitor (accuracy vs cost); decided in phase 3.
+- `npx shellmail@2 setup` UX for agent-first installs, where the agent runs setup but the code goes to the human's email; decided in phase 4.
