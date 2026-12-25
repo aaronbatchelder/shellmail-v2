@@ -1,5 +1,6 @@
 // src/api/router.ts
 import { createApp, register } from "./app";
+import { createToken, listAudit, listTokens, revokeToken, updateSettings } from "./owner-admin";
 import { createOwner, recoverOwner, verifyOwner } from "./owners";
 
 export const app = createApp();
@@ -8,3 +9,8 @@ register(app, "GET /health", (c) => c.json({ ok: true }));
 register(app, "POST /v2/owners", createOwner);
 register(app, "POST /v2/owners/verify", verifyOwner);
 register(app, "POST /v2/owners/recover", recoverOwner);
+register(app, "POST /v2/tokens", createToken);
+register(app, "GET /v2/tokens", listTokens);
+register(app, "DELETE /v2/tokens/:id", revokeToken);
+register(app, "PUT /v2/settings", updateSettings);
+register(app, "GET /v2/audit", listAudit);
