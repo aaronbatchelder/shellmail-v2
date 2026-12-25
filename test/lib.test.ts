@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../src/lib/crypto";
 import { parseTtl } from "../src/lib/time";
-import { baseDomain, domainOf, hostMatches, normalizeDomain } from "../src/lib/domains";
+import { baseDomain, domainOf, hostMatches, normalizeDomain, registrableHost } from "../src/lib/domains";
 import { clampWait } from "../src/lib/http";
 
 describe("crypto", () => {
@@ -72,5 +72,33 @@ describe("http", () => {
     expect(clampWait("-3")).toBe(0);
     expect(clampWait("x")).toBe(30);
     expect(clampWait("")).toBe(30);
+  });
+});
+
+describe("public suffix list", () => {
+  it.each([
+    ["mail.bank.co.il", "bank.co.il"],
+    ["evil.co.il", "evil.co.il"],
+    ["mail.bank.com.ua", "bank.com.ua"],
+    ["mail.bank.co.id", "bank.co.id"],
+    ["mail.bank.com.my", "bank.com.my"],
+    ["mail.bank.co.th", "bank.co.th"],
+    ["a.shop.myshopify.com", "shop.myshopify.com"],
+    ["a.bucket.s3.amazonaws.com", "bucket.s3.amazonaws.com"],
+    ["a.user.github.io", "user.github.io"],
+    ["MAIL.ACME.COM", "acme.com"],
+    ["mx.shellmail.test", "shellmail.test"],
+    ["co.il", "co.il"],
+  ])("baseDomain(%s) is %s", (host, site) => {
+    expect(baseDomain(host)).toBe(site);
+  });
+
+  it.each(["co.il", "com.ua", "co.id", "com.my", "co.th", "myshopify.com", "s3.amazonaws.com", "github.io", "com", "localhost"])("registrableHost(%s) is null", (suffix) => {
+    expect(registrableHost(suffix)).toBeNull();
+  });
+
+  it("keeps a host that one party can register, as written", () => {
+    expect(registrableHost("Mail.Bank.co.il.")).toBe("mail.bank.co.il");
+    expect(registrableHost("user.github.io")).toBe("user.github.io");
   });
 });

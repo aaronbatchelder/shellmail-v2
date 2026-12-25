@@ -99,6 +99,14 @@ describe("list_emails", () => {
     expect(r.json.emails[1].withheld).toBe("other_domain");
   });
 
+  it("does not treat two tenants of a national suffix as one site", async () => {
+    const { token, inbox } = await setup({ for: "bank.co.il" });
+    await mail(inbox.address, "Evil subject", "evil.co.il", "Your code is 565656");
+    const r = await list(token, inbox);
+    expect(r.json.emails[0].withheld).toBe("other_domain");
+    expect(r.text).not.toMatch(/565656|Evil subject/);
+  });
+
   it.each(["co.uk", "vercel.app", "nodot", ""])("rejects from_domain %j", async (bad) => {
     const { token, inbox } = await setup();
     const r = await list(token, inbox, `from_domain=${encodeURIComponent(bad)}`);

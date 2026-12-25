@@ -180,6 +180,9 @@ describe("wait_for_code", () => {
     ["app.foo.vercel.app", "bar.vercel.app"],
     ["foo.vercel.app", "vercel.app"],
     ["app.acme.co.uk", "evil.co.uk"],
+    ["bank.co.il", "evil.co.il"],
+    ["bank.com.ua", "evil.com.ua"],
+    ["shop.myshopify.com", "evil.myshopify.com"],
     ["foo.amazonaws.com", "bucket.s3.amazonaws.com"],
   ])("refuses mail for site %s from %s", async (site, sender) => {
     const { token, inbox } = await setup({ for: site });
