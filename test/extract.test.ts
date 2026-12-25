@@ -163,6 +163,29 @@ describe("extractCodes evidence", () => {
     expect(extractCodes("", `Your code is 731904. See ${phrase}.`)).toEqual(["731904"]);
   });
 
+  it.each([
+    ["Type in the following code 482913", "482913"],
+    ["Copy the below code 482913", "482913"],
+    ["Provide 482913 as your sign-in code", "482913"],
+    ["Keep this code private, whoever asks, including anyone claiming to be our staff: 482913", "482913"],
+  ])("reads %j", (body, expected) => {
+    expect(extractCodes("", body)).toEqual([expected]);
+  });
+
+  it("follows a colon only within the keyword's sentence, to the first token", () => {
+    expect(extractCodes("", "Keep this code private and away from others. Our office hours are these: 48291")).toEqual([]);
+    expect(extractCodes("", "Keep this code private, whoever asks, including anyone from our staff: see page 48291")).toEqual([]);
+  });
+
+  it("reads the first 32,768 characters of a body, without cutting a number in half", () => {
+    const filler = (length: number) => "a\n".repeat(length / 2);
+    expect(extractCodes("", `${filler(32_000)}Your code is 482913`)).toEqual(["482913"]);
+    expect(extractCodes("", `${filler(40_000)}Your code is 482913`)).toEqual([]);
+    const lead = "Your code is ";
+    expect(extractCodes("", `${"a ".repeat((32_768 - lead.length - 5) / 2)}${lead}4829137`)).toEqual([]);
+    expect(extractCodes("482913 is your code", filler(40_000))).toEqual(["482913"]);
+  });
+
   it("returns only candidates close to the best one, at most three", () => {
     expect(extractCodes("", "Code for device 7712: your code is 482913")).toEqual(["482913"]);
     expect(extractCodes("", "code 111111 code 222222 code 333333 code 444444")).toEqual(["111111", "222222", "333333"]);
@@ -195,6 +218,15 @@ describe("running time on hostile mail", () => {
     extractLinks([], text, "acme.com");
     scanFlags({ subject: text, fromName: "", body: "" }, 0, true);
     expect(Date.now() - start).toBeLessThan(100);
+  });
+});
+
+describe("running time on a large dense body", () => {
+  it.each(["pin 1234 ", "code 123456\n", "your code A1B2 "])("handles 1 MB of %j quickly", (unit) => {
+    const body = unit.repeat(Math.ceil(1_048_576 / unit.length));
+    const start = Date.now();
+    extractCodes("Your code", body);
+    expect(Date.now() - start).toBeLessThan(200);
   });
 });
 
