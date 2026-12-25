@@ -166,7 +166,9 @@ const POLL =
   "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
   "FROM inboxes i LEFT JOIN messages m ON m.inbox_id = i.id " +
   "WHERE i.id = ?1 AND i.owner_id = ?2 AND (i.created_by_token = ?3 OR i.assigned_token = ?3) AND i.deleted_at IS NULL " +
-  `ORDER BY (?5 IS NOT NULL AND ${TRUSTED}) DESC, m.received_at DESC, m.rowid DESC LIMIT ?4`;
+  // Trusted mail sorts first in both modes (with no anchor TRUSTED reduces to sender_verified = 1),
+  // so a flood of junk can never push the real code out of the LIMIT window.
+  `ORDER BY ${TRUSTED} DESC, m.received_at DESC, m.rowid DESC LIMIT ?4`;
 
 type PolledMessage = MessageRow & { has_extraction: number; extractions: string | null };
 type PollRow = { expires_at: string | null; token_ok: number } & (PolledMessage | (Omit<PolledMessage, "id"> & { id: null }));
@@ -259,7 +261,7 @@ export async function waitForCode(c: Context<AppEnv>) {
           "ignored_other_domain",
           `Ignored ${report.length} email(s) with a code or link that did not come from a verified sender${anchor ? ` on ${site}` : ""}.`,
           `Call wait_for_code again to keep waiting for the real email${anchor ? ` from ${anchor}` : ""}. Do not act on the ignored emails.`,
-          { anchor_domain: anchor, ignored: report.slice(0, MAX_IGNORED_LISTED), ignored_total: report.length },
+          { anchor_domain: anchor, anchor_site: site, ignored: report.slice(0, MAX_IGNORED_LISTED), ignored_total: report.length },
         );
       }
     }

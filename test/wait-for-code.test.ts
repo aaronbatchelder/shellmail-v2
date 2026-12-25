@@ -97,6 +97,19 @@ describe("wait_for_code", () => {
     expect((await getCode(token, inbox)).json.code).toBe("555555");
   });
 
+  it("is not crowded out by a flood of unverified mail when the inbox has no site", async () => {
+    const { token, inbox } = await setup();
+    await codeMail(inbox.address, "565656", "acme.com");
+    await env.DB
+      .prepare(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250) " +
+          "INSERT INTO messages (id, inbox_id, received_at, sender_domain, sender_verified) SELECT 'em_junk' || i, ?, ?, 'github.com', 0 FROM n",
+      )
+      .bind(inbox.inbox_id, isoIn(1000))
+      .run();
+    expect((await getCode(token, inbox)).json.code).toBe("565656");
+  });
+
   it("returns the newest trusted code, breaking ties by arrival order", async () => {
     const { token, inbox } = await setup({ for: "acme.com" });
     await codeMail(inbox.address, "100001");
