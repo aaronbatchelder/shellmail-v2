@@ -12,7 +12,6 @@ describe("signup", () => {
   it("sends a code and returns an owner key and a sandbox agent token", async () => {
     const start = await call("POST", "/v2/owners", { body: { email: "New@Example.com " } });
     expect(start.status).toBe(202);
-    expect(start.json.purpose).toBe("signup");
     expect(memoryOutbox.at(-1)!.to).toBe("new@example.com");
 
     const done = await call("POST", "/v2/owners/verify", { body: { email: "new@example.com", code: lastCode(), intended_use: "codes" } });
@@ -58,11 +57,21 @@ describe("signup", () => {
 });
 
 describe("existing owners and recovery", () => {
-  it("signup with an existing email sends a recovery code instead", async () => {
+  it("signup answers the same for new and existing emails, but sends existing owners a recovery code", async () => {
     await signup("dup@example.com");
-    const r = await call("POST", "/v2/owners", { body: { email: "dup@example.com" } });
-    expect(r.status).toBe(202);
-    expect(r.json.purpose).toBe("recover");
+    memoryOutbox.length = 0;
+    const existing = await call("POST", "/v2/owners", { body: { email: "dup@example.com" } });
+    expect(memoryOutbox.at(-1)!.to).toBe("dup@example.com");
+    expect(memoryOutbox.at(-1)!.subject).toBe("Your ShellMail recovery code");
+    const fresh = await call("POST", "/v2/owners", { body: { email: "fresh@example.com" } });
+    expect(memoryOutbox.at(-1)!.subject).toBe("Your ShellMail setup code");
+    expect(existing.status).toBe(202);
+    expect([existing.status, existing.text]).toEqual([fresh.status, fresh.text]);
+    expect(existing.json).toEqual({
+      status: "code_sent",
+      message: "We sent a 6-digit code to that email.",
+      next_step: "POST /v2/owners/verify with the email and the code.",
+    });
   });
 
   it("recovery issues a new owner key and revokes the old one", async () => {

@@ -42,7 +42,7 @@ v2 is written from this spec and from v1's public interface (README, `openapi.js
 
 **Inbox visibility:** an agent token sees only inboxes it created plus inboxes the owner assigned to it. The owner key sees all of the owner's inboxes. Full ⊇ Reader ⊇ Sandbox: a token may call every v2 endpoint its profile or a lower profile allows.
 
-If `POST /v2/owners` gets an email that already belongs to an owner (including a migrated v1 owner), it sends a recovery code instead and says so.
+If `POST /v2/owners` gets an email that already belongs to an owner (including a migrated v1 owner), it sends a recovery code instead. The response is the same either way, so it does not reveal whether an account exists.
 
 A Full token calling v2 Reader endpoints gets the labelled view regardless of `reader_mode`; raw access stays on v1 paths.
 

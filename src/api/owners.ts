@@ -9,7 +9,7 @@ import { readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso } from "../lib/time";
 
-const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,253}\.[a-z]{2,63}$/;
+const EMAIL_RE = /^[^\s@,;<>"']{1,64}@[^\s@,;<>"']{1,253}\.[a-z]{2,63}$/;
 const INTENDED_USES = ["codes", "reading", "sending"] as const;
 type Purpose = "signup" | "recover";
 
@@ -19,10 +19,13 @@ function normEmail(v: unknown): string {
   return email;
 }
 
+const clientIp = (c: Context<AppEnv>) => c.req.header("CF-Connecting-IP") ?? "unknown";
+
 async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
   // IP first, so a blocked IP cannot go on using up other people's per-email allowance.
-  await checkRate(c.env.DB, `code-ip:${c.req.header("CF-Connecting-IP") ?? "unknown"}`, 20, HOUR);
+  await checkRate(c.env.DB, `code-ip:${clientIp(c)}`, 20, HOUR);
   await checkRate(c.env.DB, `code:${email}`, 5, HOUR);
+  await checkRate(c.env.DB, `code-day:${email}`, 10, 24 * HOUR);
 }
 
 async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): Promise<void> {
@@ -51,16 +54,10 @@ export async function createOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
   const email = normEmail(body.email);
   await rateLimitCodes(c, email);
-  const existing = await ownerIdFor(c.env.DB, email);
-  const purpose: Purpose = existing ? "recover" : "signup";
-  await issueCode(c, email, purpose);
+  // The answer is the same either way, so signup does not reveal which emails have accounts.
+  await issueCode(c, email, (await ownerIdFor(c.env.DB, email)) ? "recover" : "signup");
   return c.json(
-    {
-      status: "code_sent",
-      purpose,
-      message: existing ? "This email already has a ShellMail account, so we sent a recovery code." : "We sent a 6-digit code to that email.",
-      next_step: "POST /v2/owners/verify with the email and the code.",
-    },
+    { status: "code_sent", message: "We sent a 6-digit code to that email.", next_step: "POST /v2/owners/verify with the email and the code." },
     202,
   );
 }
@@ -85,13 +82,16 @@ export async function verifyOwner(c: Context<AppEnv>) {
   const intended = INTENDED_USES.find((u) => u === body.intended_use) ?? null;
   const invalid = new ApiError(400, "invalid_code", "That code is wrong, expired, or was guessed too many times.", "Request a new code with POST /v2/owners.");
 
+  await checkRate(c.env.DB, `verify-ip:${clientIp(c)}`, 30, HOUR);
+  // Input that cannot be a code is not a guess, so it costs no attempt.
+  if (!/^\d{6}$/.test(code)) throw invalid;
+
   // Spend an attempt before comparing, in one statement, so parallel guesses cannot pass the limit of 5.
   const now = nowIso();
   const live = await c.env.DB
     .prepare("UPDATE owner_codes SET attempts = attempts + 1 WHERE email = ? AND expires_at > ? AND attempts < 5 RETURNING code_hash")
     .bind(email, now)
     .all<{ code_hash: string }>();
-  if (!/^\d{6}$/.test(code)) throw invalid;
   const hash = await sha256Hex(code);
   const hit = live.results.find((r) => safeEqual(r.code_hash, hash));
   if (!hit) throw invalid;

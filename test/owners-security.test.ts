@@ -1,5 +1,7 @@
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
 import { getMailer, memoryOutbox } from "../src/mailer";
 import { sha256Hex } from "../src/lib/crypto";
 import { call, signup } from "./helpers";
@@ -54,7 +56,50 @@ describe("codes", () => {
   });
 });
 
+describe("input that cannot be a code", () => {
+  it("is refused without spending an attempt", async () => {
+    await start("m@example.com");
+    const code = lastCode();
+    for (const bad of ["", "12345", "1234567", "abcdef", "12 456", "000000x"]) {
+      expect((await verify("m@example.com", bad)).json.error).toBe("invalid_code");
+    }
+    const row = await env.DB.prepare("SELECT attempts FROM owner_codes").first<{ attempts: number }>();
+    expect(row!.attempts).toBe(0);
+    expect((await verify("m@example.com", code)).status).toBe(200);
+  });
+});
+
+describe("email validation", () => {
+  it.each([",", "<", ">", '"', "'", ";", " ", "\t", "\n"])("rejects %j anywhere in the address", async (ch) => {
+    for (const email of [`a${ch}b@example.com`, `a@exa${ch}mple.com`]) {
+      const r = await start(email);
+      expect(r.json.error).toBe("invalid_email");
+    }
+    expect(memoryOutbox).toHaveLength(0);
+  });
+});
+
 describe("rate limits", () => {
+  it("limit verify calls to 30 an hour per IP, without spending attempts once blocked", async () => {
+    await start("v@example.com");
+    const code = lastCode();
+    for (let i = 0; i < 30; i++) expect((await verify(`n${i}@example.com`, "000000")).status).toBe(400);
+    const blocked = await verify("v@example.com", code);
+    expect(blocked.status).toBe(429);
+    const row = await env.DB.prepare("SELECT attempts FROM owner_codes").first<{ attempts: number }>();
+    expect(row!.attempts).toBe(0);
+  });
+
+  it.each(["/v2/owners", "/v2/owners/recover"])("cap code emails at 10 a day per email on %s", async (path) => {
+    // Older than the hourly window, inside the daily one.
+    const earlier = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const seed = () => env.DB.prepare("INSERT INTO rate_events (key, ts) VALUES ('code-day:d@example.com', ?)").bind(earlier).run();
+    for (let i = 0; i < 9; i++) await seed();
+    const ask = () => call("POST", path, { body: { email: "d@example.com" } });
+    expect((await ask()).status).toBe(202);
+    expect((await ask()).status).toBe(429);
+  });
+
   it("hold when requests arrive in parallel", async () => {
     const results = await Promise.all(Array.from({ length: 10 }, () => start("burst@example.com")));
     expect(results.filter((r) => r.status === 202)).toHaveLength(5);
@@ -79,6 +124,31 @@ describe("recover", () => {
     const unknown = await call("POST", "/v2/owners/recover", { body: { email: "ghost@example.com" } });
     expect(known.status).toBe(202);
     expect([known.status, known.text]).toEqual([unknown.status, unknown.text]);
+  });
+});
+
+describe("recover timing", () => {
+  it("returns 202 while the mail send is still pending", async () => {
+    await signup("slow@example.com");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let delivered = false;
+    vi.stubGlobal("fetch", async () => {
+      await gate;
+      delivered = true;
+      return new Response("{}");
+    });
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(
+      new Request("https://shellmail.test/v2/owners/recover", { method: "POST", body: JSON.stringify({ email: "slow@example.com" }) }),
+      { ...env, MAILER_MODE: "resend", RESEND_API_KEY: "k" },
+      ctx,
+    );
+    expect(res.status).toBe(202);
+    expect(delivered).toBe(false);
+    release();
+    await waitOnExecutionContext(ctx);
+    expect(delivered).toBe(true);
   });
 });
 
