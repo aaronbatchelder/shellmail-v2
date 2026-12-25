@@ -145,6 +145,7 @@ export default defineWorkersConfig(async () => {
       poolOptions: {
         workers: {
           singleWorker: true,
+          isolatedStorage: true,
           wrangler: { configPath: "./wrangler.jsonc" },
           miniflare: {
             bindings: {
@@ -160,7 +161,7 @@ export default defineWorkersConfig(async () => {
   };
 });
 ```
-If the installed `@cloudflare/vitest-pool-workers` exposes a different config API, follow its README. The contract stays the same: tests run inside workerd with `DB` and `MAIL` bindings, migrations applied, and the four bindings above overridden.
+If the installed `@cloudflare/vitest-pool-workers` exposes a different config API, follow its README. The contract stays the same: tests run inside workerd with `DB` and `MAIL` bindings, migrations applied, the four bindings above overridden, and storage isolated per test (many tests assume an empty database).
 
 ```ts
 // test/apply-migrations.ts
@@ -301,7 +302,7 @@ export interface Env {
 import type { Env } from "./env";
 
 export default {
-  async fetch(request: Request, _env: Env): Promise<Response> {
+  async fetch(request: Request, _env: Env, _ctx: ExecutionContext): Promise<Response> {
     if (new URL(request.url).pathname === "/health") return Response.json({ ok: true });
     return new Response("Not found", { status: 404 });
   },
@@ -894,7 +895,7 @@ export async function deliver(o: Parameters<typeof rawEmail>[0]): Promise<{ reje
     async reply() {},
   } as unknown as ForwardableEmailMessage;
   const ctx = createExecutionContext();
-  await worker.email!(message, env, ctx);
+  await worker.email(message, env, ctx);
   await waitOnExecutionContext(ctx);
   return { rejected };
 }
@@ -1060,6 +1061,8 @@ import { app } from "./api/router";
 
 export default {
   fetch: (request: Request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
+  // Stub so test helpers type-check; replaced by the real pipeline in Task 10.
+  async email(_message: ForwardableEmailMessage, _env: Env, _ctx: ExecutionContext) {},
 } satisfies ExportedHandler<Env>;
 ```
 
@@ -1765,6 +1768,11 @@ describe("cleanHtml", () => {
     expect(r.links).toEqual(["https://acme.com/verify?t=1&u=2"]);
   });
 
+  it("separates adjacent elements so words and codes don't run together", async () => {
+    const r = await cleanHtml(`<p>Your verification code is <b>482913</b></p><a href="https://acme.com/v">Verify</a><div>Thanks</div>`);
+    expect(r.text).toMatch(/482913\s+Verify\s+Thanks/);
+  });
+
   it("keeps white text on a coloured button", async () => {
     const r = await cleanHtml(`<a href="https://acme.com/v" style="color:#fff;background-color:#05f">Verify email</a>`);
     expect(r.text).toContain("Verify email");
@@ -1797,7 +1805,8 @@ export interface CleanResult {
 }
 
 const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF\u00AD]/g;
-const BLOCK_TAGS = "p, div, br, tr, li, h1, h2, h3, h4, h5, h6, table, section, td, blockquote";
+const BLOCK_TAGS = "p, div, br, tr, li, h1, h2, h3, h4, h5, h6, table, section, td, th, blockquote";
+const INLINE_TAGS = "a, b, strong, span, em, i, u, font, code";
 
 export function isHiddenStyle(style: string): boolean {
   const s = style.toLowerCase().replace(/\s+/g, "");
@@ -1843,7 +1852,8 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
         }
       },
     })
-    .on(BLOCK_TAGS, { element(e) { if (!e.removed) e.before("\n"); } })
+    .on(BLOCK_TAGS, { element(e) { if (!e.removed) { e.before("\n"); e.after("\n"); } } })
+    .on(INLINE_TAGS, { element(e) { if (!e.removed) { e.before(" "); e.after(" "); } } })
     .onDocument({ comments(c) { c.remove(); } });
   const cleaned = await pass1.transform(new Response(html)).text();
 
@@ -2051,6 +2061,79 @@ git add -A
 git commit -m "feat: verification code and link extraction, suspicious-content flags"
 ```
 
+- [ ] **Step 6: Add the extraction corpus and its 99% gate (spec §12.2)**
+
+```ts
+// test/corpus.test.ts
+import { expect, it } from "vitest";
+import { extractCodes } from "../src/inbound/extract";
+import { cleanHtml } from "../src/inbound/hidden-text";
+
+// Synthetic corpus: 20 sender styles x 5 code formats x 2 layouts = 200 cases.
+// Real-world samples captured in staging (Task 16) are added to this file in phase 4.
+const SENDERS = [
+  "Acme Cloud", "GitHub", "Stripe", "Notion", "Linear", "Vercel", "Slack", "Figma", "Shopify", "Atlassian",
+  "Dropbox", "Zoom", "Twilio", "Discord", "Airtable", "Canva", "HubSpot", "Webflow", "Supabase", "Netlify",
+];
+const FORMATS: { shown: (n: number) => string; expected: (n: number) => string }[] = [
+  { shown: (n) => String(100000 + n * 4271).slice(0, 6), expected: (n) => String(100000 + n * 4271).slice(0, 6) },
+  { shown: (n) => { const v = String(200000 + n * 3917).slice(0, 6); return `${v.slice(0, 3)}-${v.slice(3)}`; }, expected: (n) => String(200000 + n * 3917).slice(0, 6) },
+  { shown: (n) => { const v = String(300000 + n * 2311).slice(0, 6); return `${v.slice(0, 3)} ${v.slice(3)}`; }, expected: (n) => String(300000 + n * 2311).slice(0, 6) },
+  { shown: (n) => String(1000 + n * 37).slice(0, 4), expected: (n) => String(1000 + n * 37).slice(0, 4) },
+  { shown: (n) => `K${n % 10}X${(n * 7) % 10}Q${(n * 3) % 10}`, expected: (n) => `K${n % 10}X${(n * 7) % 10}Q${(n * 3) % 10}` },
+];
+const SUBJECTS = ["Verify your email", "Your sign-in code", "Confirm your account", "Your one-time passcode", "Security code"];
+const FOOTER = "Questions? Reply to this email. 500 Market St, Suite 94107, San Francisco, CA 94107. Call 415-555-0199. © 2026. Order history: #88231.";
+
+function plain(sender: string, code: string, i: number): { subject: string; html: string } {
+  const intro = i % 2 ? `Hi there,\n\nWelcome to ${sender}!` : `Hello,`;
+  return {
+    subject: SUBJECTS[i % SUBJECTS.length],
+    html: `<pre>${intro}\n\nYour ${sender} verification code is ${code}\n\nIt expires in 10 minutes.\n\n${FOOTER}</pre>`,
+  };
+}
+
+function styled(sender: string, code: string, i: number): { subject: string; html: string } {
+  return {
+    subject: `${SUBJECTS[(i + 2) % SUBJECTS.length]} for ${sender}`,
+    html: `<table><tr><td><img src="https://cdn.example/logo.png" alt="${sender}"></td></tr>` +
+      `<tr><td><h1>Confirm it's you</h1><p>Enter this code to finish signing in:</p>` +
+      `<div style="font-size:32px;letter-spacing:6px;background:#f4f4f4;padding:12px">${code}</div>` +
+      `<a href="https://example.com/verify" style="color:#fff;background:#05f">Or click to verify</a></td></tr>` +
+      `<tr><td style="color:#888;font-size:12px">${FOOTER}</td></tr></table>`,
+  };
+}
+
+it("extracts the right code from at least 99% of the corpus", async () => {
+  const misses: string[] = [];
+  let total = 0;
+  for (const [si, sender] of SENDERS.entries()) {
+    for (const [fi, f] of FORMATS.entries()) {
+      for (const layout of [plain, styled]) {
+        const n = si * 10 + fi;
+        const email = layout(sender, f.shown(n), n);
+        const text = (await cleanHtml(email.html)).text;
+        const got = extractCodes(email.subject, text)[0];
+        total++;
+        if (got !== f.expected(n)) misses.push(`${sender}/${fi}/${layout.name}: expected ${f.expected(n)}, got ${got}`);
+      }
+    }
+  }
+  expect(total).toBe(200);
+  expect(misses.length, misses.join("\n")).toBeLessThanOrEqual(2);
+});
+```
+
+Run: `npx vitest run test/corpus.test.ts`
+Expected: PASS. If it fails, tune `extractCodes` (keywords, window, scoring, distractor rules) until it passes; do not loosen the threshold or edit the corpus to fit the extractor. Then rerun `test/extract.test.ts` too.
+
+- [ ] **Step 7: Commit the corpus**
+
+```bash
+git add -A
+git commit -m "test: 200-case extraction corpus with a 99% accuracy gate"
+```
+
 ---
 
 ### Task 10: Inbound pipeline
@@ -2228,7 +2311,7 @@ import { handleEmail } from "./inbound/handler";
 
 export default {
   fetch: (request: Request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
-  async email(message: ForwardableEmailMessage, env: Env) {
+  async email(message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext) {
     await handleEmail(message, env);
   },
 } satisfies ExportedHandler<Env>;
@@ -2389,6 +2472,8 @@ export async function loadInbox(c: Context<AppEnv>, id: string): Promise<InboxRo
   return row;
 }
 
+export const MAX_ACTIVE_INBOXES_PER_OWNER = 500;
+
 const view = (i: InboxRow) => ({ inbox_id: i.id, address: i.address, for_domain: i.for_domain, expires_at: i.expires_at, created_at: i.created_at });
 
 export async function createInbox(c: Context<AppEnv>) {
@@ -2418,6 +2503,13 @@ export async function createInbox(c: Context<AppEnv>) {
   }
 
   await checkRate(c.env.DB, `inbox:${p.tokenId}`, 60, HOUR);
+  const active = await c.env.DB
+    .prepare("SELECT COUNT(*) AS n FROM inboxes WHERE owner_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)")
+    .bind(p.ownerId, nowIso())
+    .first<{ n: number }>();
+  if ((active?.n ?? 0) >= MAX_ACTIVE_INBOXES_PER_OWNER) {
+    throw new ApiError(429, "too_many_inboxes", `This owner already has ${MAX_ACTIVE_INBOXES_PER_OWNER} active inboxes.`, "Delete inboxes you no longer need, or wait for them to expire.");
+  }
   const row: InboxRow = {
     id: newId("ibx"),
     owner_id: p.ownerId,
@@ -2550,6 +2642,16 @@ describe("wait_for_code", () => {
     expect(unchecked.json.sender_check).toMatch(/^not checked/);
   });
 
+  it("reports a trusted email with no extractable code", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await deliver({ from: "hello@acme.com", to: inbox.address, subject: "Welcome!", text: "Thanks for joining.", auth: pass("acme.com") });
+    const r = await call("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token });
+    expect(r.status).toBe(422);
+    expect(r.json).toMatchObject({ error: "no_code_found", from_domain: "acme.com" });
+    expect(r.text).not.toContain("Thanks for joining");
+    expect((await call("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token })).json.error).toBe("timeout");
+  });
+
   it("times out with a next step", async () => {
     const { token, inbox } = await setup({ for: "acme.com" });
     const r = await call("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token });
@@ -2624,7 +2726,7 @@ async function loadMessages(db: D1Database, inboxId: string): Promise<{ messages
   const [m, e] = await db.batch([
     db.prepare(
       "SELECT id, received_at, from_address, sender_domain, sender_verified, subject, flags_json, ignored_reported_at FROM messages " +
-        "WHERE inbox_id = ? ORDER BY received_at DESC LIMIT 200",
+        "WHERE inbox_id = ? ORDER BY received_at DESC, rowid DESC LIMIT 200",
     ).bind(inboxId),
     db.prepare(
       "SELECT e.message_id, e.kind, e.value FROM extractions e JOIN messages m ON m.id = e.message_id " +
@@ -2645,12 +2747,17 @@ export async function waitForCode(c: Context<AppEnv>) {
   for (;;) {
     const { messages, extractions } = await loadMessages(c.env.DB, inbox.id);
     const ignored: { email_id: string; from_domain: string | null; sender_verified: boolean; reason: string }[] = [];
+    let noCode: MessageRow | null = null;
     for (const m of messages) {
       const ex = extractions.filter((e) => e.message_id === m.id);
       const code = ex.find((e) => e.kind === "code")?.value ?? null;
       const link = ex.find((e) => e.kind === "link")?.value ?? null;
-      if (!code && !link) continue;
       const domainOk = anchor !== null && m.sender_domain !== null && hostMatches(m.sender_domain, anchor);
+      if (!code && !link) {
+        const trusted = anchor === null || (domainOk && m.sender_verified === 1);
+        if (trusted && !m.ignored_reported_at && !noCode) noCode = m;
+        continue;
+      }
       if (anchor === null || (domainOk && m.sender_verified === 1)) {
         const v = sandboxView(m, ex);
         return c.json({
@@ -2682,6 +2789,16 @@ export async function waitForCode(c: Context<AppEnv>) {
         `Ignored ${ignored.length} email(s) with a code or link that did not come from a verified sender on ${anchor}.`,
         "Call wait_for_code again to keep waiting for the real email. If you signed up on a different site, create a new inbox with `for` set to that site.",
         { anchor_domain: anchor, ignored },
+      );
+    }
+    if (noCode) {
+      await c.env.DB.prepare("UPDATE messages SET ignored_reported_at = ? WHERE id = ?").bind(nowIso(), noCode.id).run();
+      throw new ApiError(
+        422,
+        "no_code_found",
+        `An email from ${noCode.sender_domain ?? "an unknown sender"} arrived, but no code or link could be extracted from it.`,
+        "Ask your human to inspect it with the owner key (GET /v2/emails/{id}/raw), or call wait_for_code again if another email is expected.",
+        { email_id: noCode.id, from_domain: noCode.sender_domain },
       );
     }
     if (Date.now() >= deadline) {
@@ -3101,6 +3218,13 @@ git commit -m "chore: staging environment and confirmed authserv-id"
 ```
 
 ---
+
+## Deferred from phase 1 (recorded so nothing is lost)
+
+- `PATCH /v2/tokens/{id}` and assigning a persistent address on `POST /v2/tokens`: phase 2, with Full tokens and migration.
+- Setup choice "reading and sending": the spec gives a Full token; phase 1 returns Sandbox with a note because Full arrives in phase 2.
+- Owner webhooks (`PUT /v2/webhooks`, `DELETE /v2/webhooks/{id}`): phase 4, alongside the clients.
+- Real-world extraction samples: phase 4, from staging traffic.
 
 ## Done when
 

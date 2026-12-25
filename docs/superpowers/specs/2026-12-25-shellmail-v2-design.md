@@ -112,7 +112,7 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 1. Reject mail for unknown or expired inboxes before storing anything.
 2. Enforce the size limit.
 3. Store the raw message in R2 under its inbox.
-4. Parse headers and body; record SPF, DKIM, DMARC and ARC results. `sender_verified` is true only when a valid DKIM signature aligns with the From domain (or a valid ARC chain from a registered forwarder vouches for it).
+4. Parse headers and body; record SPF, DKIM, DMARC and ARC results. `sender_verified` is true only when the receiving server's trusted results show DMARC pass for the From domain or a passing DKIM signature aligned with it (or, later, a valid ARC chain from a registered forwarder vouches for it).
 5. Strip hidden text (CSS-hidden, zero-size, same-colour, comments, zero-width characters); scan subject, sender name and body against deterministic rules.
 6. Extract codes and links; keep links only on the sender's verified domain; record ignored items with a reason.
 7. Write the summary to D1. Requests read the summary, not the raw message.
