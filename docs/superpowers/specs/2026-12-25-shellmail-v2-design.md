@@ -69,7 +69,7 @@ A Full token calling v2 Reader endpoints gets the labelled view regardless of `r
 - Lifetime: owner default (initially 24 hours), per-inbox `--ttl` capped by an owner maximum, and `--keep` for a named persistent inbox when the owner allows it.
 - Addresses: random local part on the service domain.
 - Webhooks are configured by the owner key (per owner, optionally per token) and by Full tokens through v1's webhook paths. Each delivery carries only the fields the receiving token's profile allows.
-- Custom domains are not in this release. Addresses use the service domain.
+- Custom domains are not in this release.
 
 ## 6. Architecture
 
@@ -103,7 +103,7 @@ The API never reads message data except through Policy. Identity (later) attache
 
 Owner settings include: default inbox lifetime, maximum lifetime, whether `--keep` is allowed, whether bodies are discarded after extraction, and audit retention (default 90 days). Audit entries outlive the inboxes they mention.
 
-Limits (message size, inboxes per owner, request rates, send quotas) are configuration values with defaults set in the implementation plan.
+Limits (message size, inboxes per owner, request rates, and the send quota for new opt-in Full tokens) are configuration values with defaults set in the implementation plan.
 
 ## 8. Inbound flow
 
@@ -191,7 +191,7 @@ Citations: `research/bibliography.md`.
 ## 13. Migration and rollout
 
 1. Build v2 against a staging D1 and R2 seeded with a copy of v1 data.
-2. Migration script: v1 addresses and tokens become Full tokens under owners keyed by recovery email.
+2. Migration script: v1 addresses and tokens become Full tokens under owners keyed by recovery email; each token's `send_quota_daily` is copied from its v1 plan tier.
 3. Run v1 contract tests against staging with migrated tokens.
 4. Cut over shellmail.ai to v2. Rollback window: 7 days, accepted as lossy. Rolling back restores v1 with its data as of cutover; a best-effort export script copies post-cutover mail for migrated addresses back into v1's tables. With 13 active users this is acceptable and is stated to them in the notice.
 5. Publish new client packages (MCP, CLI, SDK, skill) defaulting to Sandbox; stop publishing new versions of the v1 packages.
