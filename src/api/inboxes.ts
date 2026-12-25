@@ -1,13 +1,14 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { newId, randomString } from "../lib/crypto";
-import { normalizeDomain, registrableHost } from "../lib/domains";
+import { hostMatches, normalizeDomain, registrableHost } from "../lib/domains";
 import { ApiError } from "../lib/errors";
-import { readBody } from "../lib/http";
+import { clampWait, readBody, sleep } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso, parseTtl } from "../lib/time";
 import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
+import { sandboxView, type ExtractionRow, type MessageRow } from "./views";
 
 export interface InboxRow {
   id: string;
@@ -51,10 +52,14 @@ const ADDRESS_ATTEMPTS = 4; // the first draw and three retries
 
 const view = (i: InboxRow) => ({ inbox_id: i.id, address: i.address, for_domain: i.for_domain, expires_at: i.expires_at, created_at: i.created_at });
 
-function parseSite(value: unknown): string {
+// A bare public suffix (co.uk, vercel.app) is not a site: anchoring on it would trust every tenant.
+function toSite(value: unknown): string | null {
   const host = typeof value === "string" ? normalizeDomain(value) : null;
-  // A bare public suffix (co.uk, vercel.app) is not a site: anchoring on it would trust every tenant.
-  const site = host && registrableHost(host);
+  return host && registrableHost(host);
+}
+
+function parseSite(value: unknown): string {
+  const site = toSite(value);
   if (!site) throw new ApiError(400, "invalid_domain", "`for` must be a site domain or URL, like acme.com.", "Pass the site you are signing up for.");
   return site;
 }
@@ -138,4 +143,128 @@ export async function deleteInbox(c: Context<AppEnv>) {
   const inbox = await loadInbox(c, c.req.param("id")!, { allowExpired: true });
   await purgeInbox(c.env, inbox.id);
   return c.json({ deleted: true });
+}
+
+const MESSAGE_LIMIT = 200;
+// Verified mail from the anchor domain or a subdomain of it sorts first, so no flood of other mail can
+// push it past the limit. With no anchor this is plain newest-first. Binds: inbox, anchor, limit.
+// (Not LIKE: D1 limits a LIKE pattern to 50 bytes.)
+const RECENT =
+  "FROM messages WHERE inbox_id = ?1 ORDER BY " +
+  "(?2 IS NOT NULL AND sender_verified = 1 AND sender_domain IS NOT NULL AND (sender_domain = ?2 OR substr(sender_domain, -length(?2) - 1) = '.' || ?2)) DESC, " +
+  "received_at DESC, rowid DESC LIMIT ?3";
+
+async function loadMessages(db: D1Database, inboxId: string, anchor: string | null = null) {
+  const [m, e] = await db.batch([
+    db
+      .prepare(`SELECT id, received_at, from_address, sender_domain, sender_verified, subject, flags_json, ignored_reported_at ${RECENT}`)
+      .bind(inboxId, anchor, MESSAGE_LIMIT),
+    db
+      .prepare(`SELECT message_id, kind, value FROM extractions WHERE ignored_reason IS NULL AND message_id IN (SELECT id ${RECENT}) ORDER BY rank DESC, rowid`)
+      .bind(inboxId, anchor, MESSAGE_LIMIT),
+  ]);
+  const extractions = new Map<string, ExtractionRow[]>();
+  for (const x of e!.results as unknown as ExtractionRow[]) {
+    const list = extractions.get(x.message_id);
+    if (list) list.push(x);
+    else extractions.set(x.message_id, [x]);
+  }
+  return { messages: m!.results as unknown as MessageRow[], extractions };
+}
+
+// Marks messages as reported and returns the ids this call marked, so concurrent calls report each once.
+async function claimReports(db: D1Database, ids: string[]): Promise<Set<string>> {
+  const now = nowIso();
+  const results = await db.batch(
+    ids.map((id) => db.prepare("UPDATE messages SET ignored_reported_at = ? WHERE id = ? AND ignored_reported_at IS NULL").bind(now, id)),
+  );
+  return new Set(ids.filter((_, i) => results[i]!.meta.changes > 0));
+}
+
+// The core safety rule: with an anchor domain, a code or link is returned only from a verified sender on it.
+// Responses about any other message carry ids, domains and reasons, never its content.
+export async function waitForCode(c: Context<AppEnv>) {
+  const id = c.req.param("id")!;
+  let inbox = await loadInbox(c, id);
+  // The inbox's own site wins over from_domain, which is still checked for form.
+  const param = c.req.query("from_domain");
+  const fromDomain = param === undefined ? null : toSite(param);
+  if (param !== undefined && !fromDomain) {
+    throw new ApiError(400, "invalid_domain", "`from_domain` must be a site domain, like acme.com.", "Fix from_domain or leave it out.");
+  }
+  const anchor = inbox.for_domain ?? fromDomain;
+  const overridden = inbox.for_domain && fromDomain && fromDomain !== inbox.for_domain;
+  // At most 60s. This also bounds the loop when the client has gone away.
+  const waitS = clampWait(c.req.query("wait"));
+  const deadline = Date.now() + waitS * 1000;
+
+  for (;;) {
+    const { messages, extractions } = await loadMessages(c.env.DB, inbox.id, anchor);
+    const ignored: { email_id: string; from_domain: string | null; sender_verified: boolean; reason: string }[] = [];
+    let noCode: MessageRow | null = null;
+    for (const m of messages) {
+      const view = sandboxView(m, extractions.get(m.id) ?? []);
+      // Mail that could not be read is never a source of codes, whatever is stored for it.
+      const unreadable = view.flags.includes("unparsed") || view.flags.includes("html_unparsed");
+      const code = unreadable ? null : (view.codes[0] ?? null);
+      const link = unreadable ? null : (view.links[0] ?? null);
+      const domainOk = anchor !== null && m.sender_domain !== null && hostMatches(m.sender_domain, anchor);
+      const trusted = view.sender_verified && (anchor === null || domainOk);
+      if (!code && !link) {
+        if (trusted && !m.ignored_reported_at) noCode ??= m;
+        continue;
+      }
+      if (anchor === null || trusted) {
+        c.set("auditDetail", { email_id: m.id });
+        const { codes, links, ...message } = view;
+        return c.json({
+          ...message,
+          code,
+          link,
+          sender_check: !anchor
+            ? "not checked: create the inbox with `for` (or pass from_domain) to block lookalike domains"
+            : `passed: verified sender on ${anchor}` + (overridden ? ` (from_domain ignored: this inbox was created for ${anchor})` : ""),
+        });
+      }
+      if (!m.ignored_reported_at) {
+        ignored.push({ email_id: m.id, from_domain: m.sender_domain, sender_verified: view.sender_verified, reason: domainOk ? "sender_unverified" : "other_domain" });
+      }
+    }
+
+    if (ignored.length) {
+      const claimed = await claimReports(c.env.DB, ignored.map((i) => i.email_id));
+      const report = ignored.filter((i) => claimed.has(i.email_id));
+      if (report.length) {
+        throw new ApiError(
+          409,
+          "ignored_other_domain",
+          `Ignored ${report.length} email(s) with a code or link that did not come from a verified sender on ${anchor}.`,
+          "Call wait_for_code again to keep waiting for the real email. If you signed up on a different site, create a new inbox with `for` set to that site.",
+          { anchor_domain: anchor, ignored: report },
+        );
+      }
+    }
+    if (noCode && (await claimReports(c.env.DB, [noCode.id])).size) {
+      throw new ApiError(
+        422,
+        "no_code_found",
+        `An email from ${noCode.sender_domain} arrived, but no code or link could be extracted from it.`,
+        "Ask your human to inspect it with the owner key (GET /v2/emails/{id}/raw), or call wait_for_code again if another email is expected.",
+        { email_id: noCode.id, from_domain: noCode.sender_domain },
+      );
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      throw new ApiError(
+        408,
+        "timeout",
+        `No matching code arrived within ${waitS} seconds.`,
+        messages.length ? "Emails arrived but none had a matching code; check them with list_emails." : "Check that the signup used this inbox's address, then call wait_for_code again.",
+        { waited_seconds: waitS, emails_received: messages.length },
+      );
+    }
+    await sleep(Math.min(1000, left));
+    // Throws 404 or 410 if the inbox was deleted or expired during the wait.
+    inbox = await loadInbox(c, id);
+  }
 }
