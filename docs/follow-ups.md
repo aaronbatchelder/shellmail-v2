@@ -13,3 +13,4 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 
 ## Owner settings
 - Concurrent `PUT /v2/settings` can lose an update (use compare-and-set on settings_json).
+- Code extraction: colon-rule wrong codes on contrived lines ("postal district: 94107", "valid for: 1440"); consider a labelled-number decoy family (see Task 9 review). Codes after 32k chars of body text are not scanned.
