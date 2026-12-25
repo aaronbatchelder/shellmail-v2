@@ -93,15 +93,19 @@ export async function createInbox(c: Context<AppEnv>) {
 
   const forDomain = body.for === undefined || body.for === null ? null : parseSite(body.for);
 
+  if (body.keep !== undefined && body.keep !== null && typeof body.keep !== "boolean") {
+    throw new ApiError(400, "invalid_keep", "`keep` must be true or false.", "Send keep as a JSON boolean, or leave it out.");
+  }
   const keep = body.keep === true;
   if (keep && !settings.allow_keep) {
     throw new ApiError(403, "keep_not_allowed", "Your owner does not allow persistent inboxes.", "Create a normal inbox, or ask your owner to allow keep.");
   }
+  // A ttl sent with keep is still checked for form, then ignored.
+  const ttl = body.ttl ?? settings.default_ttl;
+  const ttlMs = typeof ttl === "string" ? parseTtl(ttl) : null;
+  if (ttlMs === null) throw new ApiError(400, "invalid_ttl", "`ttl` must look like 30m, 2h or 7d.", "Fix ttl or leave it out for the default.");
   let expiresAt: string | null = null;
   if (!keep) {
-    const ttl = body.ttl ?? settings.default_ttl;
-    const ttlMs = typeof ttl === "string" ? parseTtl(ttl) : null;
-    if (ttlMs === null) throw new ApiError(400, "invalid_ttl", "`ttl` must look like 30m, 2h or 7d.", "Fix ttl or leave it out for the default.");
     if (ttlMs > parseTtl(settings.max_ttl)!) {
       throw new ApiError(400, "ttl_too_long", `The longest allowed ttl is ${settings.max_ttl}.`, `Use a ttl up to ${settings.max_ttl}.`, { max_ttl: settings.max_ttl });
     }
@@ -124,8 +128,8 @@ export async function createInbox(c: Context<AppEnv>) {
 export async function listInboxes(c: Context<AppEnv>) {
   const p = agentOf(c);
   const rows = await c.env.DB
-    .prepare(`SELECT ${INBOX_COLUMNS} FROM inboxes WHERE ${IN_SCOPE} AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC LIMIT 100`)
-    .bind(p.ownerId, p.tokenId, p.tokenId, nowIso())
+    .prepare(`SELECT ${INBOX_COLUMNS} FROM inboxes WHERE ${IN_SCOPE} AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC LIMIT ?`)
+    .bind(p.ownerId, p.tokenId, p.tokenId, nowIso(), MAX_ACTIVE_INBOXES_PER_OWNER)
     .all<InboxRow>();
   return c.json({ inboxes: rows.results.map(view) });
 }

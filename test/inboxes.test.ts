@@ -54,6 +54,23 @@ describe("create_inbox", () => {
     expect((await create(agent_token, { keep: true })).error).toBe("keep_not_allowed");
   });
 
+  it("refuses a `keep` that is not a boolean", async () => {
+    const { agent_token } = await signup();
+    for (const keep of ["true", 1, 0, "", {}]) {
+      const r = await call("POST", "/v2/inboxes", { token: agent_token, body: { keep } });
+      expect([r.status, r.json.error], JSON.stringify(keep)).toEqual([400, "invalid_keep"]);
+    }
+    expect(await count("inboxes")).toBe(0);
+    expect((await create(agent_token, { keep: null })).expires_at).not.toBeNull();
+    expect((await create(agent_token, { keep: false })).expires_at).not.toBeNull();
+  });
+
+  it("validates a ttl sent with keep, then ignores it", async () => {
+    const { agent_token } = await signup();
+    for (const ttl of ["soon", 5]) expect((await create(agent_token, { keep: true, ttl })).error, String(ttl)).toBe("invalid_ttl");
+    for (const ttl of ["2h", "90d", null]) expect((await create(agent_token, { keep: true, ttl })).expires_at, String(ttl)).toBeNull();
+  });
+
   it("refuses a `for` that does not name one site", async () => {
     const { agent_token } = await signup();
     const bad = [
@@ -141,6 +158,28 @@ describe("list and delete", () => {
     expect((await call("DELETE", `/v2/inboxes/${mine.inbox_id}`, { token: second })).status).toBe(200);
   });
 
+  it("lists every active inbox up to the owner cap", async () => {
+    const { agent_token } = await signup();
+    const first = await create(agent_token);
+    await env.DB
+      .prepare(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 499) " +
+          "INSERT INTO inboxes (id, owner_id, created_by_token, address, created_at) " +
+          "SELECT 'ibx_seed' || i, owner_id, created_by_token, 'seed' || i || '@shellmail.test', created_at FROM inboxes, n WHERE id = ?",
+      )
+      .bind(first.inbox_id)
+      .run();
+    expect((await call("GET", "/v2/inboxes", { token: agent_token })).json.inboxes).toHaveLength(500);
+  });
+
+  it("indexes inboxes by owner", async () => {
+    const plan = await env.DB
+      .prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM inboxes WHERE owner_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)")
+      .bind("own_x", "2026-01-01")
+      .all<{ detail: string }>();
+    expect(plan.results.map((r) => r.detail).join(" ")).toContain("idx_inboxes_owner");
+  });
+
   it("answers 404 for a badly formed id", async () => {
     const { agent_token } = await signup();
     await env.DB
@@ -189,6 +228,48 @@ describe("list and delete", () => {
     expect(await count("messages")).toBe(0);
     expect(await count("extractions")).toBe(0);
     expect(await stored(`${inbox.inbox_id}/`)).toEqual([]);
+  });
+});
+
+describe("a failing late-purge check never fails delivery", () => {
+  const events = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter((c) => c[0] === "email_late_purge_failed");
+
+  it("keeps the committed message and its .eml when the recheck fails on a live inbox", async () => {
+    const { agent_token } = await signup();
+    const inbox = await create(agent_token);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql) => {
+      if (sql.startsWith("SELECT 1 FROM inboxes")) throw new Error("d1 down");
+      return prepare(sql);
+    });
+    expect((await deliver(mail(inbox.address))).rejected).toBeNull();
+    vi.mocked(env.DB.prepare).mockRestore();
+
+    expect(await count("messages")).toBe(1);
+    expect(await stored(`${inbox.inbox_id}/`)).toHaveLength(1);
+    expect(events(log)).toHaveLength(1);
+    const detail = JSON.parse(events(log)[0]![1] as string);
+    expect(Object.keys(detail).sort()).toEqual(["error", "inbox_id", "message_id"]);
+    expect(detail).toMatchObject({ inbox_id: inbox.inbox_id, error: "Error" });
+  });
+
+  it("leaves rows for retention when the late purge fails on a deleted inbox", async () => {
+    const { agent_token } = await signup();
+    const inbox = await create(agent_token);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const put = env.MAIL.put.bind(env.MAIL);
+    vi.spyOn(env.MAIL, "put").mockImplementationOnce(async (key, value) => {
+      await purgeInbox(env, inbox.inbox_id);
+      vi.spyOn(env.MAIL, "list").mockRejectedValueOnce(new Error("r2 down"));
+      return (await put(key, value))!;
+    });
+    expect((await deliver(mail(inbox.address))).rejected).toBeNull();
+    vi.mocked(env.MAIL.list).mockRestore();
+
+    expect(await count("messages")).toBe(1);
+    expect(await stored(`${inbox.inbox_id}/`)).toHaveLength(1);
+    expect(events(log)).toHaveLength(1);
   });
 });
 
