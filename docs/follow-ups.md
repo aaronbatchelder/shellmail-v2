@@ -25,3 +25,4 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - `tldts` bundles the Public Suffix List; upgrade it routinely so new suffixes are covered.
 - Domains in the PSL private section (e.g. `supabase.co`) are refused as `for` anchors; make the error message say why.
 - `list_emails` with `after` sorts in a temporary B-tree; time it under a large flood and add an index on (inbox_id, rowid) semantics if needed.
+- Inbound ceilings: run the 2,000/300 ceiling check after the sender summary and let verified mail from the inbox's own anchor site through, so a verified flood can't defer the real code (still before storing).

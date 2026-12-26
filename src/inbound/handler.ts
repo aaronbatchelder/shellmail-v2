@@ -236,7 +236,11 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     });
   } catch (error) {
     const event = error instanceof InboxBusy ? "email_deferred" : "email_store_failed";
-    console.error(event, JSON.stringify({ message_id: messageId, recipient_domain: recipientDomain, error: errorName(error) }));
+    // A deferral is expected under a flood, not a fault: log it as a warning.
+    (error instanceof InboxBusy ? console.warn : console.error)(
+      event,
+      JSON.stringify({ message_id: messageId, recipient_domain: recipientDomain, error: errorName(error) }),
+    );
     if (r2Key) {
       try {
         await env.MAIL.delete(r2Key);
