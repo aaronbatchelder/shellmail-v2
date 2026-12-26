@@ -121,8 +121,9 @@ describe("headers the signature must cover", () => {
 describe("repeated headers", () => {
   const spfOnly = H("authentication-results", "mx.test; spf=pass smtp.mailfrom=a@gmail.com; dmarc=pass header.from=gmail.com");
 
-  it.each(["from", "to", "subject", "date"])("is unverified with two %s headers", (key) => {
-    const twice = [...MESSAGE, MESSAGE.find((h) => h.key === key)!];
+  it.each(["from", "to", "subject", "date", "content-type", "content-transfer-encoding", "mime-version"])("is unverified with two %s headers", (key) => {
+    const one = MESSAGE.find((h) => h.key === key) ?? H(key, "1.0");
+    const twice = [...MESSAGE.filter((h) => h.key !== key), one, one];
     expect(judge([AR(), SIG(), ...twice])).toEqual({ verified: false });
     expect(judge([spfOnly, ...twice])).toEqual({ verified: false });
   });

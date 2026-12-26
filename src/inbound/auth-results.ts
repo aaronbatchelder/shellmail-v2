@@ -220,8 +220,9 @@ const signs = (t: Signature, name: string) => (t.get("h") ?? "").toLowerCase().s
 const BOUND: Verdict = { verified: true };
 const UNBOUND: Verdict = { verified: false, reason: "recipient_unbound" };
 
-// Of two, a signature covers one and a reader may show the other.
-const repeatsHeader = (headers: Headers) => ["from", "to", "subject", "date"].some((name) => headers.filter((h) => h.key === name).length > 1);
+// Of two, a signature covers one and a reader may show the other. The content headers decide how the body is read.
+const SINGLE_HEADERS = ["from", "to", "subject", "date", "content-type", "content-transfer-encoding", "mime-version"];
+const repeatsHeader = (headers: Headers) => SINGLE_HEADERS.some((name) => headers.filter((h) => h.key === name).length > 1);
 
 // x= is in seconds. One that can't be read counts as past.
 function expired(t: Signature, at: Date): boolean {
