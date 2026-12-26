@@ -61,6 +61,9 @@ export const ROUTES: Record<string, RouteRule> = {
   "GET /api/mail/:id": FULL,
   "PATCH /api/mail/:id": FULL,
   "DELETE /api/mail/:id": FULL,
+  "PUT /api/webhook": FULL,
+  "GET /api/webhook": FULL,
+  "DELETE /api/webhook": FULL,
   // Bounce and complaint events from the email provider. The handler checks the provider's signature.
   "POST /internal/resend/events": { auth: "none" },
 };

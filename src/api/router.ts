@@ -12,6 +12,7 @@ import { deleteMail, listMail, readMail, searchMail, updateMail } from "./v1/mai
 import { getOtp } from "./v1/otp";
 import { listSent, sendMail } from "./v1/send";
 import { getThread, listThreads } from "./v1/threads";
+import { deleteWebhook, getWebhook, putWebhook } from "./v1/webhook";
 import { receiveTelemetry } from "./telemetry";
 
 export const app = createApp();
@@ -58,4 +59,7 @@ register(app, "POST /api/mail/send", sendMail);
 register(app, "GET /api/mail/:id", readMail);
 register(app, "PATCH /api/mail/:id", updateMail);
 register(app, "DELETE /api/mail/:id", deleteMail);
+register(app, "PUT /api/webhook", putWebhook);
+register(app, "GET /api/webhook", getWebhook);
+register(app, "DELETE /api/webhook", deleteWebhook);
 register(app, "POST /internal/resend/events", resendEvents);

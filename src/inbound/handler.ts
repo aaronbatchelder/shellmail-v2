@@ -9,6 +9,7 @@ import { nowIso } from "../lib/time";
 import { isSynthetic, track } from "../metrics";
 import { purgeInbox, queuePurge } from "../purge";
 import { threadIdOf } from "../lib/threads";
+import { fireV1Webhook } from "../webhooks";
 import { readSettings } from "../settings";
 import { demoSenderAccepted, isDemoInbox } from "../start";
 import { readAuthResults, verifySender } from "./auth-results";
@@ -260,7 +261,7 @@ class InboxBusy extends Error {
 
 // setReject is a permanent (5xx) refusal, used only for mail we will never accept. A transient failure
 // (D1 or R2 down, or a busy inbox) is thrown, so Cloudflare answers with a temporary 4xx and the sender retries.
-export async function handleEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
+export async function handleEmail(message: ForwardableEmailMessage, env: Env, ctx?: ExecutionContext): Promise<void> {
   const address = message.to.trim().toLowerCase();
   const recipientDomain = domainOf(address);
   // The inbox's owner once known, so the canary's refused and deferred mail is marked synthetic too.
@@ -344,4 +345,6 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     throw new Error(`inbound_transient_failure: ${errorName(error)}`);
   }
   await purgeIfGone(env, storedIn, messageId);
+  // After the message is committed, and never able to fail its delivery.
+  ctx?.waitUntil(fireV1Webhook(env, storedIn, messageId));
 }
