@@ -23,7 +23,6 @@
       "name": "shellmail-canary-staging",
       "vars": {
         "CANARY_MODE": "fixed",
-        // TODO before deploying: the staging Worker's *.workers.dev URL (not recorded in the repo).
         "API_BASE": "https://shellmail-v2-staging.aaronmb7.workers.dev",
         "FROM_ADDRESS": "ShellMail Canary <canary@canary.shellmail.ai>",
         "FROM_DOMAIN": "shellmail.ai"
