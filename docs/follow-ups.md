@@ -10,6 +10,7 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 
 ## Sender verification (src/inbound/auth-results.ts)
 - Staging (2026-12-26) confirmed: authserv-id `mx.cloudflare.net`; Cloudflare's own Authentication-Results and ARC-Authentication-Results are always topmost; MAIL FROM, HELO and From-display-name injections are cleaned; `;`, `(` and `"` in DKIM-Signature `d=`, `s=` and `i=` tags are not echoed (see the staging report). Still open: any other sender-controlled field Cloudflare echoes before `dmarc=`.
+- Phase 4: Own DKIM verifier in shadow mode (cross-check Cloudflare), primary on non-Cloudflare hosts; never implement SPF.
 
 ## Owner settings
 - Code extraction: colon-rule wrong codes on contrived lines ("postal district: 94107", "valid for: 1440"); consider a labelled-number decoy family (see Task 9 review). Codes after 32k chars of body text are not scanned.
