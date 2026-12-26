@@ -40,7 +40,8 @@ const MATRIX: Record<string, Row> = {
   "POST /v2/owners": open([202]),
   "POST /v2/owners/verify": open([400, "invalid_code"]),
   "POST /v2/owners/recover": open([202]),
-  "POST /v2/telemetry": open([202]),
+  // Off unless TELEMETRY_RECEIVER is on (only the hosted service receives); test/telemetry-route.test.ts covers it on.
+  "POST /v2/telemetry": open([404, "not_found"]),
   "POST /v2/tokens": ownerRoute(CREATED, CREATED),
   "GET /v2/tokens": ownerRoute(OK, OK),
   "DELETE /v2/tokens/:id": ownerRoute(OK, GONE),

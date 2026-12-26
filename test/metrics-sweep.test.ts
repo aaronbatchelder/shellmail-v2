@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
+import type { Env } from "../src/env";
 import { EVENTS } from "../src/metrics";
 import { runRetention } from "../src/retention";
 import { deliver, deliverRaw, pass, signup, unparsable } from "./helpers";
@@ -30,6 +31,7 @@ it("records only vocabulary values, and nothing from the mail, across a whole se
   await callWith("POST", "/v2/telemetry", {
     body: { schema: 1, version: "2.0.0", inbox_count_bucket: 10, profile_counts_bucketed: { sandbox: 1, reader: 0, full: 0 } },
     headers: { "CF-Connecting-IP": "203.0.113.9" },
+    env: { ...env, TELEMETRY_RECEIVER: "on", TELEMETRY_IP_SALT: "sweep-salt" } as Env,
   });
   await runRetention(env);
 

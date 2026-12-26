@@ -149,6 +149,7 @@ Only once v2 receives all mail for shellmail.ai. Do the same owner setup as sect
 npx wrangler secret put CANARY_OWNER_ID
 npx wrangler secret put SENTRY_DSN
 npx wrangler secret put TELEMETRY_IP_SALT          # a random value, e.g. from: openssl rand -hex 32
+npx wrangler secret put TELEMETRY_RECEIVER         # the value: on (without it POST /v2/telemetry is a 404)
 npx wrangler secret put CANARY_AGENT_TOKEN -c canary/wrangler.jsonc
 npx wrangler secret put RESEND_API_KEY -c canary/wrangler.jsonc
 npx wrangler secret put HEARTBEAT_URL -c canary/wrangler.jsonc
@@ -162,7 +163,8 @@ Then remove the staging canary: `npx wrangler delete -c canary/wrangler.jsonc --
 | Setting | Secret? | Worker | Command (in your Terminal, in ~/shellmail-v2) |
 |---|---|---|---|
 | `SENTRY_DSN` | low | main | `npx wrangler secret put SENTRY_DSN --env staging` |
-| `TELEMETRY_IP_SALT` | yes | main (hosted only) | `npx wrangler secret put TELEMETRY_IP_SALT --env staging` |
+| `TELEMETRY_IP_SALT` | yes | main (hosted only; without it there is no per-sender limit) | `npx wrangler secret put TELEMETRY_IP_SALT --env staging` |
+| `TELEMETRY_RECEIVER` | no (`on`) | main (hosted only) | `npx wrangler secret put TELEMETRY_RECEIVER --env staging` |
 | `CANARY_OWNER_ID` | no (an id) | main | `npx wrangler secret put CANARY_OWNER_ID --env staging` |
 | `RESEND_API_KEY` (signup account, exists already) | yes | main | unchanged |
 | `CANARY_AGENT_TOKEN` | yes | canary | `npx wrangler secret put CANARY_AGENT_TOKEN -c canary/wrangler.jsonc --env staging` |
