@@ -23,7 +23,9 @@
       "name": "shellmail-canary-staging",
       "vars": {
         "CANARY_MODE": "fixed",
-        "API_BASE": "https://shellmail-v2-staging.aaronmb7.workers.dev",
+        // Not committed: pass the staging Worker's URL at deploy time with --var API_BASE:<url>
+        // (docs/monitoring-setup.md, section 5). Deployed as is, every run fails and pages.
+        "API_BASE": "<STAGING_API_URL>",
         "FROM_ADDRESS": "ShellMail Canary <canary@canary.shellmail.ai>",
         "FROM_DOMAIN": "shellmail.ai"
       },

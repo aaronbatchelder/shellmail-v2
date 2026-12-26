@@ -114,12 +114,13 @@ read -s CANARY_EMAIL && export CANARY_EMAIL   # a mailbox you control, used for 
       npx wrangler secret put HEARTBEAT_URL -c canary/wrangler.jsonc --env staging
       npx wrangler secret put FIXED_INBOX_ID -c canary/wrangler.jsonc --env staging     # not secret; no commit needed to rotate
       ```
-- [x] **Canary API URL:** `env.staging.vars.API_BASE` is set to the staging Worker URL.
-      with the staging Worker's URL (no trailing slash), and commit it.
+- [ ] **Canary API URL:** the staging Worker's URL is not in the repository (`canary/wrangler.jsonc` holds
+      the placeholder `<STAGING_API_URL>`). Pass it when you deploy the canary, as below, with no trailing
+      slash. Keep it in `$API` from the start of this section.
 - [ ] **Deploy** (main Worker first):
       ```bash
       npx wrangler deploy --env staging
-      npx wrangler deploy -c canary/wrangler.jsonc --env staging
+      npx wrangler deploy -c canary/wrangler.jsonc --env staging --var "API_BASE:$API"
       npx wrangler tail -c canary/wrangler.jsonc --env staging
       ```
       Within the hour the tail shows `canary {"ok":true,"mode":"fixed","stage":null,...}` and the Better Stack
@@ -133,7 +134,8 @@ emails a day, that's 41 to 83 days. Rotate every 60 days and set a calendar remi
 1. Create a new keep inbox (the `curl` above) and add its exact routing rule. Never reuse an old address:
    Resend suppresses addresses that bounced.
 2. Run `npx wrangler secret put FIXED_INBOX_ID -c canary/wrangler.jsonc --env staging` with the new id. This
-   redeploys the canary with the new value.
+   redeploys the canary with the new value. If the canary then fails at `create` or `cursor`, redeploy it
+   with the `--var "API_BASE:$API"` line above.
 3. Wait for one passing run in `wrangler tail`.
 4. Delete the old inbox with `curl -s -X DELETE "$API/v2/inboxes/<old inbox_id>" -H "Authorization: Bearer $CANARY_TOKEN"`,
    then delete its routing rule.
