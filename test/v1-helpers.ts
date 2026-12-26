@@ -23,6 +23,8 @@ export async function migratedAccount(o: { email?: string; local?: string; plan?
   await env.DB.prepare("INSERT OR IGNORE INTO owners (id, email, owner_key_hash, created_at) VALUES (?, ?, ?, ?)")
     .bind(await stableId("own", email), email, `unset:${await stableId("own", email)}`, new Date().toISOString()).run();
   const ownerId = (await env.DB.prepare("SELECT id FROM owners WHERE email = ?").bind(email).first<{ id: string }>())!.id;
+  // Migrated owners, new or joined, are opted in to Full tokens.
+  await env.DB.prepare("UPDATE owners SET full_tokens_allowed = 1 WHERE id = ?").bind(ownerId).run();
   const tokenId = await stableId("tok", address);
   const inboxId = await stableId("ibx", address);
   const now = new Date().toISOString();
