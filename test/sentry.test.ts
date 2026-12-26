@@ -1,9 +1,13 @@
 import * as Sentry from "@sentry/cloudflare";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
-import { scrubEvent, scrubText, sentryOptions } from "../src/sentry";
+import { getMailer, memoryOutbox } from "../src/mailer";
+import { report, scrubEvent, scrubText, sentryOptions, sentryTest } from "../src/sentry";
 import { VERSION } from "../src/version";
+import { call } from "./helpers";
+import { callWith } from "./metrics-helpers";
 
 const SECRET = "sma_SENTRY_TEST_SECRET";
 const BODY = "BODY_MARKER_sentry";
@@ -11,6 +15,13 @@ const INBOX = "ibx_abcdefghijklmnop";
 const QUERY = "code=482913";
 const DSN = "https://public@o0.ingest.sentry.io/1";
 const FORBIDDEN = [SECRET, BODY, INBOX, "482913", "owner@example.com", "example.com", "203.0.113.9", "Authorization", "authorization", "Cookie"];
+
+// SDK 11 keeps one client per isolate, made by the first invocation with that invocation's options (in
+// production every invocation has the same env, so they agree). Tests change the env between calls, so a
+// test that needs Sentry on drops the cached client first. The global key is the SDK's own (pinned version).
+const freshSentryClient = () => {
+  delete (globalThis as Record<string, unknown>).__SENTRY_CLOUDFLARE_CLIENT__;
+};
 
 // Captures what the SDK would send.
 export const capture = (sent: string[]): Sentry.CloudflareOptions["transport"] => (options) =>
@@ -75,6 +86,7 @@ describe("sentryOptions", () => {
 describe("a captured error", () => {
   it("reaches Sentry with no Authorization header, cookie, body, id or query string", async () => {
     const sent: string[] = [];
+    freshSentryClient();
     const handler = Sentry.withSentry((env: Env) => ({ ...sentryOptions(env), transport: capture(sent) }), {
       async fetch(_request: Request, _env: Env, _ctx: ExecutionContext): Promise<Response> {
         throw new Error("boom_sentry_test");
@@ -91,5 +103,76 @@ describe("a captured error", () => {
     const all = sent.join("\n");
     expect(all).toContain("boom_sentry_test"); // not vacuous: the event was sent
     for (const s of FORBIDDEN) expect(all).not.toContain(s);
+  });
+});
+
+describe("reporting", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    sentryTest.transport = undefined;
+    // Don't leave a client with a DSN and the capturing transport for the next test.
+    freshSentryClient();
+  });
+
+  it("reports unexpected API errors, but not ApiErrors", async () => {
+    const error = vi.spyOn(report, "error").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await call("POST", "/v2/owners", { body: { email: "not-an-email" } })).status).toBe(400);
+    expect(error).not.toHaveBeenCalled();
+    vi.spyOn(memoryOutbox, "push").mockImplementation(() => {
+      throw new Error("boom");
+    });
+    expect((await call("POST", "/v2/owners", { body: { email: "a@example.com" } })).status).toBe(500);
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a failed Resend send by name only", async () => {
+    const message = vi.spyOn(report, "message").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 500 }));
+    const mailer = getMailer({ MAILER_MODE: "resend", RESEND_API_KEY: "re_test", DOMAIN: "shellmail.test" } as Env);
+    await expect(mailer.send({ to: "a@example.com", subject: "s", text: "t" })).rejects.toMatchObject({ code: "mail_send_failed" });
+    expect(message.mock.calls).toEqual([["mail_send_failed"]]);
+  });
+
+  it("reports a missing Resend key", () => {
+    const message = vi.spyOn(report, "message").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(() => getMailer({ MAILER_MODE: "resend" } as Env)).toThrow();
+    expect(message.mock.calls).toEqual([["mailer_misconfigured"]]);
+  });
+
+  // End to end through the real Worker: each concurrent request's error reaches Sentry once, after awaits,
+  // on its own request's client.
+  const events = (sent: string[]) => sent.filter((s) => s.includes('"type":"event"'));
+
+  it("sends one scrubbed event per failing request, for concurrent requests", async () => {
+    const sent: string[] = [];
+    freshSentryClient();
+    sentryTest.transport = capture(sent);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(memoryOutbox, "push").mockImplementation((mail) => {
+      throw new Error(`boom_${mail.to.split("@")[0]}`);
+    });
+    const live = { ...env, SENTRY_DSN: DSN } as Env;
+    const post = (email: string) => callWith("POST", "/v2/owners", { body: { email }, headers: { Authorization: `Bearer ${SECRET}` }, env: live });
+    expect((await Promise.all([post("first@example.com"), post("second@example.com")])).map((r) => r.status)).toEqual([500, 500]);
+    const sentEvents = events(sent);
+    expect(sentEvents).toHaveLength(2);
+    expect(sentEvents.filter((e) => e.includes("boom_first"))).toHaveLength(1);
+    expect(sentEvents.filter((e) => e.includes("boom_second"))).toHaveLength(1);
+    for (const s of FORBIDDEN) expect(sent.join("\n")).not.toContain(s);
+  });
+
+  it("sends one mail_send_failed event per failing signup, for concurrent requests", async () => {
+    const sent: string[] = [];
+    freshSentryClient();
+    sentryTest.transport = capture(sent);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 500 }));
+    const live = { ...env, SENTRY_DSN: DSN, MAILER_MODE: "resend", RESEND_API_KEY: "re_test" } as Env;
+    const post = (email: string) => callWith("POST", "/v2/owners", { body: { email }, env: live });
+    expect((await Promise.all([post("first@example.com"), post("second@example.com")])).map((r) => r.status)).toEqual([502, 502]);
+    expect(events(sent).filter((e) => e.includes("mail_send_failed"))).toHaveLength(2);
   });
 });

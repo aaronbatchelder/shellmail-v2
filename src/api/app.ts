@@ -4,6 +4,7 @@ import type { Env } from "../env";
 import { audit } from "../audit";
 import { ApiError, errorBody } from "../lib/errors";
 import { ROUTES, authenticate, authorize, type Principal } from "../policy";
+import { report } from "../sentry";
 
 export type AppEnv = {
   Bindings: Env;
@@ -16,6 +17,7 @@ export function createApp(): Hono<AppEnv> {
   app.onError((err, c) => {
     if (err instanceof ApiError) return c.json(errorBody(err), err.status as 400);
     console.error("unhandled error", err);
+    report.error(err);
     return c.json({ error: "internal_error", message: "Something went wrong on our side.", next_step: "Try again; if it keeps failing, report it." }, 500);
   });
   app.notFound((c) =>

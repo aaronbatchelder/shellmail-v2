@@ -74,6 +74,9 @@ export function sentryOptions(env: Env): CloudflareOptions {
       stackFrameVariables: false,
       frameContextLines: 0,
     },
+    // The client is shared by every invocation in an isolate (SDK 11), so Dedupe would drop a repeat of the
+    // same error from the next request, such as a second mail_send_failed: alerts count those.
+    integrations: (defaults) => defaults.filter((i) => i.name !== "Dedupe"),
     beforeBreadcrumb: () => null,
     beforeSend: (event) => scrubEvent(event),
     beforeSendTransaction: () => null,

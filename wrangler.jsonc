@@ -12,7 +12,8 @@
   "vars": {
     "DOMAIN": "shellmail.ai",
     "TRUSTED_AUTHSERV_ID": "mx.cloudflare.net",
-    "MAILER_MODE": "resend"
+    "MAILER_MODE": "resend",
+    "SENTRY_ENVIRONMENT": "production"
   },
   "observability": { "enabled": true },
   "triggers": { "crons": ["17 * * * *"] },
@@ -30,7 +31,8 @@
         "MAIL_FROM": "ShellMail <noreply@shellmail.ai>",
         "TRUSTED_AUTHSERV_ID": "mx.cloudflare.net",
         "MAILER_MODE": "resend",
-        "RETENTION_MAX_INBOXES": "8"
+        "RETENTION_MAX_INBOXES": "8",
+        "SENTRY_ENVIRONMENT": "staging"
       },
       "observability": { "enabled": true },
       "triggers": { "crons": ["17 * * * *"] }

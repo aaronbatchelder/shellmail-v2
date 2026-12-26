@@ -1,10 +1,12 @@
 // src/index.ts
+import * as Sentry from "@sentry/cloudflare";
 import type { Env } from "./env";
 import { app } from "./api/router";
 import { handleEmail } from "./inbound/handler";
 import { runRetention } from "./retention";
+import { sentryOptions } from "./sentry";
 
-export default {
+const handler = {
   fetch: (request: Request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
   async email(message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext) {
     await handleEmail(message, env);
@@ -13,3 +15,6 @@ export default {
     ctx.waitUntil(runRetention(env));
   },
 } satisfies ExportedHandler<Env>;
+
+// Errors from every entry point go to Sentry when SENTRY_DSN is set; see src/sentry.ts for what may be sent.
+export default Sentry.withSentry(sentryOptions, handler);
