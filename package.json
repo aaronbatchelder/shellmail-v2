@@ -10,6 +10,7 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "@sentry/cloudflare": "11.29.0",
     "hono": "^5.0.5",
     "html-entities": "^2.6.2",
     "postal-mime": "^4.3.0",
