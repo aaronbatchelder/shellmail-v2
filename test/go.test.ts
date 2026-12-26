@@ -121,7 +121,7 @@ describe("POST /go/:code sends a magic link", () => {
     const verify = vi.spyOn(turnstile, "verify");
     const s = await session();
     expect((await page("POST", s.go, { email: "human@example.com" }, { env: TURNSTILE_ON })).status).toBe(403);
-    expect(verify).toHaveBeenCalledWith(expect.anything(), "", expect.any(String));
+    expect(verify).toHaveBeenCalledWith(expect.anything(), "", expect.any(String), { hostname: "shellmail.test", action: "go-link" });
     expect(memoryOutbox).toHaveLength(0);
   });
 

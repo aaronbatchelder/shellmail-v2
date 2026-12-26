@@ -231,3 +231,35 @@ describe("M-1: an unclaimed token stops at its owner's expiry", () => {
     expect((await call("GET", `/v2/inboxes/${s.demo.inbox_id}/code?wait=0`, { token: tok })).status).toBe(401);
   });
 });
+
+describe("M-2: Turnstile answers must be for this page", () => {
+  const keys = { ...env, TURNSTILE_SITE_KEY: "site", TURNSTILE_SECRET: "secret" };
+  const answer = (body: object) => vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(body)));
+
+  it("accepts only a success for the expected hostname and action", async () => {
+    const { turnstile } = await import("../src/turnstile");
+    const want = { hostname: "shellmail.test", action: "go-link" as const };
+    answer({ success: true, hostname: "shellmail.test", action: "go-link" });
+    expect(await turnstile.verify(keys, "t", "1.2.3.4", want)).toBe(true);
+    vi.restoreAllMocks();
+    answer({ success: true, hostname: "evil.example", action: "go-link" });
+    expect(await turnstile.verify(keys, "t", "1.2.3.4", want)).toBe(false);
+    vi.restoreAllMocks();
+    answer({ success: true, hostname: "shellmail.test", action: "go-approve" });
+    expect(await turnstile.verify(keys, "t", "1.2.3.4", want)).toBe(false);
+    vi.restoreAllMocks();
+    answer({ success: true });
+    expect(await turnstile.verify(keys, "t", "1.2.3.4", want)).toBe(false);
+  });
+
+  it("each page asks for its own action on the request's hostname", async () => {
+    const { turnstile } = await import("../src/turnstile");
+    const verify = vi.spyOn(turnstile, "verify").mockResolvedValue(true);
+    const on = { TURNSTILE_SITE_KEY: "site", TURNSTILE_SECRET: "secret" };
+    const s = (await start()).json;
+    await page("POST", goPath(s.verify_url), { email: "h@example.com", "cf-turnstile-response": "t" }, { env: on });
+    expect(verify.mock.calls[0]![3]).toEqual({ hostname: new URL(s.verify_url).hostname, action: "go-link" });
+    await page("POST", linkPath("h@example.com"), { action: "approve", "cf-turnstile-response": "t" }, { env: on });
+    expect(verify.mock.calls[1]![3]).toMatchObject({ action: "go-approve" });
+  });
+});

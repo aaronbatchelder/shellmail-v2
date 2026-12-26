@@ -16,9 +16,16 @@ const SITEVERIFY = `${TURNSTILE_ORIGIN}/turnstile/v0/siteverify`;
 // Turnstile tokens are at most 2048 characters.
 const MAX_TOKEN = 2048;
 
+// What a token must have been issued for: the page's hostname and its widget's data-action. Without the
+// check, a token solved on another site using our (public) site key, or on another of our pages, would pass.
+export interface TurnstileExpect {
+  hostname: string;
+  action: "go-link" | "go-approve" | "go-notice";
+}
+
 // An object, so tests can replace verify(). Any failure (network, timeout, a bad answer) is a failed check.
 export const turnstile = {
-  async verify(env: Env, token: string, ip: string): Promise<boolean> {
+  async verify(env: Env, token: string, ip: string, expect: TurnstileExpect): Promise<boolean> {
     if (!env.TURNSTILE_SECRET || !token || token.length > MAX_TOKEN) return false;
     const form = new FormData();
     form.set("secret", env.TURNSTILE_SECRET);
@@ -27,8 +34,8 @@ export const turnstile = {
     try {
       const res = await fetch(SITEVERIFY, { method: "POST", body: form, signal: AbortSignal.timeout(10_000) });
       if (!res.ok) return false;
-      const body = await res.json<{ success?: unknown }>();
-      return body.success === true;
+      const body = await res.json<{ success?: unknown; hostname?: unknown; action?: unknown }>();
+      return body.success === true && body.hostname === expect.hostname && body.action === expect.action;
     } catch (error) {
       console.warn("turnstile_failed", JSON.stringify({ error: error instanceof Error ? error.name : typeof error }));
       return false;

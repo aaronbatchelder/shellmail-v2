@@ -15,7 +15,7 @@ import { DAY, HOUR, takeRate } from "../lib/ratelimit";
 import { ipBuckets, rateKeySecret } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 import { LINK_TTL_MS, formatUserCode, parseUserCode } from "../start";
-import { turnstile, turnstileMode } from "../turnstile";
+import { turnstile, turnstileMode, type TurnstileExpect } from "../turnstile";
 import { errorBox, esc, paragraph, renderPage } from "../web/pages";
 import { normEmail, rateLimitCodes, takeMailBudget } from "./owners";
 import { funnel } from "./start";
@@ -114,7 +114,9 @@ const describeAgent = (s: Session, showCode = true) =>
     : `<p>An agent${s.client ? ` (<code>${esc(s.client)}</code>)` : ""} asked to be added to your ShellMail account.</p>`) +
   (s.country ? paragraph(`The request came from country ${s.country}.`) : "");
 
-const widget = (c: Context<AppEnv>, action: string) =>
+const expectFor = (c: Context<AppEnv>, action: TurnstileExpect["action"]): TurnstileExpect => ({ hostname: new URL(c.req.url).hostname, action });
+
+const widget = (c: Context<AppEnv>, action: TurnstileExpect["action"]) =>
   `<div class="cf-turnstile" data-sitekey="${esc(c.env.TURNSTILE_SITE_KEY!)}" data-action="${action}"></div>`;
 
 // The browser that asked for the link gets a random cookie; the session keeps its hash. Approving from that
@@ -184,7 +186,7 @@ export const sendLink = pageRoute(async (c) => {
     if (!(error instanceof ApiError)) throw error;
     return startForm(c, s, { email: typed, error: `${error.message} ${error.nextStep}`, status: 400 });
   }
-  if (mode === "on" && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c)))) {
+  if (mode === "on" && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c), expectFor(c, "go-link")))) {
     return startForm(c, s, { email, error: "The check that you are a person did not pass. Try again.", status: 403 });
   }
   // Once a link went to one address, a code someone else has seen can't send another to theirs: the
@@ -310,7 +312,7 @@ export const decideLink = pageRoute(async (c) => {
   const action = field("action");
   const mode = turnstileMode(c.env);
   if (mode === "unavailable") throw unavailable();
-  if (mode === "on" && !(await sameBrowser(c, s)) && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c)))) {
+  if (mode === "on" && !(await sameBrowser(c, s)) && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c), expectFor(c, "go-approve")))) {
     return linkForm(c, s, { error: "The check that you are a person did not pass. Try again.", status: 403 });
   }
   if (action === "deny") return denySession(c, s);
@@ -527,7 +529,7 @@ export const decideNotice = pageRoute(async (c) => {
   }
   if (action === "keep") {
     // Keeping lifts the probation, so a mail scanner submitting the form must not be able to.
-    if (turnstileMode(c.env) === "on" && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c)))) {
+    if (turnstileMode(c.env) === "on" && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c), expectFor(c, "go-notice")))) {
       return noticeForm(c, t, { error: "The check that you are a person did not pass. Try again.", status: 403 });
     }
     await c.env.DB.prepare("UPDATE tokens SET probation_until = NULL WHERE id = ?").bind(t.id).run();
