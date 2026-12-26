@@ -23,6 +23,10 @@ describe("reserved owner emails", () => {
     "a@foo.example",
     "a@foo.localhost",
     "a@FOO.INVALID",
+    "a@printer.local",
+    "a@abcdefghijklmnop.onion",
+    "a@corp.internal",
+    "a@4.3.2.1.in-addr.arpa",
   ])("refuses %s with invalid_email and sends nothing", async (email) => {
     for (const path of ["/v2/owners", "/v2/owners/recover"]) {
       const r = await call("POST", path, { body: { email } });

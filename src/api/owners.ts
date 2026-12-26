@@ -20,8 +20,8 @@ const LOCAL_RE = /^[a-z0-9!#$&'*+\-./=?^_`{|}~]{1,64}$/;
 const INTENDED_USES = ["codes", "reading", "sending"] as const;
 type Purpose = "signup" | "recover";
 
-// Special-use TLDs (RFC 2606, RFC 6761): no one can read mail there.
-const RESERVED_TLDS = ["invalid", "test", "example", "localhost"];
+// Special-use and private TLDs (RFC 2606, 6761, 6762, 7686; ICANN's .internal) and .arpa: no public mailbox.
+const RESERVED_TLDS = ["invalid", "test", "example", "localhost", "local", "onion", "internal", "arpa"];
 
 // Our own inboxes can receive the code mail, so an agent could sign itself up as a new owner with one.
 function reservedEmailDomain(domain: string, env: Env): boolean {
