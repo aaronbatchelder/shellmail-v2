@@ -6,6 +6,8 @@
     { "binding": "DB", "database_name": "shellmail-v2", "database_id": "local-dev-placeholder", "migrations_dir": "migrations" }
   ],
   "r2_buckets": [{ "binding": "MAIL", "bucket_name": "shellmail-v2-mail" }],
+  // Product counters (src/metrics.ts). Optional: remove it and nothing is recorded.
+  "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "shellmail_v2_events" }],
   // Optional var RETENTION_MAX_INBOXES: inboxes purged per hourly run (default and cap 200). About 8 suits Workers Free.
   "vars": {
     "DOMAIN": "shellmail.ai",
@@ -22,6 +24,7 @@
         { "binding": "DB", "database_name": "shellmail-v2-staging", "database_id": "5c1f574a-db3e-4e5b-a97b-1e592fc9d69c", "migrations_dir": "migrations" }
       ],
       "r2_buckets": [{ "binding": "MAIL", "bucket_name": "shellmail-v2-staging-mail" }],
+      "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "shellmail_v2_staging_events" }],
       "vars": {
         "DOMAIN": "v2test.shellmail.ai",
         "MAIL_FROM": "ShellMail <noreply@shellmail.ai>",
