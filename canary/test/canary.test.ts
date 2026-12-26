@@ -192,3 +192,45 @@ it("logs one line per run with no secret, address or code", async () => {
   const text = JSON.stringify(log.mock.calls);
   for (const s of [...SECRETS, "246810", "135791", "fresh@", "v2test", "ibx_"]) expect(text).not.toContain(s);
 });
+
+describe("v1 mode", () => {
+  const v1env: CanaryEnv = { ...base, CANARY_MODE: "v1", CANARY_AGENT_TOKEN: undefined, CANARY_V1_TOKEN: "sm_V1_SECRET", V1_ADDRESS: "canary-v1@shellmail.ai" };
+  // A fake v1 API: /api/mail/otp answers with whatever the last email had.
+  function v1world(answer: (code: string) => Record<string, unknown>) {
+    const calls: { method: string; url: URL; auth: string | null }[] = [];
+    let last: Record<string, unknown> = { found: false };
+    const fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input));
+      calls.push({ method: init.method ?? "GET", url, auth: new Headers(init.headers).get("Authorization") });
+      if (url.host === "api.resend.com") {
+        last = answer(/\b(\d{6})\b/.exec(JSON.parse(String(init.body)).text)![1]!);
+        return new Response("{}", { status: 200 });
+      }
+      if (url.host === "heartbeat.test") return new Response("{}", { status: 200 });
+      if (url.pathname === "/api/mail/otp") return new Response(JSON.stringify(last), { status: 200 });
+      if (init.method === "DELETE") return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return new Response("{}", { status: 404 });
+    };
+    const timeout = (ms: number) => Object.assign(new AbortController().signal, { timeoutMs: ms });
+    let t = 0;
+    return { calls, deps: { fetch: fetch as typeof globalThis.fetch, now: () => (t += 500), code: () => "246810", sleep: async () => {}, timeout } };
+  }
+
+  it("fetches the code through GET /api/mail/otp with the sm_ token, then deletes the email", async () => {
+    const w = v1world((code) => ({ found: true, code, email_id: "em_aaaaaaaaaaaaaaaa", sender_verified: true }));
+    const result = await runCanary(v1env, w.deps);
+    expect(result).toMatchObject({ ok: true, mode: "v1", stage: null, delete_failed: false });
+    expect(w.calls.map((c) => `${c.method} ${c.url.pathname}`)).toEqual([
+      "POST /emails", "GET /api/mail/otp", "DELETE /api/mail/em_aaaaaaaaaaaaaaaa", "GET /api/v1/heartbeat/HB_SECRET",
+    ]);
+    expect(w.calls.filter((c) => c.url.host === "api.test").every((c) => c.auth === "Bearer sm_V1_SECRET")).toBe(true);
+    expect(w.calls[1]!.url.searchParams.get("from")).toBe("shellmail.ai");
+  });
+
+  it("fails on an unverified sender, a wrong code, or nothing at all", async () => {
+    expect((await runCanary(v1env, v1world((code) => ({ found: true, code, email_id: "em_x", sender_verified: false })).deps)).stage).toBe("untrusted");
+    expect((await runCanary(v1env, v1world(() => ({ found: true, code: "111111", email_id: "em_x", sender_verified: true })).deps)).stage).toBe("match");
+    expect((await runCanary(v1env, v1world(() => ({ found: false })).deps)).stage).toBe("wait");
+    expect((await runCanary({ ...v1env, CANARY_V1_TOKEN: undefined }, v1world(() => ({})).deps)).stage).toBe("config");
+  });
+});
