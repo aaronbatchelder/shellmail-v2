@@ -195,7 +195,7 @@ Citations: `research/bibliography.md`.
 4. v1 contract tests generated from v1's `openapi.json`, run with a Full token.
 5. End-to-end: simulated inbound mail through to `wait_for_code`.
 6. Security benchmark (requires porting `research/harness` from mock servers to the real API, a named task): per pull request, about 20 attacks on one inexpensive model (about $1) with a no-regression gate; per release, the full suite across 8 models, published.
-7. Production canary every hour: create inbox, send test mail, fetch the code, alert on failure.
+7. Production canary on a schedule set by its email quota: create an inbox, send mail with a fresh code, fetch it with `wait_for_code`, page after two failed checks in a row or a missed run. See section 16.
 
 ## 13. Migration and rollout
 
@@ -213,6 +213,7 @@ Citations: `research/bibliography.md`.
 
 Each phase gets its own implementation plan:
 1. Inbound, Policy, owner onboarding, Sandbox API, Audit
+1.5. Analytics and monitoring (section 16)
 2. v1 adapter, minimal Outbound for Full, data migration, cutover
 3. Reader profile and Safety (labels, quarantine mode, monitor, forwarders)
 4. Clients, in order of today's traction: the ClawHub skill first (about 2,400 downloads all time, growing), then CLI, MCP and SDK; Deploy-to-Cloudflare, benchmark harness port and CI. Every client identifies itself (channel and version, no personal data) so installs can be traced to first inbox and first code by channel.
@@ -222,3 +223,34 @@ Each phase gets its own implementation plan:
 
 - Which model runs the quarantined reader and monitor (accuracy vs cost); decided in phase 3.
 - `npx shellmail@2 setup` details for agent-first installs, where the agent runs setup but the code goes to the human's email; decided in phase 4.
+
+## 16. Observability
+
+Rule: nothing from an email, and no address, domain, id, code or IP, is recorded in a metric, log line, error report or telemetry report.
+
+**Product counters.** `track(env, event, dims)` (`src/metrics.ts`) writes to Workers Analytics Engine through an optional `METRICS` binding; without it nothing is recorded. Event names, dimension values and numeric values come from one closed list (enums, booleans, small fixed buckets, bounded counts), checked by TypeScript and again at runtime; a point with any other value is dropped. Writes are synchronous and never throw; lookups a hook needs run after the response. Events:
+
+| Event | Dimensions |
+|---|---|
+| `owner_signup` | intended_use (codes, reading, sending, unset), client |
+| `owner_code_email` | purpose (signup, recover), result (sent, failed, misconfigured) |
+| `inbox_created` | anchored, keep, synthetic, client |
+| `first_inbox` | client (an owner's first inbox ever) |
+| `email_received` | outcome (stored, deferred, store_failed, rejected_unknown_address, rejected_too_large, rejected_inbox_full), verified, unparsed, flagged, synthetic |
+| `forgery_caught` | reason (spoofed_anchor, other_site_code, unverified_code); a heuristic for spotting spikes |
+| `wait_for_code` | outcome (code, link, ignored_other_domain, ignored_unverified, no_code_found, timeout, unreadable), seconds waited bucket, receipt-to-fetch latency bucket, synthetic |
+| `first_code` | client (an owner's first successful `wait_for_code` within audit retention) |
+| `retention_run` | had_failures; counts purged and deleted |
+| `telemetry_report` | version (known or other), bucketed inbox and per-profile token counts |
+
+`synthetic` marks traffic from the canary's owner, so it is left out of usage numbers. `client` comes from the `ShellMail-Client: <channel>/<version>` header that clients send: one of clawhub-skill, mcp, cli, sdk, other (unrecognised) or none (no header); the version is never recorded.
+
+**Weekly readout.** `scripts/metrics-summary.mjs` queries the Analytics Engine SQL API and D1 (aggregate profile counts) and prints signups by intended use, inboxes, mail per day, `wait_for_code` success rate and median latency, forgeries caught (with a spike marker), retention, canary results, a signup → first inbox → first code funnel by client channel, and the share of active tokens on the default profile.
+
+**Canary.** A separate Worker (`canary/`) uses only the public API, with its own owner and agent token, and sends from a separate email account and sending subdomain (`canary.shellmail.ai`) so it never uses the signup email quota. Production ("fresh") creates an inbox, sends a random 6-digit code, calls `wait_for_code` with `from_domain=shellmail.ai`, checks the code and deletes the inbox. Its cadence is set by that account's daily limit: every 30 minutes on a free plan. Staging ("fixed") runs hourly against one persistent inbox with an exact Email Routing rule, reading past the last seen email and checking that `wait_for_code` returns the new code; the inbox is rotated by hand every 60 days (inboxes are capped at 2,000 messages). A failed check is retried once; two failures in a row ping the heartbeat's failure URL, and a missed run pages after the heartbeat's grace period. The canary logs only pass or fail, the failing step, the latency and the attempts.
+
+**Error reports.** `@sentry/cloudflare` wraps every entry point and is off unless `SENTRY_DSN` is set. An allowlist keeps only the error type, a message scrubbed of secrets, URLs, addresses, ids and long numbers, stack frames, the request method and path and the transaction name with ids replaced by `:id`, release and environment: never headers (Authorization), cookies, bodies, query strings, user or IP. ApiErrors (expected refusals) and inbox deferrals are not reported. Resend send failures are reported by name so a broken signup pages.
+
+**Alerts.** `docs/alerts.md`: canary failing (two failed checks, or a missed run), `/health` down, error-rate spike, Resend failures, and spend near a limit page; `wait_for_code` success below baseline and forgery spikes are weekly readout checks.
+
+**Self-host telemetry.** Off by default. With `TELEMETRY=on` a self-hosted Worker sends `{schema, version, inbox_count_bucket, profile_counts_bucketed}` once a week to `TELEMETRY_URL` (default the hosted `POST /v2/telemetry`). The hosted route is public, accepts exactly that shape with bucketed counts, and records it as a counter only. It rate-limits per sender by a salted, daily-rotating hash of the IP (never the IP) and globally per day; because Workers share egress IPs, its numbers are directional.
