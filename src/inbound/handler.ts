@@ -300,12 +300,14 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       if (inbox.expires_at !== null && held.unverified >= MAX_UNVERIFIED_HELD) return reject("inbox_full");
       if (held.unverified_recent >= MAX_UNVERIFIED_PER_HOUR) throw new InboxBusy();
     }
-    // An owner who discards bodies never has one written; extraction works from memory.
-    if (!demo && !readSettings(inbox.settings_json).discard_bodies) {
+    // An owner who discards bodies never has one written, nor any searchable body text; extraction works
+    // from memory.
+    const discard = readSettings(inbox.settings_json).discard_bodies;
+    if (!demo && !discard) {
       r2Key = `${inbox.id}/${messageId}.eml`;
       await env.MAIL.put(r2Key, raw);
     }
-    await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, summary);
+    await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, discard ? { ...summary, searchText: "" } : summary);
     storedIn = inbox.id;
     await audit(env.DB, {
       ownerId: inbox.owner_id,

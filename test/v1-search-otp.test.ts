@@ -2,6 +2,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it } from "vitest";
 import { clock } from "../src/lib/http";
+import { call, signup } from "./helpers";
 import { migratedAccount, mailTo, v1 } from "./v1-helpers";
 
 describe("GET /api/mail/search", () => {
@@ -29,6 +30,17 @@ describe("GET /api/mail/search", () => {
     expect(r.json.emails.map((e: any) => e.subject)).toEqual(["Plain"]);
     // Over the maximum is clamped to 100, as a lenient v1 client expects.
     expect((await v1("GET", "/api/mail/search?q=x&limit=101", a.token)).status).toBe(200);
+  });
+
+  it("keeps no searchable body text for an owner who discards bodies", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    const { owner_key } = await signup("owner@example.com");
+    expect((await call("PUT", "/v2/settings", { token: owner_key, body: { discard_bodies: true } })).status).toBe(200);
+    await mailTo(a.address, { subject: "Private", text: "my secret diagnosis is xyzzy-private" });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM search_text").first<{ n: number }>())!.n).toBe(0);
+    expect((await v1("GET", "/api/mail/search?q=xyzzy-private", a.token)).json.count).toBe(0);
+    // The subject is still searchable: it is stored either way.
+    expect((await v1("GET", "/api/mail/search?q=private", a.token)).json.count).toBe(1);
   });
 });
 
