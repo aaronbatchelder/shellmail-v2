@@ -18,6 +18,8 @@ export interface CleanResult {
   text: string;
   /** http(s) hrefs from visible <a> tags; bare URLs in text are found later by the extractor. */
   links: string[];
+  /** Those of `links` whose text, or image description, asks the reader to sign in or confirm. */
+  actionLinks: string[];
   /** Number of elements dropped or muted for hiding their content. */
   hiddenRemoved: number;
   /** A <style> rule outside @media hides something, so `text` may include text a reader can't see. */
@@ -316,7 +318,15 @@ interface Frame {
 interface Link {
   href: string;
   keep: boolean;
+  label: string; // the start of its visible text and image descriptions
 }
+const MAX_LABEL = 200;
+const addLabel = (link: Link, text: string) => {
+  if (link.label.length < MAX_LABEL) link.label += text.slice(0, MAX_LABEL);
+};
+// What a button that signs in or confirms says. Words of other languages may carry endings.
+const ACTION =
+  /\b(?:sign[ -]?in|log[ -]?in|verify|confirm|activate)\b|\bmagic link\b|\bcomplete (?:your )?(?:sign[ -]?up|registration)\b|(?<!\p{L})(?:anmelden|bestätig|se connecter|vérifier|confirmer|iniciar sesión|verificar|confirmar|accedi|conferma|inloggen|bevestig|giriş yap|doğrula|войти|подтвердить)|ログイン|サインイン|認証|確認する|登录|验证|确认|로그인|인증/iu;
 
 const ROOT: Frame = { tag: "", removed: false, zero: false, invisible: false, fg: undefined, bg: WHITE, link: undefined };
 const textVisible = (f: Frame) => !f.removed && !f.zero && !f.invisible && !unreadable(f.fg, f.bg);
@@ -412,11 +422,14 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
           const raw = decode(e.getAttribute("href") ?? "", { level: "html5", scope: "attribute" });
           const href = raw.replace(/[\t\n\r]/g, "").trim(); // browsers ignore tabs and newlines inside URLs
           frame.link = undefined;
-          if (!frame.removed && /^https?:\/\//i.test(href)) links.push((frame.link = { href, keep: false }));
+          if (!frame.removed && /^https?:\/\//i.test(href)) links.push((frame.link = { href, keep: false, label: "" }));
         }
         if (tag === "img" && frame.link && !frame.removed && !frame.invisible) {
           const tiny = ["width", "height"].some((p) => parseFloat(attr(p) ?? d.get(p) ?? "") < 2);
-          if (!tiny) frame.link.keep = true;
+          if (!tiny) {
+            frame.link.keep = true;
+            addLabel(frame.link, ` ${attr("alt") ?? ""} `);
+          }
         }
 
         try {
@@ -433,7 +446,9 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
         if (frame.tag === "style") css += t.text;
         if (!textVisible(frame)) return;
         parts.push(t.text);
-        if (frame.link && !frame.link.keep && tidy(decodeEntities(t.text))) frame.link.keep = true;
+        if (!frame.link) return;
+        if (!frame.link.keep && tidy(decodeEntities(t.text))) frame.link.keep = true;
+        addLabel(frame.link, t.text);
       },
     });
   try {
@@ -441,13 +456,14 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
   } catch (error) {
     // Fail closed. Only the error name is logged: parser messages could quote the mail.
     console.warn("html_parse_failed", error instanceof Error ? error.name : typeof error);
-    return { text: "", links: [], hiddenRemoved, styleRulesHide: styleSheetHides(css), status: "parse_failed" };
+    return { text: "", links: [], actionLinks: [], hiddenRemoved, styleRulesHide: styleSheetHides(css), status: "parse_failed" };
   }
 
   return {
     // Decoded once, after parsing, so "&lt;b&gt;" ends up as literal text and never as markup.
     text: tidy(decodeEntities(parts.join(""))),
     links: links.filter((l) => l.keep).map((l) => l.href),
+    actionLinks: links.filter((l) => l.keep && ACTION.test(tidy(decodeEntities(l.label)))).map((l) => l.href),
     hiddenRemoved,
     styleRulesHide: styleSheetHides(css),
     status: "ok",
@@ -455,5 +471,5 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
 }
 
 export function cleanText(text: string): CleanResult {
-  return { text: tidy(text, true), links: [], hiddenRemoved: 0, styleRulesHide: false, status: "ok" };
+  return { text: tidy(text, true), links: [], actionLinks: [], hiddenRemoved: 0, styleRulesHide: false, status: "ok" };
 }

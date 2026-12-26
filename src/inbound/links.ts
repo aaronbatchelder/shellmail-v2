@@ -27,8 +27,10 @@ function refusal(u: URL, host: string, site: string | null): string | null {
   return null;
 }
 
-// `site` is the inbox's declared domain if it has one, otherwise the sender's domain.
-export function extractLinks(hrefs: string[], text: string, site: string | null): LinkResult {
+// `site` is the inbox's declared domain if it has one, otherwise the sender's domain. `actionHrefs` are
+// those whose label says to sign in or confirm: they rank like a URL that says so.
+export function extractLinks(hrefs: string[], text: string, site: string | null, actionHrefs: string[] = []): LinkResult {
+  const actions = new Set(actionHrefs.map((raw) => URL.parse(raw)?.href));
   const bare = [...text.matchAll(BARE_URL)].map((m) => m[0].replace(TRAILING, ""));
   const out: LinkResult = { kept: [], ignored: [] };
   const seen = new Set<string>();
@@ -47,7 +49,7 @@ export function extractLinks(hrefs: string[], text: string, site: string | null)
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
     const reason = refusal(u, host, site);
     if (reason) out.ignored.push({ url, host, reason });
-    else out.kept.push({ url, host, rank: VERIFY_HINT.test(url) ? 10 : 0 });
+    else out.kept.push({ url, host, rank: actions.has(url) || VERIFY_HINT.test(url) ? 10 : 0 });
   }
   out.kept.sort((a, b) => b.rank - a.rank);
   return out;
