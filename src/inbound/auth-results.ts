@@ -1,6 +1,6 @@
 // src/inbound/auth-results.ts
 import { addressParser } from "postal-mime";
-import { hostMatches, senderSite, signingDomain } from "../lib/domains";
+import { senderSite, signingDomain } from "../lib/domains";
 
 // One reported DKIM pass, with what names the signature it was for.
 export interface DkimPass {
@@ -167,9 +167,10 @@ export function readAuthResults(headers: { key: string; value: string }[], trust
   return out;
 }
 
-// DKIM covers the signer's subdomains within its site. Past a shared suffix (supabase.co, s3.amazonaws.com under
-// amazonaws.com) they are other parties'.
-const covers = (signer: string, from: string) => hostMatches(from, signer) && senderSite(from) === senderSite(signer);
+// Relaxed alignment, as DMARC's: the same registrable site, so parent, subdomain and sibling signers all count
+// (Mailgun signs example.com's mail as mg.example.com). Names under a shared suffix (supabase.co, s3.amazonaws.com
+// under amazonaws.com) are sites of their own.
+const aligned = (signer: string, from: string) => senderSite(from) === senderSite(signer);
 
 // DMARC vouches for the exact From domain it evaluated.
 const dmarcVouches = (a: AuthResults, from: string) => a.dmarc === "pass" && !a.dmarcUnsafe && a.dmarcFrom === from;
@@ -178,7 +179,7 @@ const dmarcVouches = (a: AuthResults, from: string) => a.dmarc === "pass" && !a.
 export function isAligned(a: AuthResults, fromDomain: string | null): boolean {
   if (!a.trusted || !fromDomain) return false;
   const from = fromDomain.toLowerCase();
-  return dmarcVouches(a, from) || a.dkimPass.some((d) => covers(d, from));
+  return dmarcVouches(a, from) || a.dkimPass.some((d) => aligned(d, from));
 }
 
 // The one signature a result was for. None or several: we cannot tell what was signed.
@@ -237,7 +238,7 @@ export function verifySender(a: AuthResults, m: Delivery): Verdict {
   if (a.passes.some((p) => senderSite(p.d) === senderSite(from))) {
     const all = signatures(m.headers);
     const usable = a.passes
-      .filter((p) => a.dkimPass.includes(p.d) && covers(p.d, from))
+      .filter((p) => a.dkimPass.includes(p.d) && aligned(p.d, from))
       .map((p) => pinned(p, all))
       .filter((t) => t !== null)
       // With l=, anything may have been added below the signed part of the body.

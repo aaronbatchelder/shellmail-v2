@@ -126,8 +126,8 @@ describe("isAligned", () => {
     expect(isAligned(trusted, "acme-cloud.io")).toBe(false);
     expect(isAligned(trusted, "evilacme.com")).toBe(false);
   });
-  it("does not let a subdomain signer vouch for its parent", () => {
-    expect(isAligned({ ...trusted, dkimPass: ["mail.acme.com"] }, "acme.com")).toBe(false);
+  it("accepts a subdomain signer for its site", () => {
+    expect(isAligned({ ...trusted, dkimPass: ["mail.acme.com"] }, "acme.com")).toBe(true);
   });
   it("accepts DMARC pass for the From domain only", () => {
     expect(isAligned(dmarc, "acme.com")).toBe(true);
@@ -160,9 +160,23 @@ describe("sender verification from raw mail", () => {
     expect(await verdict(mail("mx.test; dkim=pass header.d=evil.com header.s=s1; spf=pass smtp.mailfrom=evil.com"))).toBe(false);
   });
 
-  it("aligns parent and subdomain signers in one direction only", async () => {
-    expect(await verdict(mail("mx.test; dkim=pass header.d=acme.com header.s=s1", "a@mail.acme.com"))).toBe(true);
-    expect(await verdict(mail("mx.test; dkim=pass header.d=mail.acme.com header.s=s1", "a@acme.com"))).toBe(false);
+  // Relaxed alignment, as DMARC's: the same registrable site. Mailgun signs example.com's mail as mg.example.com.
+  it.each([
+    ["acme.com", "a@mail.acme.com"],
+    ["mg.acme.com", "a@acme.com"],
+    ["mg.acme.com", "a@news.acme.com"],
+    ["acme.co.uk", "a@mail.acme.co.uk"],
+  ])("aligns a signer %s with From %s", async (d, from) => {
+    expect(await verdict(mail(`mx.test; dkim=pass header.d=${d} header.s=s1`, from))).toBe(true);
+  });
+
+  it.each([
+    ["acme.co.uk", "a@other.co.uk"],
+    ["mg.acme-mail.com", "a@acme.com"],
+    ["x.supabase.co", "a@supabase.co"],
+    ["x.supabase.co", "a@y.supabase.co"],
+  ])("does not align a signer %s with From %s", async (d, from) => {
+    expect(await verdict(mail(`mx.test; dkim=pass header.d=${d} header.s=s1`, from))).toBe(false);
   });
 
   it("reads folded multi-line headers", async () => {
