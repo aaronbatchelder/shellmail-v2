@@ -261,6 +261,15 @@ describe("DKIM signing domains", () => {
     expect(await verdict(mail(dkimOnly(d), `user@${d}`))).toBe(true);
   });
 
+  it.each(["supabase.co", "github.io"])("does not let %s vouch for the names registered under it", async (d) => {
+    expect(await verdict(mail(dkimOnly(d), `user@x.${d}`))).toBe(false);
+  });
+
+  it("still covers subdomains of an ordinary signer, including one under a shared suffix", async () => {
+    expect(await verdict(mail(dkimOnly("acme.com"), "user@mail.acme.com"))).toBe(true);
+    expect(await verdict(mail(dkimOnly("x.supabase.co"), "user@mail.x.supabase.co"))).toBe(true);
+  });
+
   it.each(["co.uk", "com.au"])("rejects a signer that is a public suffix (%s)", async (d) => {
     expect(await verdict(mail(dkimOnly(d), `user@${d}`))).toBe(false);
     expect(await verdict(mail(dkimOnly(d), `user@bank.${d}`))).toBe(false);
