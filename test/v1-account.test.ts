@@ -1,6 +1,6 @@
 // test/v1-account.test.ts
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryOutbox } from "../src/mailer";
 import { call, signup } from "./helpers";
 import { migratedAccount, mailTo, v1 } from "./v1-helpers";
@@ -8,6 +8,7 @@ import { migratedAccount, mailTo, v1 } from "./v1-helpers";
 beforeEach(() => {
   memoryOutbox.length = 0;
 });
+afterEach(() => vi.restoreAllMocks());
 
 const tokenIn = (text: string) => /\b(sm_[a-z2-7]{32})\b/.exec(text)?.[1];
 
@@ -178,6 +179,24 @@ describe("/api/auth", () => {
     expect((await v1("POST", "/api/auth/verify-recovery/confirm", a.token, { code: code === "000000" ? "000001" : "000000" })).json.code).toBe("invalid_code");
     expect((await v1("POST", "/api/auth/verify-recovery/confirm", a.token, { code })).json).toEqual({ ok: true, plan: "shell", daily_limit: 50 });
     expect((await v1("GET", "/api/auth/status", a.token)).json.authentication.recovery_email_verified).toBe(true);
+  });
+
+  it("stores the plan-check code before mailing it, so a code that could not be stored is never sent", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    const DB = new Proxy(env.DB, {
+      get(t, k) {
+        if (k === "prepare") return (sql: string) => {
+          if (sql.startsWith("INSERT INTO owner_codes")) throw new Error("write failed");
+          return t.prepare(sql);
+        };
+        const v = (t as unknown as Record<string | symbol, unknown>)[k];
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+      },
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await v1("POST", "/api/auth/verify-recovery/request", a.token, { recovery_email: "owner@example.com" }, { DB });
+    expect(r.status).toBe(202);
+    expect(memoryOutbox).toEqual([]);
   });
 
   it("does not let a plan-check code work as an owner code", async () => {

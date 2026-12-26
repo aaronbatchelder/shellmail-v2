@@ -163,13 +163,9 @@ export async function verifyRecoveryRequest(c: Context<AppEnv>) {
   return c.json({ ok: true, message: "If that is this address's recovery email, a code was sent to it." }, 202);
 }
 
+// Stored first: a code that could not be stored is never mailed (it could never work).
 async function sendTierCode(c: Context<AppEnv>, email: string, tokenId: string): Promise<void> {
   const code = randomCode6();
-  await getMailer(c.env).send({
-    to: email,
-    subject: "Your ShellMail verification code",
-    text: `Your ShellMail verification code is ${code}. It expires in 5 minutes. If you did not ask for this, ignore this email.`,
-  });
   await c.env.DB
     .prepare(
       "INSERT INTO owner_codes (email, purpose, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, 0) " +
@@ -177,6 +173,11 @@ async function sendTierCode(c: Context<AppEnv>, email: string, tokenId: string):
     )
     .bind(email, tierPurpose(tokenId), await sha256Hex(code), isoIn(TIER_CODE_TTL_MS))
     .run();
+  await getMailer(c.env).send({
+    to: email,
+    subject: "Your ShellMail verification code",
+    text: `Your ShellMail verification code is ${code}. It expires in 5 minutes. If you did not ask for this, ignore this email.`,
+  });
 }
 
 export async function verifyRecoveryConfirm(c: Context<AppEnv>) {
