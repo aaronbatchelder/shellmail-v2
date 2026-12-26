@@ -338,7 +338,7 @@ describe("review findings: hidden text", () => {
     const r = await cleanHtml(
       `<div style="visibility:hidden">EVIL<p style="visibility:visible">Code 482913</p><span>EVIL</span></div>ok`,
     );
-    expect(r.text).toBe("Code 482913\nok");
+    expect(r.text).toBe("Code 482913\n\nok");
     expect(r.hiddenRemoved).toBe(1);
   });
 

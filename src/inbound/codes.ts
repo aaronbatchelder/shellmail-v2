@@ -56,8 +56,8 @@ const MIXED = /^(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{6,8}$/i;
 // One pass, longest shapes first, so a group is never also read as its parts.
 const CANDIDATE_RE = new RegExp(
   [
-    // One digit per <td>, so one per line: each line holds its digit and nothing else.
-    String.raw`(?<![^\n])\d(?:\r?\n\d(?![^\r\n])){1,20}`,
+    // One digit per <td>, so one per line or paragraph: each line holds its digit and nothing else.
+    String.raw`(?<![^\n])\d(?:(?:\r?\n){1,2}\d(?![^\r\n])){1,20}`,
     // One digit per <span>: "4 8 2 9 1 3", all on one line.
     String.raw`(?<![\w-])\d(?: \d){1,20}(?![\w-])`,
     // Grouped digits: 482 913, 4829-1337, 48 29 13.

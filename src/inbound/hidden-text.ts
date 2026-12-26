@@ -296,7 +296,7 @@ export function decodeEntities(s: string): string {
   });
 }
 
-// `paragraphs` keeps one blank line where there were any. HTML text can't: every block edge adds a line.
+// `paragraphs` keeps one blank line where there were any.
 function tidy(s: string, paragraphs = false): string {
   return s
     .replace(INVISIBLE, "")
@@ -336,6 +336,7 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
   const parts: string[] = [];
   const links: Link[] = [];
   let css = "";
+  let afterBreak = false; // the source newline after a <br> is layout, not a blank line
   const stack: Frame[] = [];
   const top = () => stack[stack.length - 1] ?? ROOT;
   const styles = new Map<string, Map<string, string>>(); // mail repeats the same style strings
@@ -413,7 +414,9 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
           (fgValue !== undefined && unreadable(frame.fg, frame.bg));
         if (hidesItself && !parent.removed) hiddenRemoved++;
 
-        const separator = BLOCK_TAGS.has(tag) ? "\n" : INLINE_TAGS.has(tag) ? " " : "";
+        // Block edges end a paragraph; <br> only ends a line.
+        const separator = tag === "br" ? "\n" : BLOCK_TAGS.has(tag) ? "\n\n" : INLINE_TAGS.has(tag) ? " " : "";
+        if (!frame.removed) afterBreak = tag === "br";
         if (separator && !frame.removed) parts.push(separator);
 
         // A link is kept only if something inside it shows: text, or an image bigger than a tracking pixel.
@@ -445,7 +448,8 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
         const frame = top();
         if (frame.tag === "style") css += t.text;
         if (!textVisible(frame)) return;
-        parts.push(t.text);
+        parts.push(afterBreak ? t.text.replace(/^[ \t\r\n]+/, "") : t.text);
+        if (t.text.trim()) afterBreak = false;
         if (!frame.link) return;
         if (!frame.link.keep && tidy(decodeEntities(t.text))) frame.link.keep = true;
         addLabel(frame.link, t.text);
@@ -461,7 +465,7 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
 
   return {
     // Decoded once, after parsing, so "&lt;b&gt;" ends up as literal text and never as markup.
-    text: tidy(decodeEntities(parts.join(""))),
+    text: tidy(decodeEntities(parts.join("")), true),
     links: links.filter((l) => l.keep).map((l) => l.href),
     actionLinks: links.filter((l) => l.keep && ACTION.test(tidy(decodeEntities(l.label)))).map((l) => l.href),
     hiddenRemoved,
