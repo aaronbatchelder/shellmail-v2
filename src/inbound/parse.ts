@@ -7,6 +7,7 @@ export interface ParsedEmail {
   subject: string;
   messageId: string | null;
   inReplyTo: string | null;
+  references: string | null;
   html: string | null;
   text: string | null;
   headers: { key: string; value: string }[];
@@ -56,6 +57,7 @@ export async function parseEmail(raw: ArrayBuffer): Promise<ParsedEmail> {
     subject: e.subject ?? "",
     messageId: e.messageId ?? null,
     inReplyTo: e.inReplyTo ?? null,
+    references: e.references ?? null,
     html: e.html ?? null,
     text: e.text ?? null,
     headers,

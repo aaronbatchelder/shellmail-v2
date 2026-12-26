@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { hmacSha256, newSecret, sha256B32, stableId, toHex } from "../src/lib/crypto";
 import { ownerEmailProblem } from "../src/lib/owner-email";
+import { replyHeaders, threadIdOf } from "../src/lib/threads";
 
 describe("crypto additions", () => {
   it("makes sm_ secrets, and stable ids that depend on prefix and input only", async () => {
@@ -31,5 +32,36 @@ describe("ownerEmailProblem", () => {
   it("keeps Stage A's demo domain reserved", () => {
     const env = { DOMAIN: "shellmail.test", TRY_DOMAIN: "TryMail.dev" };
     expect(ownerEmailProblem("agent@trymail.dev", env)).toBe("reserved");
+  });
+});
+
+describe("threadIdOf", () => {
+  it("uses the root of References, then In-Reply-To, then the Message-ID", async () => {
+    const root = await threadIdOf({ messageId: "<A@x>" }, "em_1");
+    expect(root).toMatch(/^th_[a-z2-7]{16}$/);
+    expect(await threadIdOf({ messageId: "<b@x>", inReplyTo: "<a@x>" }, "em_2")).toBe(root);
+    expect(await threadIdOf({ messageId: "<c@x>", inReplyTo: "<b@x>", references: "<a@x> <b@x>" }, "em_3")).toBe(root);
+    expect(await threadIdOf({}, "em_4")).not.toBe(await threadIdOf({}, "em_5"));
+  });
+});
+
+describe("replyHeaders", () => {
+  it("replies to a valid Message-ID and extends its References chain", () => {
+    expect(replyHeaders({ messageId: "<p3@x>", inReplyTo: "<p2@x>", references: "<p1@x> <p2@x>" })).toEqual({ inReplyTo: "<p3@x>", references: "<p1@x> <p2@x> <p3@x>" });
+    // No References: the parent's In-Reply-To stands in for it.
+    expect(replyHeaders({ messageId: "<p2@x>", inReplyTo: "<p1@x>", references: null })).toEqual({ inReplyTo: "<p2@x>", references: "<p1@x> <p2@x>" });
+    expect(replyHeaders({ messageId: "<p1@x>", inReplyTo: null, references: null })).toEqual({ inReplyTo: "<p1@x>", references: "<p1@x>" });
+  });
+
+  it("never copies a malformed id into a header, and keeps References short", () => {
+    // No valid parent id: nothing to thread on, so neither header is set.
+    expect(replyHeaders({ messageId: "<bad id>\r\nBcc: x@y.z", inReplyTo: null, references: "junk <ok@x>" })).toEqual({ inReplyTo: null, references: null });
+    expect(replyHeaders({ messageId: "<p2@x>", inReplyTo: null, references: "junk <a b> <ok@x>" })).toEqual({ inReplyTo: "<p2@x>", references: "<ok@x> <p2@x>" });
+    expect(replyHeaders({ messageId: null, inReplyTo: null, references: null })).toEqual({ inReplyTo: null, references: null });
+    const long = Array.from({ length: 40 }, (_, i) => `<id-${i}-${"x".repeat(30)}@example.com>`).join(" ");
+    const r = replyHeaders({ messageId: "<last@x>", inReplyTo: null, references: long })!;
+    expect(r.references!.length).toBeLessThanOrEqual(900);
+    expect(r.references!.startsWith("<id-0-")).toBe(true); // the root stays
+    expect(r.references!.endsWith("<last@x>")).toBe(true);
   });
 });
