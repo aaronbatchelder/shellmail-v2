@@ -152,3 +152,25 @@ describe("DMARC without DKIM", () => {
     expect(verified([dmarc(`dkim=pass ${properties}; `), ...MESSAGE])).toBe(false);
   });
 });
+
+// Outlook, Hotmail and Microsoft 365 do not sign To, so their mail cannot be bound to a recipient. Strict on
+// purpose for now: see docs/follow-ups.md.
+describe("Microsoft-shaped signatures", () => {
+  it("is recipient_unbound, even addressed to the inbox", () => {
+    const from = "a@hotmail.com";
+    const headers = [
+      H("authentication-results", `mx.test; dkim=pass header.d=hotmail.com header.s=selector1 header.b=HvX5bzy6; dmarc=pass header.from=hotmail.com; spf=pass smtp.mailfrom=${from}`),
+      SIG({ d: "hotmail.com", s: "selector1", h: "From:Date:Subject:Message-ID:Content-Type:MIME-Version:X-MS-Exchange-SenderADCheck" }),
+      H("from", from),
+      H("to", `<${TO}>`),
+      H("subject", "Code"),
+      H("content-type", "text/plain"),
+      H("mime-version", "1.0"),
+    ];
+    const results = readAuthResults(headers, "mx.test");
+    expect(verifySender(results, { fromDomain: "hotmail.com", headers, headerMalformed: false, recipient: TO, receivedAt: RECEIVED })).toEqual({
+      verified: false,
+      reason: "recipient_unbound",
+    });
+  });
+});
