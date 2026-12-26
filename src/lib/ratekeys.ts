@@ -11,7 +11,8 @@ export function rateIdentity(email: string): string {
   let local = email.slice(0, at);
   let domain = email.slice(at + 1);
   const plus = local.indexOf("+");
-  if (plus >= 0) local = local.slice(0, plus);
+  // A leading '+' is the name itself, not a tag: dropping it would put every "+x@" in one bucket.
+  if (plus > 0) local = local.slice(0, plus);
   if (GMAIL.includes(domain)) {
     local = local.replace(/\./g, "");
     domain = "gmail.com";

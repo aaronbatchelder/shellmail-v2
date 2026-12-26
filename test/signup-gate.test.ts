@@ -2,7 +2,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryOutbox } from "../src/mailer";
-import { ipPrefixes } from "../src/lib/ratekeys";
+import { ipPrefixes, rateIdentity } from "../src/lib/ratekeys";
 import { call, emailKey, signup } from "./helpers";
 
 const start = (email: string, opts: Parameters<typeof call>[2] = {}) => call("POST", "/v2/owners", { ...opts, body: { email } });
@@ -92,6 +92,17 @@ describe("rate-limit identity", () => {
     const key = await emailKey("code-day", "ab@gmail.com");
     for (let i = 0; i < 10; i++) await env.DB.prepare("INSERT INTO rate_events (key, ts) VALUES (?, ?)").bind(key, earlier).run();
     expect((await start("a.b+new@googlemail.com")).status).toBe(429);
+  });
+
+  it.each([
+    ["+x@example.com", "+x@example.com"],
+    ["+y@example.com", "+y@example.com"],
+    ["+x@gmail.com", "+x@gmail.com"],
+    ["+x.y@googlemail.com", "+xy@gmail.com"],
+    ["a+b+c@gmail.com", "a@gmail.com"],
+    ["a.b+@example.com", "a.b@example.com"],
+  ])("keeps a local part that starts with '+' (%s)", (email, identity) => {
+    expect(rateIdentity(email)).toBe(identity);
   });
 
   it("stores no email or identity in rate_events keys", async () => {
