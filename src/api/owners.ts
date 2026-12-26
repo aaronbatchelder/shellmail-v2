@@ -9,7 +9,7 @@ import { ApiError } from "../lib/errors";
 import { hostMatches, isValidHost } from "../lib/domains";
 import { readBody } from "../lib/http";
 import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
-import { ipBuckets, rateIdentity, rateKeySecret } from "../lib/ratekeys";
+import { emailRateKey, ipBuckets, rateKeySecret } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 
 // ASCII only: a mail system may fold Unicode look-alikes (fullwidth letters, long s, soft hyphen, zero-width
@@ -60,7 +60,7 @@ async function rateLimitIp(c: Context<AppEnv>, name: "code" | "verify", limit: n
 async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
   // IP first, so a blocked IP cannot go on using up other people's per-email allowance.
   await rateLimitIp(c, "code", CODE_IP_LIMIT);
-  const who = rateIdentity(email);
+  const who = await emailRateKey(rateKeySecret(c.env), email);
   await checkRate(c.env.DB, `code:${who}`, 5, HOUR);
   await checkRate(c.env.DB, `code-day:${who}`, 10, 24 * HOUR);
 }

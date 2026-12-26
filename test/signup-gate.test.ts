@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryOutbox } from "../src/mailer";
 import { ipPrefixes } from "../src/lib/ratekeys";
-import { call, signup } from "./helpers";
+import { call, emailKey, signup } from "./helpers";
 
 const start = (email: string, opts: Parameters<typeof call>[2] = {}) => call("POST", "/v2/owners", { ...opts, body: { email } });
 const rateRows = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events").first<{ n: number }>())!.n;
@@ -89,8 +89,17 @@ describe("rate-limit identity", () => {
 
   it("counts the daily cap per identity", async () => {
     const earlier = new Date(Date.now() - 2 * 3_600_000).toISOString();
-    for (let i = 0; i < 10; i++) await env.DB.prepare("INSERT INTO rate_events (key, ts) VALUES ('code-day:ab@gmail.com', ?)").bind(earlier).run();
+    const key = await emailKey("code-day", "ab@gmail.com");
+    for (let i = 0; i < 10; i++) await env.DB.prepare("INSERT INTO rate_events (key, ts) VALUES (?, ?)").bind(key, earlier).run();
     expect((await start("a.b+new@googlemail.com")).status).toBe(429);
+  });
+
+  it("stores no email or identity in rate_events keys", async () => {
+    await start("a.b+shop@gmail.com");
+    await start("someone@example.com");
+    const all = await keys();
+    for (const k of all.filter((k) => /^code(-day)?:/.test(k))) expect(k).toMatch(/^code(-day)?:[0-9a-f]{64}$/);
+    for (const part of ["gmail", "example", "someone", "ab@", "a.b"]) expect(all.join("\n")).not.toContain(part);
   });
 
   it("stores the owner email as written", async () => {

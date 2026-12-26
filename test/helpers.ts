@@ -3,6 +3,10 @@ import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test"
 import { env } from "cloudflare:workers";
 import worker from "../src/index";
 import { memoryOutbox } from "../src/mailer";
+import { emailRateKey } from "../src/lib/ratekeys";
+
+// The rate_events key a code request for `email` records under `name`, with the test RATE_KEY_SECRET.
+export const emailKey = async (name: "code" | "code-day", email: string) => `${name}:${await emailRateKey(env.RATE_KEY_SECRET!, email)}`;
 
 // `ip` sets CF-Connecting-IP; `env` overrides bindings for this one call.
 export async function call(method: string, path: string, opts: { token?: string; body?: unknown; ip?: string; env?: Partial<Cloudflare.Env> } = {}) {

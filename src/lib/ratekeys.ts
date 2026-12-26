@@ -105,3 +105,7 @@ export async function ipBuckets(ip: string, secret: string): Promise<{ narrow: s
   const { narrow, wide } = ipPrefixes(ip);
   return { narrow: await rateDigest(secret, narrow), wide: await rateDigest(secret, wide) };
 }
+
+// The per-email bucket: a digest of the identity, so rate_events holds no address. Domain-separated from
+// the IP prefixes, which use the same secret.
+export const emailRateKey = (secret: string, email: string) => rateDigest(secret, `email:${rateIdentity(email)}`);
