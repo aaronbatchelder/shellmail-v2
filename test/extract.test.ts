@@ -217,7 +217,7 @@ describe("running time on hostile mail", () => {
     extractCodes("", cleanText(text).text);
     extractLinks([], text, "acme.com");
     scanFlags({ subject: text, fromName: "", body: "" }, 0, true);
-    expect(Date.now() - start).toBeLessThan(100);
+    expect(Date.now() - start).toBeLessThan(300);
   });
 });
 

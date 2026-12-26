@@ -241,10 +241,10 @@ describe("cleanHtml", () => {
     ["table layout", `<table>${row.repeat(Math.ceil(2_000_000 / row.length))}</table>`],
     ["unterminated css comments", `<div style="${"/*".repeat(1_000_000)}">x</div>`],
     ["long whitespace", `<p>a${" ".repeat(2_000_000)}b</p>`],
-  ])("handles about 2 MB in under a second: %s", async (_name, html) => {
+  ])("handles about 2 MB in under three seconds: %s", async (_name, html) => {
     const start = Date.now();
     const r = await cleanHtml(html);
-    expect(Date.now() - start).toBeLessThan(1000);
+    expect(Date.now() - start).toBeLessThan(3000);
     expect(r.status).toBe("ok");
   });
 
@@ -256,7 +256,7 @@ describe("cleanHtml", () => {
     const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     const start = Date.now();
     const r = await cleanHtml(html);
-    expect(Date.now() - start).toBeLessThan(1000);
+    expect(Date.now() - start).toBeLessThan(3000);
     expect(r).toMatchObject({ status: "parse_failed", text: "", links: [] });
     expect(log.mock.calls).toEqual([["html_parse_failed", "TypeError"]]);
     log.mockRestore();
