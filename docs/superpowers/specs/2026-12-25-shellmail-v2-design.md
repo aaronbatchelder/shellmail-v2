@@ -235,11 +235,11 @@ Rule: nothing from an email, and no address, domain, id, code or IP, is recorded
 | `owner_signup` | intended_use (codes, reading, sending, unset), client |
 | `owner_code_email` | purpose (signup, recover), result (sent, failed, misconfigured) |
 | `inbox_created` | anchored, keep, synthetic, client |
-| `first_inbox` | client (an owner's first inbox ever) |
+| `first_inbox` | client (an owner's first inbox ever, marked on the owner) |
 | `email_received` | outcome (stored, deferred, store_failed, rejected_unknown_address, rejected_too_large, rejected_inbox_full), verified, unparsed, flagged, synthetic |
 | `forgery_caught` | reason (spoofed_anchor, other_site_code, unverified_code); a heuristic for spotting spikes |
 | `wait_for_code` | outcome (code, link, ignored_other_domain, ignored_unverified, no_code_found, timeout, unreadable), seconds waited bucket, receipt-to-fetch latency bucket, synthetic |
-| `first_code` | client (an owner's first successful `wait_for_code` within audit retention) |
+| `first_code` | client (an owner's first successful `wait_for_code` ever, marked on the owner) |
 | `retention_run` | had_failures; counts purged and deleted |
 | `telemetry_report` | version (known or other), bucketed inbox and per-profile token counts |
 
