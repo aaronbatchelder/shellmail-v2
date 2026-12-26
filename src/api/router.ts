@@ -1,5 +1,6 @@
 // src/api/router.ts
 import { createApp, register } from "./app";
+import { withCodeMetrics } from "./code-metrics";
 import { createInbox, deleteInbox, listEmails, listInboxes, waitForCode } from "./inboxes";
 import { createToken, deleteOwnerInbox, listAudit, listOwnerInboxes, listTokens, rawEmail, revokeToken, updateSettings } from "./owner-admin";
 import { createOwner, recoverOwner, verifyOwner } from "./owners";
@@ -20,6 +21,6 @@ register(app, "GET /v2/audit", listAudit);
 register(app, "POST /v2/inboxes", createInbox);
 register(app, "GET /v2/inboxes", listInboxes);
 register(app, "DELETE /v2/inboxes/:id", deleteInbox);
-register(app, "GET /v2/inboxes/:id/code", waitForCode);
+register(app, "GET /v2/inboxes/:id/code", withCodeMetrics(waitForCode));
 register(app, "GET /v2/inboxes/:id/emails", listEmails);
 register(app, "GET /v2/emails/:id/raw", rawEmail);
