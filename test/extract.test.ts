@@ -381,7 +381,7 @@ describe("review findings: codes and decoys", () => {
     expect(extractCodes("", `Your verification code is ${shown}`)).toEqual([shown.replace(/-/g, "")]);
   });
 
-  it.each(["12/25/2026", "2026-12-25", "25.12.2026", "26-12-25", "1/2/26"])("5: still masks the date %s", (date) => {
+  it.each(["12/25/2026", "2026-12-25", "25.12.2026", "1/2/26"])("5: still masks the date %s", (date) => {
     expect(extractCodes("", `Your code is ${date}`)).toEqual([]);
   });
 
@@ -563,6 +563,32 @@ describe("review 2: capitalised non-verification words are not brand names", () 
     const start = Date.now();
     maskDecoys("status ".repeat(299_594));
     maskDecoys(`item${" ".repeat(2_097_152)}code`);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
+describe("review 3: a stated 2-2-2 code that looks like a date", () => {
+  it.each([
+    ["Your code is 04-11-27", "041127"],
+    ["Your code is 12-12-12", "121212"],
+    ["Code: 26-12-25", "261225"],
+    ["Your verification code is: 01-02-03", "010203"],
+    ["Your code:\n\n12-12-12", "121212"],
+  ])("reads %j", (body, code) => {
+    expect(extractCodes("", body)).toEqual([code]);
+  });
+
+  it.each(["Your code expires 12-12-12", "Your code is 12/12/12", "Your code is 2026-12-25", "The status code is 12-12-12"])(
+    "takes nothing from %j",
+    (body) => {
+      expect(extractCodes("", body)).toEqual([]);
+    },
+  );
+
+  it("handles 2 MB quickly", () => {
+    const start = Date.now();
+    maskDecoys("code is 12-12-12 ".repeat(123_362));
+    maskDecoys(`code${" ".repeat(2_097_152)}12-12-12`);
     expect(Date.now() - start).toBeLessThan(3000);
   });
 });
