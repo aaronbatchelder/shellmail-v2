@@ -1,0 +1,158 @@
+// test/v1-account.test.ts
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it } from "vitest";
+import { memoryOutbox } from "../src/mailer";
+import { call, signup } from "./helpers";
+import { migratedAccount, mailTo, v1 } from "./v1-helpers";
+
+beforeEach(() => {
+  memoryOutbox.length = 0;
+});
+
+const tokenIn = (text: string) => /\b(sm_[a-z2-7]{32})\b/.exec(text)?.[1];
+
+describe("POST /api/addresses", () => {
+  it("is gone, and says how to upgrade", async () => {
+    const r = await call("POST", "/api/addresses", { body: { local: "my-agent", recovery_email: "you@example.com" } });
+    expect(r.status).toBe(410);
+    expect(r.json).toMatchObject({ code: "gone", next_step: "Upgrade with: npx shellmail@2 setup" });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens").first<{ n: number }>())!.n).toBe(0);
+  });
+});
+
+describe("POST /api/recover", () => {
+  const recover = (address: string, recovery_email: string) => call("POST", "/api/recover", { body: { address, recovery_email } });
+
+  it("emails a new token that replaces the old one only when first used, and keeps the mail", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    await mailTo(a.address);
+    await v1("PUT", "/api/webhook", a.token, { url: "https://hooks.example.com/a" });
+    const r = await recover(a.address, "Owner@Example.com");
+    expect(r.status).toBe(200);
+    expect(r.text).not.toMatch(/sm_/);
+    expect(memoryOutbox).toHaveLength(1);
+    expect(memoryOutbox[0]!.to).toBe("owner@example.com");
+    expect(memoryOutbox[0]!.text).toMatch(/keeps working until/i);
+    const fresh = tokenIn(memoryOutbox[0]!.text)!;
+    // A recover request alone (anyone can make one) revokes nothing.
+    expect((await v1("GET", "/api/mail", a.token)).status).toBe(200);
+    const mail = await v1("GET", "/api/mail", fresh);
+    expect(mail.json).toMatchObject({ address: a.address });
+    expect(mail.json.emails).toHaveLength(1);
+    // The first use of the new token retires the old one and moves the address and webhook to it.
+    expect((await v1("GET", "/api/mail", a.token)).status).toBe(401);
+    expect((await v1("GET", "/api/webhook", fresh)).json.url).toBe("https://hooks.example.com/a");
+    expect((await v1("GET", "/api/auth/status", fresh)).json).toMatchObject({ plan: "free", daily_limit: 10 });
+  });
+
+  it("keeps only the newest pending replacement", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    await recover(a.address, "owner@example.com");
+    await recover(a.address, "owner@example.com");
+    const [first, second] = memoryOutbox.map((m) => tokenIn(m.text)!);
+    expect((await v1("GET", "/api/mail", first!)).status).toBe(401);
+    expect((await v1("GET", "/api/mail", second!)).status).toBe(200);
+    expect((await v1("GET", "/api/mail", a.token)).status).toBe(401);
+  });
+
+  it("never mails a recovery address on a ShellMail domain", async () => {
+    const a = await migratedAccount({ email: "agent@shellmail.test" });
+    const r = await recover(a.address, "agent@shellmail.test");
+    expect(r.status).toBe(200);
+    expect(memoryOutbox).toEqual([]);
+  });
+
+  it("spends the shared owner-mail budget, and says so when it is gone", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    const r = await call("POST", "/api/recover", { body: { address: a.address, recovery_email: "owner@example.com" }, env: { OWNER_MAIL_DAILY_CAP: "0" } as never });
+    expect(r.status).toBe(503);
+    expect(memoryOutbox).toEqual([]);
+  });
+
+  it("keys its rate limits by HMAC digests, never the raw address or IP", async () => {
+    const a = await migratedAccount();
+    await call("POST", "/api/recover", { body: { address: a.address, recovery_email: "x@example.com" }, ip: "203.0.113.9" });
+    const keys = (await env.DB.prepare("SELECT key FROM rate_events").all<{ key: string }>()).results.map((k) => k.key).join(" ");
+    expect(keys).toMatch(/recover/);
+    expect(keys).not.toContain(a.address);
+    expect(keys).not.toContain("203.0.113");
+  });
+
+  it("answers the same and sends nothing when nothing matches", async () => {
+    const a = await migratedAccount();
+    const ok = await recover(a.address, "owner@example.com");
+    memoryOutbox.length = 0;
+    for (const [address, email] of [[a.address, "someone@else.com"], ["nobody@shellmail.test", "owner@example.com"]]) {
+      const r = await recover(address!, email!);
+      expect([r.status, r.json]).toEqual([ok.status, ok.json]);
+    }
+    expect(memoryOutbox).toEqual([]);
+  });
+
+  it("serves only addresses migrated from v1", async () => {
+    const { owner_key } = await signup("owner@example.com");
+    const t = (await call("POST", "/v2/tokens", { token: owner_key, body: { profile: "full", address: "new-agent" } })).json;
+    memoryOutbox.length = 0;
+    await recover(t.address, "owner@example.com");
+    expect(memoryOutbox).toEqual([]);
+  });
+
+  it("is limited to 3 tries per address an hour", async () => {
+    const a = await migratedAccount();
+    for (let i = 0; i < 3; i++) expect((await recover(a.address, "x@example.com")).status).toBe(200);
+    expect((await recover(a.address, "x@example.com")).status).toBe(429);
+  });
+});
+
+describe("DELETE /api/addresses/me", () => {
+  it("destroys the mail, revokes the token, keeps the address from reuse, and records it for rollback", async () => {
+    const a = await migratedAccount();
+    await mailTo(a.address);
+    const r = await v1("DELETE", "/api/addresses/me", a.token);
+    expect(r.json).toEqual({ ok: true, deleted: true, address: a.address });
+    expect((await v1("GET", "/api/mail", a.token)).status).toBe(401);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first<{ n: number }>())!.n).toBe(0);
+    expect((await env.MAIL.list()).objects).toEqual([]);
+    expect((await env.DB.prepare("SELECT kind, ref FROM v1_deletions").all()).results).toEqual([{ kind: "address", ref: a.address }]);
+    expect((await mailTo(a.address)).rejected).not.toBeNull();
+  });
+});
+
+describe("/api/auth", () => {
+  it("reports the plan and limit", async () => {
+    const a = await migratedAccount({ plan: "shell" });
+    expect((await v1("GET", "/api/auth/status", a.token)).json).toEqual({
+      address: a.address, plan: "shell", daily_limit: 50, sent_today: 0,
+      authentication: { recovery_email_verified: false, send_suspended: false },
+    });
+  });
+
+  it("raises free to shell after the recovery email is verified", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    expect((await v1("POST", "/api/auth/verify-recovery/request", a.token, { recovery_email: "wrong@example.com" })).status).toBe(202);
+    expect(memoryOutbox).toEqual([]);
+    await v1("POST", "/api/auth/verify-recovery/request", a.token, { recovery_email: "owner@example.com" });
+    const code = /\b(\d{6})\b/.exec(memoryOutbox[0]!.text)![1]!;
+    expect((await v1("POST", "/api/auth/verify-recovery/confirm", a.token, { code: code === "000000" ? "000001" : "000000" })).json.code).toBe("invalid_code");
+    expect((await v1("POST", "/api/auth/verify-recovery/confirm", a.token, { code })).json).toEqual({ ok: true, plan: "shell", daily_limit: 50 });
+    expect((await v1("GET", "/api/auth/status", a.token)).json.authentication.recovery_email_verified).toBe(true);
+  });
+
+  it("does not let a plan-check code work as an owner code", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    await v1("POST", "/api/auth/verify-recovery/request", a.token, { recovery_email: "owner@example.com" });
+    const code = /\b(\d{6})\b/.exec(memoryOutbox[0]!.text)![1]!;
+    expect((await call("POST", "/v2/owners/verify", { body: { email: "owner@example.com", code } })).json.error).toBe("invalid_code");
+  });
+
+  it("gives a migrated owner an owner key through the normal signup, without a new agent token", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    await call("POST", "/v2/owners", { body: { email: "owner@example.com" } });
+    const code = /\b(\d{6})\b/.exec(memoryOutbox.at(-1)!.text)![1]!;
+    const r = await call("POST", "/v2/owners/verify", { body: { email: "owner@example.com", code } });
+    expect(r.json.owner_key).toMatch(/^smo_/);
+    expect(r.json.agent_token).toBeUndefined();
+    const tokens = (await call("GET", "/v2/tokens", { token: r.json.owner_key })).json.tokens;
+    expect(tokens).toMatchObject([{ id: a.tokenId, profile: "full", send_quota_daily: 10 }]);
+  });
+});

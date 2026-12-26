@@ -64,6 +64,13 @@ export const ROUTES: Record<string, RouteRule> = {
   "PUT /api/webhook": FULL,
   "GET /api/webhook": FULL,
   "DELETE /api/webhook": FULL,
+  "DELETE /api/addresses/me": FULL,
+  "GET /api/auth/status": FULL,
+  "POST /api/auth/verify-recovery/request": FULL,
+  "POST /api/auth/verify-recovery/confirm": FULL,
+  // v1's unauthenticated paths: signup is gone; recovery serves migrated addresses only.
+  "POST /api/addresses": { auth: "none" },
+  "POST /api/recover": { auth: "none" },
   // Bounce and complaint events from the email provider. The handler checks the provider's signature.
   "POST /internal/resend/events": { auth: "none" },
 };
