@@ -274,7 +274,7 @@ describe("cleanHtml", () => {
 
 describe("decodeEntities", () => {
   it("leaves unknown and prototype-like names alone", () => {
-    expect(decodeEntities("&constructor; &toString; &nope; &#99999999;")).toBe("&constructor; &toString; &nope; &#99999999;");
+    expect(decodeEntities("&constructor; &toString; &nope; &#99999999;")).toBe("&constructor; &toString; &nope; \uFFFD"); // as a browser shows them
   });
 });
 

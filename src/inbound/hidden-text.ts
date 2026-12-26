@@ -105,6 +105,7 @@ function parseColour(value: string): Colour {
   const args = fn?.[2]?.split(/[\s,/]+/).filter(Boolean);
   if (args && args.length >= 3) {
     let alpha = args.length > 3 ? parseFloat(args[3]!) / (args[3]!.endsWith("%") ? 100 : 1) : 1;
+    if (args[3] === "none") alpha = 0;
     if (Number.isNaN(alpha)) alpha = 1;
     if (alpha <= 0) return "transparent";
     alpha = Math.min(alpha, 1);
@@ -165,7 +166,9 @@ function unreadable(fg: Colour | undefined, bg: Colour): boolean {
   return (light + 0.05) / (dark + 0.05) < MIN_CONTRAST;
 }
 
-const FONT_SIZE = /^(0|[\d.]+(px|pt|em|rem|%)|(x{1,2}-)?(small|large)|xxx-large|medium)$/;
+// Zero needs no unit. Angles are left out: "oblique 0deg" is not a size.
+const FONT_SIZE =
+  /^(0+(\.0*)?|\.0+|[\d.]+(px|pt|pc|em|rem|ex|rex|ch|rch|cap|ic|lh|rlh|cm|mm|in|q|vw|vh|vi|vb|vmin|vmax|%)|(x{1,2}-)?(small|large)|xxx-large|medium)$/;
 
 /** The longhands a declaration sets, for the properties we read; others stay as they are. */
 function longhands(prop: string, value: string): [string, string][] {
@@ -185,7 +188,7 @@ function longhands(prop: string, value: string): [string, string][] {
 
 /** Declarations of a style attribute, lower-cased, with entities, comments and escapes undone. */
 function parseStyle(style: string): Map<string, string> {
-  const css = decodeEntities(style)
+  const css = decodeAttribute(style)
     .replace(/\/\*[\s\S]*?(\*\/|$)/g, "")
     .replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_m, hex: string | undefined, ch: string | undefined) =>
       hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : ch!,
@@ -229,8 +232,13 @@ function removesSubtree(d: Map<string, string>): boolean {
 
   // Legacy clip does nothing unless the element is taken out of the flow.
   const clipped = /absolute|fixed/.test(d.get("position") ?? "");
-  const rect = /^rect\((.*)\)$/.exec(d.get("clip") ?? "")?.[1]?.split(/[\s,]+/).filter(Boolean).map(parseFloat);
-  if (clipped && rect?.length === 4 && (Math.abs(rect[2]! - rect[0]!) <= 1 || Math.abs(rect[1]! - rect[3]!) <= 1)) return true;
+  const rect = /^rect\((.*)\)$/.exec(d.get("clip") ?? "")?.[1]?.split(/[\s,]+/).filter(Boolean);
+  if (clipped && rect?.length === 4) {
+    // "auto" is the box's own edge: no limit on the far side, 0 on the near one.
+    const [top, right, bottom, left] = rect.map((side) => (side === "auto" ? undefined : parseFloat(side)));
+    const closed = (from = 0, to?: number) => to !== undefined && to - from <= 1;
+    if (closed(top, bottom) || closed(left, right)) return true;
+  }
   if (/inset\(\s*([5-9]\d|100)(\.\d+)?%\s*\)|circle\(\s*0(px|%)?\s*(\)|at)/.test(d.get("clip-path") ?? "")) return true;
 
   const zeroScale = /scale(3d|x|y)?\(\s*([^,)]*,\s*)?0*(\.0+)?\s*[,)]/;
@@ -276,25 +284,9 @@ function styleSheetHides(sheet: string): boolean {
   return false;
 }
 
-const NAMED = new Map(
-  Object.entries({
-    amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ",
-    zwnj: "\u200C", zwj: "\u200D", shy: "\u00AD", lrm: "\u200E", rlm: "\u200F",
-    colon: ":", semi: ";", tab: "\t", newline: "\n",
-    copy: "©", reg: "®", trade: "™", mdash: "—", ndash: "–", hellip: "…", bull: "•", middot: "·",
-    lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
-  }),
-);
-
-export function decodeEntities(s: string): string {
-  return s.replace(/&(?:#(x[0-9a-f]+|\d+);?|([a-z]+);)/gi, (m, num: string | undefined, name: string | undefined) => {
-    if (num) {
-      const code = num[0] === "x" || num[0] === "X" ? parseInt(num.slice(1), 16) : parseInt(num, 10);
-      return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
-    }
-    return NAMED.get(name!.toLowerCase()) ?? m;
-  });
-}
+// Body text and attribute values decode differently where the ";" is missing.
+export const decodeEntities = (s: string) => decode(s, { level: "html5", scope: "body" });
+const decodeAttribute = (s: string) => decode(s, { level: "html5", scope: "attribute" });
 
 // `paragraphs` keeps one blank line where there were any.
 function tidy(s: string, paragraphs = false): string {
@@ -388,7 +380,7 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
 
         const attr = (name: string) => {
           const v = e.getAttribute(name);
-          return v === null ? undefined : decodeEntities(v).trim().toLowerCase();
+          return v === null ? undefined : decodeAttribute(v).trim().toLowerCase();
         };
         const ownZero = zeroFont(d) ?? (tag === "font" && attr("size") === "0" ? true : undefined);
         const fgValue = d.get("color") ?? (tag === "font" ? attr("color") : undefined);
@@ -400,7 +392,8 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
           tag,
           removed: parent.removed || removed,
           zero: ownZero ?? parent.zero,
-          invisible: ownInvisible || (visibility !== "visible" && parent.invisible),
+          // "unset" and "revert" mean inherit here; "initial" is visible.
+          invisible: ownInvisible || (visibility !== "visible" && visibility !== "initial" && parent.invisible),
           fg: fgValue === undefined || fgValue === "inherit" ? parent.fg : parseColour(fgValue),
           bg: composite(painted, parent.bg),
           link: parent.link,
@@ -422,13 +415,15 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
         // A link is kept only if something inside it shows: text, or an image bigger than a tracking pixel.
         // Its own style doesn't decide: image buttons sit in font-size:0 cells, and children can restore.
         if (tag === "a") {
-          const raw = decode(e.getAttribute("href") ?? "", { level: "html5", scope: "attribute" });
+          const raw = decodeAttribute(e.getAttribute("href") ?? "");
           const href = raw.replace(/[\t\n\r]/g, "").trim(); // browsers ignore tabs and newlines inside URLs
           frame.link = undefined;
           if (!frame.removed && /^https?:\/\//i.test(href)) links.push((frame.link = { href, keep: false, label: "" }));
         }
         if (tag === "img" && frame.link && !frame.removed && !frame.invisible) {
-          const tiny = ["width", "height"].some((p) => parseFloat(attr(p) ?? d.get(p) ?? "") < 2);
+          // CSS beats the attributes, and a max- size caps either.
+          const small = (v: string | undefined) => parseFloat(v ?? "") < 2;
+          const tiny = ["width", "height"].some((p) => small(d.get(p) ?? attr(p)) || small(d.get(`max-${p}`)));
           if (!tiny) {
             frame.link.keep = true;
             addLabel(frame.link, ` ${attr("alt") ?? ""} `);
