@@ -13,7 +13,6 @@ export interface MessageRow {
 }
 
 export interface ExtractionRow {
-  message_id: string;
   kind: "code" | "link";
   value: string;
 }
