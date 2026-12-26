@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
-import { VALUES, metricsSink, toDataPoint } from "../src/metrics";
+import { MAX_COUNT, VALUES, metricsSink, toDataPoint } from "../src/metrics";
 import { retentionValues, runRetention } from "../src/retention";
 import { call, signup } from "./helpers";
 import { captureMetrics } from "./metrics-helpers";
@@ -39,4 +39,10 @@ it("keeps recording if RetentionSummary gains a field: values are picked by name
     blobs: ["retention_run", "false"],
     doubles: [1, 1, 0, 2, 3, 4],
   });
+});
+
+it("clamps a count above the vocabulary's limit instead of dropping the run", () => {
+  const values = retentionValues({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 2_500_000, audit_deleted: 7 });
+  expect(values.rate_events_deleted).toBe(MAX_COUNT);
+  expect(toDataPoint("retention_run", { had_failures: false }, values)?.doubles).toEqual([1, 0, 0, 0, MAX_COUNT, 7]);
 });
