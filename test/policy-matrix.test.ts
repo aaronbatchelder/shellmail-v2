@@ -68,6 +68,7 @@ const MATRIX: Record<string, Row> = {
   "POST /go/notice/:token": open([404]),
   "POST /v2/tokens": ownerRoute(CREATED, CREATED),
   "GET /v2/tokens": ownerRoute(OK, OK),
+  "PATCH /v2/tokens/:id": ownerRoute(OK, GONE),
   "DELETE /v2/tokens/:id": ownerRoute(OK, GONE),
   "PUT /v2/settings": ownerRoute(OK, OK),
   "GET /v2/owner/inboxes": ownerRoute(OK, OK),
@@ -91,6 +92,7 @@ const BODIES: Record<string, unknown> = {
   "POST /v2/telemetry": { schema: 1, version: "2.0.0", inbox_count_bucket: 1, profile_counts_bucketed: { sandbox: 1, reader: 0, full: 0 } },
   "POST /v2/start/poll": { session_secret: `sms_${"a".repeat(32)}` },
   "POST /v2/tokens": {},
+  "PATCH /v2/tokens/:id": { label: "renamed" },
   "PUT /v2/settings": { default_ttl: "30m" },
   "POST /v2/inboxes": {},
 };

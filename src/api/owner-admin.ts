@@ -1,13 +1,14 @@
 // src/api/owner-admin.ts
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
-import { INBOX_ID } from "./inboxes";
-import { newId, newSecret, sha256Hex } from "../lib/crypto";
+import { INBOX_ID, MAX_ACTIVE_INBOXES_PER_OWNER } from "./inboxes";
+import { newId, newSecret, randomString, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
 import { readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso } from "../lib/time";
 import { purgeInbox } from "../purge";
+import { NEW_FULL_QUOTA, fullTokenMinAgeDays, quotaCap } from "../outbound";
 import { mergeSettings, readSettings } from "../settings";
 
 function ownerId(c: Context<AppEnv>): string {
@@ -19,35 +20,170 @@ function ownerId(c: Context<AppEnv>): string {
 const TOKENS_PER_HOUR = 20;
 const MAX_LIVE_TOKENS = 50;
 
+// Local parts an owner may choose: lower-case letters, digits, dot, hyphen and underscore, no '+', not
+// reserved here, and never a name v1 handed out (v1_reserved_names).
+const LOCAL_PART = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+// Role and service names (RFC 2142 and common practice), and names that would pass for ShellMail itself.
+export const RESERVED_LOCAL_PARTS = new Set([
+  "abuse", "account", "accounts", "admin", "administrator", "alerts", "api", "auth", "billing", "bounce", "bounces",
+  "careers", "compliance", "contact", "daemon", "dmarc", "dkim", "email", "ftp", "help", "hostmaster", "hr", "imap",
+  "info", "invoice", "invoices", "jobs", "legal", "login", "mail", "mailer-daemon", "marketing", "news", "newsletter",
+  "no-reply", "nobody", "noc", "noreply", "notifications", "notify", "null", "oauth", "official", "ops", "owner",
+  "owners", "payment", "payments", "pop", "postmaster", "press", "privacy", "root", "sales", "security", "shellmail",
+  "signin", "smtp", "spf", "staff", "status", "support", "system", "team", "usenet", "uucp", "verify",
+  "verification", "webmaster", "www",
+]);
+
+function localPartOf(value: unknown): string | null {
+  if (value === undefined || value === null || value === "auto") return null;
+  const local = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!LOCAL_PART.test(local) || local.includes("..") || RESERVED_LOCAL_PARTS.has(local)) {
+    throw new ApiError(400, "invalid_address", "`address` must be a name like my-agent (letters, digits, . - _), or \"auto\".", "Pick another name, or send \"auto\" for a random one.", { field: "address" });
+  }
+  return local;
+}
+
+function quotaOf(value: unknown, cap: number): number {
+  if (value === undefined) return Math.min(NEW_FULL_QUOTA, cap);
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > cap) {
+    throw new ApiError(400, "invalid_quota", `send_quota_daily must be a whole number from 0 to ${cap}.`, `Send a value up to ${cap}.`, { field: "send_quota_daily", max: cap });
+  }
+  return value;
+}
+
+const tooManyTokens = () =>
+  new ApiError(429, "too_many_tokens", `This owner already has ${MAX_LIVE_TOKENS} live agent tokens.`, "Revoke tokens you no longer use with DELETE /v2/tokens/{id}.");
+
+// Sending is abuse-prone, so new Full tokens are for owners an operator opted in (migrated v1 owners are),
+// or, under FULL_TOKEN_POLICY "age:N", owners at least N days old.
+async function mayCreateFull(c: Context<AppEnv>, owner: string): Promise<boolean> {
+  const row = await c.env.DB.prepare("SELECT full_tokens_allowed, created_at FROM owners WHERE id = ?").bind(owner).first<{ full_tokens_allowed: number; created_at: string }>();
+  if (!row) return false;
+  if (row.full_tokens_allowed === 1) return true;
+  const days = fullTokenMinAgeDays(c.env);
+  return days !== null && Date.now() - Date.parse(row.created_at) >= days * 86_400_000;
+}
+
 export async function createToken(c: Context<AppEnv>) {
   const body = await readBody(c, false);
   const profile = body.profile ?? "sandbox";
-  if (profile !== "sandbox") {
-    throw new ApiError(400, "profile_unavailable", "Only the sandbox profile is available in this release.", "Create a sandbox token; Reader and Full arrive in later releases.");
+  if (profile !== "sandbox" && profile !== "full") {
+    throw new ApiError(400, "profile_unavailable", "Only the sandbox and full profiles are available in this release.", "Create a sandbox token, or a full token with an address; Reader arrives in a later release.");
   }
   const label = typeof body.label === "string" ? body.label.slice(0, 64) : null;
   const owner = ownerId(c);
+  // Checked before anything is spent: a refused Full request uses no hourly allowance.
+  const local = profile === "full" ? localPartOf(body.address) : null;
+  const quota = profile === "full" ? quotaOf(body.send_quota_daily, NEW_FULL_QUOTA) : null;
+  if (profile === "full" && !(await mayCreateFull(c, owner))) {
+    throw new ApiError(403, "full_not_enabled", "Full tokens (reading and sending) are not enabled for this account yet.", "Use a sandbox token, or ask the operator of this ShellMail server to enable Full tokens.");
+  }
   await checkRate(c.env.DB, `token:${owner}`, TOKENS_PER_HOUR, HOUR);
   const token = newSecret("sma");
   const id = newId("tok");
+  const now = nowIso();
   // Count and insert in one statement, so parallel requests cannot pass the cap.
-  const res = await c.env.DB
+  const insertToken = c.env.DB
     .prepare(
-      "INSERT INTO tokens (id, owner_id, token_hash, profile, label, created_at) SELECT ?1, ?2, ?3, 'sandbox', ?4, ?5 " +
-        "WHERE (SELECT COUNT(*) FROM tokens WHERE owner_id = ?2 AND revoked_at IS NULL) < ?6",
+      "INSERT INTO tokens (id, owner_id, token_hash, profile, send_quota_daily, label, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 " +
+        "WHERE (SELECT COUNT(*) FROM tokens WHERE owner_id = ?2 AND revoked_at IS NULL) < ?8",
     )
-    .bind(id, owner, await sha256Hex(token), label, nowIso(), MAX_LIVE_TOKENS)
-    .run();
-  if (!res.meta.changes) {
-    throw new ApiError(429, "too_many_tokens", `This owner already has ${MAX_LIVE_TOKENS} live agent tokens.`, "Revoke tokens you no longer use with DELETE /v2/tokens/{id}.");
+    .bind(id, owner, await sha256Hex(token), profile, quota, label, now, MAX_LIVE_TOKENS);
+  if (profile === "sandbox") {
+    if (!(await insertToken.run()).meta.changes) throw tooManyTokens();
+    c.set("auditTarget", id);
+    return c.json({ id, token, profile, label, message: "Store this token now; it is not shown again." }, 201);
   }
-  c.set("auditTarget", id);
-  return c.json({ id, token, profile: "sandbox", label, message: "Store this token now; it is not shown again." }, 201);
+  // Full: the token gets a persistent address of its own, which the v1 paths act on.
+  const inboxId = newId("ibx");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const name = local ?? randomString(10);
+    const address = `${name}@${c.env.DOMAIN}`;
+    try {
+      const [made, inbox] = await c.env.DB.batch([
+        insertToken,
+        c.env.DB
+          .prepare(
+            "INSERT INTO inboxes (id, owner_id, assigned_token, address, keep, expires_at, created_at) " +
+              "SELECT ?1, ?2, ?3, ?4, 1, NULL, ?5 WHERE EXISTS (SELECT 1 FROM tokens WHERE id = ?3) " +
+              "AND NOT EXISTS (SELECT 1 FROM v1_reserved_names WHERE local = ?7) " +
+              "AND (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?5)) < ?6",
+          )
+          .bind(inboxId, owner, id, address, now, MAX_ACTIVE_INBOXES_PER_OWNER, name),
+      ]);
+      if (!made!.meta.changes) throw tooManyTokens();
+      if (!inbox!.meta.changes) {
+        await c.env.DB.prepare("DELETE FROM tokens WHERE id = ?").bind(id).run();
+        const held = await c.env.DB.prepare("SELECT 1 FROM v1_reserved_names WHERE local = ?").bind(name).first();
+        if (held && local) throw new ApiError(409, "address_taken", "That address is taken.", "Pick another name, or send \"auto\".");
+        if (held) continue;
+        throw new ApiError(429, "too_many_inboxes", `This owner already has ${MAX_ACTIVE_INBOXES_PER_OWNER} active inboxes.`, "Delete inboxes you no longer need, or wait for them to expire.");
+      }
+      c.set("auditTarget", id);
+      c.set("auditDetail", { inbox_id: inboxId });
+      return c.json({ id, token, profile, label, address, inbox_id: inboxId, send_quota_daily: quota, message: "Store this token now; it is not shown again." }, 201);
+    } catch (error) {
+      // The batch is one transaction: on a taken address neither row was written.
+      if (!(error instanceof Error && error.message.includes("UNIQUE constraint failed: inboxes.address"))) throw error;
+      if (local) throw new ApiError(409, "address_taken", "That address is taken.", "Pick another name, or send \"auto\".");
+    }
+  }
+  throw new ApiError(503, "address_unavailable", "Could not allocate an address.", "Try again.");
+}
+
+// Changes a token's label, profile or send quota. Raising a token to Full needs a persistent address it already
+// holds (a migrated token the owner had lowered); a quota can go up to the token's ceiling (quotaCap).
+export async function updateToken(c: Context<AppEnv>) {
+  const id = c.req.param("id")!;
+  const owner = ownerId(c);
+  const body = await readBody(c);
+  const t = await c.env.DB
+    .prepare(
+      "SELECT t.profile, t.v1_plan, t.probation_until > ?3 AS on_probation, (SELECT COUNT(*) FROM inboxes i WHERE i.assigned_token = t.id AND i.keep = 1 AND i.deleted_at IS NULL) AS addresses " +
+        "FROM tokens t WHERE t.id = ?1 AND t.owner_id = ?2 AND t.revoked_at IS NULL",
+    )
+    .bind(id, owner, nowIso())
+    .first<{ profile: string; v1_plan: string | null; on_probation: number | null; addresses: number }>();
+  if (!t) throw new ApiError(404, "not_found", "No active token with that id.", "List tokens with GET /v2/tokens.");
+  const sets: string[] = [];
+  const binds: unknown[] = [];
+  for (const key of Object.keys(body)) {
+    if (key === "label") {
+      if (typeof body.label !== "string") throw new ApiError(400, "invalid_label", "label must be a string.", "Send a short label.");
+      sets.push("label = ?");
+      binds.push(body.label.slice(0, 64));
+    } else if (key === "profile") {
+      if (body.profile !== "sandbox" && body.profile !== "full") {
+        throw new ApiError(400, "profile_unavailable", "Only the sandbox and full profiles are available in this release.", "Send profile sandbox or full.");
+      }
+      // An agent added through a sign-in link (Stage A, src/api/go.ts) is not trusted with sending until the
+      // owner confirms it from the notice.
+      if (body.profile === "full" && t.on_probation === 1) {
+        throw new ApiError(409, "on_probation", "This token is on probation until you confirm it from the notice we mailed you.", "Confirm the agent from the notice email, or wait until its probation ends.");
+      }
+      if (body.profile === "full" && t.addresses === 0) {
+        throw new ApiError(409, "needs_address", "A full token needs a persistent address, and this token has none.", "Create a new token with POST /v2/tokens {\"profile\": \"full\"}.");
+      }
+      sets.push("profile = ?");
+      binds.push(body.profile);
+    } else if (key === "send_quota_daily") {
+      sets.push("send_quota_daily = ?");
+      binds.push(quotaOf(body.send_quota_daily, quotaCap(t.v1_plan)));
+    } else {
+      throw new ApiError(400, "invalid_field", `${key}: unknown field`, "Send label, profile or send_quota_daily.", { field: key });
+    }
+  }
+  if (!sets.length) throw new ApiError(400, "nothing_to_update", "Send label, profile or send_quota_daily.", "Send at least one field.");
+  // v2_changed_at: the migration's delta run must not undo an owner's change.
+  await c.env.DB.prepare(`UPDATE tokens SET ${sets.join(", ")}, v2_changed_at = ? WHERE id = ? AND owner_id = ?`).bind(...binds, nowIso(), id, owner).run();
+  c.set("auditDetail", { changed: Object.keys(body) });
+  const row = await c.env.DB.prepare("SELECT id, label, profile, send_quota_daily FROM tokens WHERE id = ?").bind(id).first();
+  return c.json({ token: row });
 }
 
 export async function listTokens(c: Context<AppEnv>) {
   const rows = await c.env.DB
-    .prepare("SELECT id, label, profile, created_at, last_used_at, revoked_at FROM tokens WHERE owner_id = ? ORDER BY created_at")
+    .prepare("SELECT id, label, profile, send_quota_daily, send_suspended_at, created_at, last_used_at, revoked_at FROM tokens WHERE owner_id = ? ORDER BY created_at")
     .bind(ownerId(c))
     .all();
   return c.json({ tokens: rows.results });
@@ -62,7 +198,7 @@ export async function revokeToken(c: Context<AppEnv>) {
   const expiresAt = isoIn(ORPHANED_KEEP_MS);
   // One batch, so the token is never revoked with its inboxes left to live forever.
   const [revoked, orphaned] = await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE id = ? AND owner_id = ? AND revoked_at IS NULL").bind(nowIso(), id, owner),
+    c.env.DB.prepare("UPDATE tokens SET revoked_at = ?1, v2_changed_at = ?1 WHERE id = ?2 AND owner_id = ?3 AND revoked_at IS NULL").bind(nowIso(), id, owner),
     // An inbox another live token can still use is left alone.
     c.env.DB
       .prepare(
@@ -71,6 +207,10 @@ export async function revokeToken(c: Context<AppEnv>) {
           "AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.id IN (inboxes.created_by_token, inboxes.assigned_token) AND t.revoked_at IS NULL)",
       )
       .bind(expiresAt, owner, id),
+    // A revoked token's v1 webhook would never fire again; its URL and secret go now.
+    c.env.DB.prepare("DELETE FROM webhooks WHERE token_id = ? AND owner_id = ?").bind(id, owner),
+    // A replacement POST /api/recover issued for it, not yet used, goes too.
+    c.env.DB.prepare("UPDATE tokens SET revoked_at = ?1, v2_changed_at = ?1 WHERE replaces_token_id = ?2 AND owner_id = ?3 AND revoked_at IS NULL").bind(nowIso(), id, owner),
   ]);
   if (!revoked!.meta.changes) throw new ApiError(404, "not_found", "No active token with that id.", "List tokens with GET /v2/tokens.");
   const expiring = orphaned!.meta.changes;

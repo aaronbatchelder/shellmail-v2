@@ -25,7 +25,7 @@ describe("tokens", () => {
 
   it("refuses profiles that are not available yet", async () => {
     const { owner_key } = await signup();
-    const r = await call("POST", "/v2/tokens", { token: owner_key, body: { profile: "full" } });
+    const r = await call("POST", "/v2/tokens", { token: owner_key, body: { profile: "reader" } });
     expect(r.status).toBe(400);
     expect(r.json.error).toBe("profile_unavailable");
   });
@@ -103,7 +103,7 @@ describe("token list output", () => {
   it("contains no secrets or hashes", async () => {
     const { owner_key, agent_token } = await signup();
     const list = await call("GET", "/v2/tokens", { token: owner_key });
-    expect(Object.keys(list.json.tokens[0]).sort()).toEqual(["created_at", "id", "label", "last_used_at", "profile", "revoked_at"]);
+    expect(Object.keys(list.json.tokens[0]).sort()).toEqual(["created_at", "id", "label", "last_used_at", "profile", "revoked_at", "send_quota_daily", "send_suspended_at"]);
     expect(list.text).not.toContain(agent_token);
     expect(list.text).not.toContain(await sha256Hex(agent_token));
   });

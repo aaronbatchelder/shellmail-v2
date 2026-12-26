@@ -1,0 +1,141 @@
+// test/full-tokens.test.ts
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { memoryOutbox } from "../src/mailer";
+import { call, signup } from "./helpers";
+import { migratedAccount } from "./v1-helpers";
+
+const create = (owner: string, body: object) => call("POST", "/v2/tokens", { token: owner, body });
+const me = async (token: string) => (await call("GET", "/v2/me", { token })).json;
+// An owner the operator has opted in to Full tokens (FULL_TOKEN_POLICY "operator", the default).
+async function fullOwner(email?: string) {
+  const o = await signup(email);
+  await env.DB.prepare("UPDATE owners SET full_tokens_allowed = 1").run();
+  return o;
+}
+
+describe("who may create Full tokens", () => {
+  it("nobody by default: Full needs the operator's opt-in, and a refusal spends no hourly allowance", async () => {
+    const { owner_key } = await signup();
+    for (let i = 0; i < 25; i++) expect((await create(owner_key, { profile: "full" })).json.error).toBe("full_not_enabled");
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens WHERE profile = 'full'").first<{ n: number }>())!.n).toBe(0);
+    expect((await create(owner_key, {})).status).toBe(201);
+  });
+
+  it("under FULL_TOKEN_POLICY age:N, owners at least N days old", async () => {
+    const { owner_key } = await signup();
+    const as = (policy: string) => call("POST", "/v2/tokens", { token: owner_key, body: { profile: "full" }, env: { FULL_TOKEN_POLICY: policy } as never });
+    expect((await as("age:30")).json.error).toBe("full_not_enabled");
+    await env.DB.prepare("UPDATE owners SET created_at = '2026-01-01T00:00:00.000Z'").run();
+    expect((await as("age:30")).status).toBe(201);
+  });
+
+  it("keeps the live-token cap on the Full path, without leaving an inbox behind", async () => {
+    const { owner_key } = await fullOwner();
+    const owner = (await env.DB.prepare("SELECT id FROM owners").first<{ id: string }>())!.id;
+    await env.DB.prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, created_at) SELECT 'tok_fill' || value, ?, 'h' || value, 'sandbox', '2026-12-01' FROM json_each(?)")
+      .bind(owner, JSON.stringify(Array.from({ length: 49 }, (_, i) => i)))
+      .run();
+    expect((await create(owner_key, { profile: "full", address: "one-too-many" })).json.error).toBe("too_many_tokens");
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM inboxes WHERE keep = 1 AND assigned_token IS NOT NULL").first<{ n: number }>())!.n).toBe(0);
+  });
+});
+
+describe("POST /v2/tokens with profile full", () => {
+  it("creates a token with a persistent address of the owner's choosing", async () => {
+    const { owner_key } = await fullOwner();
+    const r = await create(owner_key, { profile: "full", address: "my-agent", label: "bot" });
+    expect(r.status).toBe(201);
+    expect(r.json).toMatchObject({ profile: "full", address: "my-agent@shellmail.test", send_quota_daily: 10 });
+    expect(r.json.token).toMatch(/^sma_/);
+    expect(await me(r.json.token)).toMatchObject({ profile: "full", v1_address: "my-agent@shellmail.test" });
+    const inbox = await env.DB.prepare("SELECT keep, expires_at, origin, message_ttl_days FROM inboxes").first();
+    expect(inbox).toEqual({ keep: 1, expires_at: null, origin: "v2", message_ttl_days: null });
+  });
+
+  it("picks a random address for auto, and refuses taken, reserved and malformed names", async () => {
+    const { owner_key } = await fullOwner();
+    expect((await create(owner_key, { profile: "full" })).json.address).toMatch(/^[a-z2-7]{10}@shellmail\.test$/);
+    await create(owner_key, { profile: "full", address: "taken" });
+    expect((await create(owner_key, { profile: "full", address: "taken" })).json.error).toBe("address_taken");
+    for (const bad of ["postmaster", "billing", "shellmail", "verify", "a+b", "-x", "x..y", "UPPER CASE", "a".repeat(65)]) {
+      expect((await create(owner_key, { profile: "full", address: bad })).json.error, bad).toBe("invalid_address");
+    }
+    // A refused name leaves no token behind.
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens WHERE profile = 'full'").first<{ n: number }>())!.n).toBe(2);
+  });
+
+  it("caps the quota of a new Full token at 10", async () => {
+    const { owner_key } = await fullOwner();
+    expect((await create(owner_key, { profile: "full", send_quota_daily: 50 })).json).toMatchObject({ error: "invalid_quota", max: 10 });
+    expect((await create(owner_key, { profile: "full", send_quota_daily: 3 })).json.send_quota_daily).toBe(3);
+  });
+});
+
+describe("PATCH /v2/tokens/:id", () => {
+  async function ownerOfMigrated(plan: "free" | "reef" = "reef") {
+    const a = await migratedAccount({ email: "owner@example.com", plan });
+    const { owner_key } = await signup("owner@example.com");
+    return { a, owner_key };
+  }
+
+  it("lowers a migrated token to Sandbox and raises it back", async () => {
+    const { a, owner_key } = await ownerOfMigrated();
+    const patch = (body: object) => call("PATCH", `/v2/tokens/${a.tokenId}`, { token: owner_key, body });
+    expect((await patch({ profile: "sandbox", label: "lowered" })).json.token).toMatchObject({ profile: "sandbox", label: "lowered" });
+    expect(await me(a.token)).toMatchObject({ profile: "sandbox", v1_address: null });
+    expect((await patch({ profile: "full" })).json.token).toMatchObject({ profile: "full" });
+    expect(await me(a.token)).toMatchObject({ profile: "full", v1_address: a.address });
+    const audit = await env.DB.prepare("SELECT detail_json FROM audit_log WHERE action = 'PATCH /v2/tokens/:id' ORDER BY id LIMIT 1").first<{ detail_json: string }>();
+    expect(JSON.parse(audit!.detail_json)).toEqual({ changed: ["profile", "label"] });
+  });
+
+  it("keeps a quota within the token's plan, and refuses Full for a token without an address", async () => {
+    const { a, owner_key } = await ownerOfMigrated("reef");
+    const patch = (id: string, body: object) => call("PATCH", `/v2/tokens/${id}`, { token: owner_key, body });
+    expect((await patch(a.tokenId, { send_quota_daily: 100 })).status).toBe(200);
+    expect((await patch(a.tokenId, { send_quota_daily: 101 })).json).toMatchObject({ error: "invalid_quota", max: 100 });
+    const sandbox = (await create(owner_key, {})).json;
+    expect((await patch(sandbox.id, { profile: "full" })).json.error).toBe("needs_address");
+    expect((await patch(sandbox.id, { profile: "reader" })).json.error).toBe("profile_unavailable");
+    expect((await patch(sandbox.id, { owner_id: "x" })).json.error).toBe("invalid_field");
+    expect((await patch(sandbox.id, {})).json.error).toBe("nothing_to_update");
+  });
+});
+
+describe("owner codes", () => {
+  it("record a migrated owner's email as verified on first owner-key issue", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    await signup("owner@example.com");
+    const row = await env.DB.prepare("SELECT email_verified_at FROM owners WHERE id = ?").bind(a.ownerId).first<{ email_verified_at: string | null }>();
+    expect(row!.email_verified_at).not.toBeNull();
+  });
+
+  it("are only signup and recovery codes: another purpose's code is no owner key", async () => {
+    await migratedAccount({ email: "owner@example.com" });
+    await env.DB.prepare("INSERT INTO owner_codes (email, purpose, code_hash, expires_at) VALUES ('owner@example.com', 'tier:tok_x', ?, '2999-01-01T00:00:00.000Z')")
+      .bind("8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92") // sha256("123456")
+      .run();
+    memoryOutbox.length = 0;
+    const r = await call("POST", "/v2/owners/verify", { body: { email: "owner@example.com", code: "123456" } });
+    expect(r.json.error).toBe("invalid_code");
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes").first<{ n: number }>())!.n).toBe(1);
+  });
+});
+
+describe("tokens on probation (Stage A)", () => {
+  it("are never raised to Full while on probation", async () => {
+    const { a, owner_key } = await (async () => {
+      const a = await migratedAccount({ email: "owner@example.com" });
+      const { owner_key } = await signup("owner@example.com");
+      return { a, owner_key };
+    })();
+    // A migrated token lowered to Sandbox, then put on probation: the address is there, the profile is not.
+    await call("PATCH", `/v2/tokens/${a.tokenId}`, { token: owner_key, body: { profile: "sandbox" } });
+    await env.DB.prepare("UPDATE tokens SET probation_until = ? WHERE id = ?").bind(new Date(Date.now() + 86_400_000).toISOString(), a.tokenId).run();
+    const r = await call("PATCH", `/v2/tokens/${a.tokenId}`, { token: owner_key, body: { profile: "full" } });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toBe("on_probation");
+    expect(await me(a.token)).toMatchObject({ profile: "sandbox" });
+  });
+});
