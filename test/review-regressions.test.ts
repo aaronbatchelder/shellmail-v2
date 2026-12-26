@@ -288,3 +288,29 @@ describe("M-6: a long-poll writes no rate row", () => {
     }
   });
 });
+
+describe("M-7: the link is stored before it is mailed", () => {
+  it("the link row exists when the mail goes out, and a failed send releases the session", async () => {
+    const s = (await start()).json;
+    let seen: Promise<unknown> | undefined;
+    const push = vi.spyOn(memoryOutbox, "push").mockImplementationOnce(() => {
+      seen = env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes WHERE purpose = 'link'").first<number>("n");
+      throw new Error("send failed");
+    });
+    expect((await page("POST", goPath(s.verify_url), { email: "typo@example.com" })).status).toBe(500);
+    expect(await seen).toBe(1);
+    // Nothing stays behind: no link, and another address may be used.
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes").first<number>("n")).toBe(0);
+    push.mockRestore();
+    expect((await page("POST", goPath(s.verify_url), { email: "right@example.com" })).status).toBe(200);
+    expect((await approve(linkPath("right@example.com"))).status).toBe(200);
+  });
+
+  it("two racing requests for different emails can't both send", async () => {
+    const s = (await start()).json;
+    const go = goPath(s.verify_url);
+    const [a, b] = await Promise.all([page("POST", go, { email: "a@example.com" }), page("POST", go, { email: "b@example.com" })]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(memoryOutbox).toHaveLength(1);
+  });
+});

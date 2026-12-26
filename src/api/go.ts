@@ -172,6 +172,13 @@ function linkMail(c: Context<AppEnv>, s: Session, token: string) {
   };
 }
 
+const alreadySentElsewhere = () =>
+  new PageError(
+    409,
+    "A sign-in link was already sent",
+    "A sign-in link for this code was already sent to another address. If that wasn't you, ask your agent to start again for a new code.",
+  );
+
 export const sendLink = pageRoute(async (c) => {
   const s = await pendingSession(c);
   await spendAttempt(c, s);
@@ -191,9 +198,7 @@ export const sendLink = pageRoute(async (c) => {
   }
   // Once a link went to one address, a code someone else has seen can't send another to theirs: the
   // approval stays with the first email. The agent can start a new session.
-  if (s.link_sent_at && s.email !== email) {
-    throw new PageError(409, "A sign-in link was already sent", "A sign-in link for this code was already sent to another address. If that wasn't you, ask your agent to start again for a new code.");
-  }
+  if (s.link_sent_at && s.email !== email) throw alreadySentElsewhere();
   await rateLimitCodes(c, email);
   let mailer: Mailer;
   try {
@@ -205,25 +210,40 @@ export const sendLink = pageRoute(async (c) => {
   await takeMailBudget(c);
   const token = randomString(32);
   const browser = randomString(32);
+  const [tokenHash, browserHash] = await Promise.all([sha256Hex(token), sha256Hex(browser)]);
+  // Stored before it is mailed, so a mailed link always works. The session update is the lock that keeps
+  // the session to one email, even for racing requests; the link row is written only if it applied.
+  const [claimed] = await c.env.DB.batch([
+    c.env.DB
+      .prepare(
+        "UPDATE start_sessions SET email = ?1, link_sent_at = COALESCE(link_sent_at, ?2), browser_hash = ?3 " +
+          "WHERE id = ?4 AND status = 'pending' AND (link_sent_at IS NULL OR email = ?1)",
+      )
+      .bind(email, nowIso(), browserHash, s.id),
+    // One live link per email: a newer one replaces it, for whichever session.
+    c.env.DB
+      .prepare(
+        "INSERT INTO owner_codes (email, purpose, code_hash, expires_at, attempts, session_id) " +
+          "SELECT ?1, 'link', ?2, ?3, 0, ?4 WHERE EXISTS (SELECT 1 FROM start_sessions WHERE id = ?4 AND browser_hash = ?5) " +
+          "ON CONFLICT(email, purpose) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0, session_id = excluded.session_id",
+      )
+      .bind(email, tokenHash, isoIn(LINK_TTL_MS), s.id, browserHash),
+  ]);
+  if (!claimed!.meta.changes) throw alreadySentElsewhere();
   try {
     await mailer.send({ to: email, ...linkMail(c, s, token) });
   } catch (error) {
     track(c.env, "owner_code_email", { purpose: "link", result: "failed" });
+    // Undo, so the human can try again, with another address too if this was the first link.
+    await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM owner_codes WHERE purpose = 'link' AND code_hash = ?").bind(tokenHash),
+      c.env.DB
+        .prepare("UPDATE start_sessions SET email = NULL, link_sent_at = NULL, browser_hash = NULL WHERE id = ? AND browser_hash = ? AND ?")
+        .bind(s.id, browserHash, s.link_sent_at === null ? 1 : 0),
+    ]);
     throw error;
   }
   track(c.env, "owner_code_email", { purpose: "link", result: "sent" });
-  // One live link per email: a newer one replaces it, for whichever session.
-  await c.env.DB.batch([
-    c.env.DB
-      .prepare(
-        "INSERT INTO owner_codes (email, purpose, code_hash, expires_at, attempts, session_id) VALUES (?, 'link', ?, ?, 0, ?) " +
-          "ON CONFLICT(email, purpose) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0, session_id = excluded.session_id",
-      )
-      .bind(email, await sha256Hex(token), isoIn(LINK_TTL_MS), s.id),
-    c.env.DB
-      .prepare("UPDATE start_sessions SET email = ?, link_sent_at = COALESCE(link_sent_at, ?), browser_hash = ? WHERE id = ?")
-      .bind(email, nowIso(), await sha256Hex(browser), s.id),
-  ]);
   funnel(c.env, "link_sent", s.client);
   return renderPage(
     "Check your email",
