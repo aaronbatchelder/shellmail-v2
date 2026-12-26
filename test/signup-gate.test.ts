@@ -1,13 +1,16 @@
 // test/signup-gate.test.ts — the owner-signup gate (proposal 5.1).
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryOutbox } from "../src/mailer";
+import { ipPrefixes } from "../src/lib/ratekeys";
 import { call, signup } from "./helpers";
 
 const start = (email: string, opts: Parameters<typeof call>[2] = {}) => call("POST", "/v2/owners", { ...opts, body: { email } });
 const rateRows = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events").first<{ n: number }>())!.n;
 
 beforeEach(() => { memoryOutbox.length = 0; });
+afterEach(() => { vi.restoreAllMocks(); });
+const keys = async () => (await env.DB.prepare("SELECT key FROM rate_events").all<{ key: string }>()).results.map((r) => r.key);
 
 describe("reserved owner emails", () => {
   it.each([
@@ -94,5 +97,97 @@ describe("rate-limit identity", () => {
     await signup("A.B+Shop@Gmail.com");
     const row = await env.DB.prepare("SELECT email FROM owners").first<{ email: string }>();
     expect(row!.email).toBe("a.b+shop@gmail.com");
+  });
+});
+
+describe("IP prefixes", () => {
+  it.each([
+    ["1.2.3.4", "4/32:1.2.3.4", "4/24:1.2.3"],
+    ["::ffff:1.2.3.4", "4/32:1.2.3.4", "4/24:1.2.3"],
+    ["2001:db8:1:2::1", "6/64:2001:db8:1:2", "6/48:2001:db8:1"],
+    ["2001:0DB8:0001:0002:aaaa:bbbb:cccc:dddd", "6/64:2001:db8:1:2", "6/48:2001:db8:1"],
+    ["::1", "6/64:0:0:0:0", "6/48:0:0:0"],
+    ["2001:db8::", "6/64:2001:db8:0:0", "6/48:2001:db8:0"],
+    ["fe80::1%eth0", "6/64:fe80:0:0:0", "6/48:fe80:0:0"],
+    ["2001:db8:1:2:3:4:1.2.3.4", "6/64:2001:db8:1:2", "6/48:2001:db8:1"],
+  ])("%s", (ip, narrow, wide) => {
+    expect(ipPrefixes(ip)).toEqual({ narrow, wide });
+  });
+
+  it.each(["unknown", "", "1.2.3", "999.1.1.1", "1:2:3:4:5:6:7:8:9", "1::2::3", "g::1"])("treats %j as its own bucket", (ip) => {
+    expect(ipPrefixes(ip)).toEqual({ narrow: `?:${ip}`, wide: `?:${ip}` });
+  });
+});
+
+describe("IP buckets", () => {
+  // Every IP key is a bare digest; and no key holds an IP or its prefix in any spelling (digests have no ':' or '.').
+  const noIpIn = async (ips: string[]) => {
+    const all = await keys();
+    for (const k of all.filter((k) => /^(code|verify)-(ip|net):/.test(k))) expect(k).toMatch(/^(code|verify)-(ip|net):[0-9a-f]{64}$/);
+    const text = all.join("\n");
+    for (const ip of ips) {
+      const { narrow, wide } = ipPrefixes(ip);
+      for (const part of [ip, narrow.slice(5), wide.slice(5)]) expect(text).not.toContain(part);
+    }
+  };
+
+  it("share one code bucket across an IPv6 /64, and store no part of the IP", async () => {
+    const ips = ["2001:db8:aaaa:bbbb::1", "2001:db8:aaaa:bbbb:ffff::2"];
+    for (let i = 0; i < 20; i++) expect((await start(`v6-${i}@example.com`, { ip: ips[i % 2] })).status).toBe(202);
+    expect((await start("v6-last@example.com", { ip: "2001:db8:aaaa:bbbb:1234::3" })).status).toBe(429);
+    expect((await start("v6-next@example.com", { ip: "2001:db8:aaaa:cccc::1" })).status).toBe(202);
+    await noIpIn([...ips, "2001:db8:aaaa:bbbb:1234::3", "2001:db8:aaaa:cccc::1"]);
+  });
+
+  it("share a wide code bucket across an IPv6 /48 (80 an hour)", async () => {
+    const ips: string[] = [];
+    for (let i = 0; i < 80; i++) {
+      const ip = `2001:db8:cafe:${(i + 1).toString(16)}::1`;
+      ips.push(ip);
+      expect((await start(`w${i}@example.com`, { ip })).status).toBe(202);
+    }
+    const blocked = await start("w-last@example.com", { ip: "2001:db8:cafe:ffff::1" });
+    expect(blocked.status).toBe(429);
+    expect(blocked.json.error).toBe("rate_limited");
+    expect((await start("w-other@example.com", { ip: "2001:db8:beef::1" })).status).toBe(202);
+    await noIpIn([...ips, "2001:db8:cafe:ffff::1", "2001:db8:beef::1"]);
+  });
+
+  it("share a wide code bucket across an IPv4 /24, and keep /32s apart", async () => {
+    for (let i = 0; i < 20; i++) await start(`a${i}@example.com`, { ip: "198.51.100.7" });
+    expect((await start("a-last@example.com", { ip: "198.51.100.7" })).status).toBe(429);
+    expect((await start("b@example.com", { ip: "198.51.100.8" })).status).toBe(202);
+    for (let i = 2; i < 61; i++) await start(`c${i}@example.com`, { ip: `198.51.100.${i + 10}` });
+    expect((await start("c-last@example.com", { ip: "198.51.100.250" })).status).toBe(429);
+    expect((await start("d@example.com", { ip: "198.51.101.1" })).status).toBe(202);
+    await noIpIn(["198.51.100.7", "198.51.100.250", "198.51.101.1"]);
+  });
+
+  it("share verify buckets across an IPv6 /64 (30 an hour) and /48 (120 an hour)", async () => {
+    const verify = (ip: string) => call("POST", "/v2/owners/verify", { ip, body: { email: "x@example.com", code: "000000" } });
+    for (let i = 0; i < 30; i++) expect((await verify(`2001:db8:9:1::${i + 1}`)).status).toBe(400);
+    expect((await verify("2001:db8:9:1::ff")).status).toBe(429);
+    for (let i = 2; i < 92; i++) expect((await verify(`2001:db8:9:${i}::1`)).status).toBe(400);
+    expect((await verify("2001:db8:9:ffff::1")).status).toBe(429);
+    expect((await verify("2001:db8:8::1")).status).toBe(400);
+    await noIpIn(["2001:db8:9:1::ff", "2001:db8:9:ffff::1"]);
+  });
+
+  it("key buckets by RATE_KEY_SECRET", async () => {
+    await start("s1@example.com", { ip: "203.0.113.9", env: { RATE_KEY_SECRET: "one" } });
+    await start("s2@example.com", { ip: "203.0.113.9", env: { RATE_KEY_SECRET: "two" } });
+    const ipKeys = (await keys()).filter((k) => k.startsWith("code-ip:"));
+    expect(new Set(ipKeys).size).toBe(2);
+  });
+
+  it("fall back to a fixed key without RATE_KEY_SECRET, warning without the IP", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const a = await start("f1@example.com", { ip: "203.0.113.10", env: { RATE_KEY_SECRET: undefined } });
+    const b = await start("f2@example.com", { ip: "203.0.113.10", env: { RATE_KEY_SECRET: "" } });
+    expect([a.status, b.status]).toEqual([202, 202]);
+    const ipKeys = (await keys()).filter((k) => k.startsWith("code-ip:"));
+    expect(new Set(ipKeys).size).toBe(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("203.0.113");
+    await noIpIn(["203.0.113.10"]);
   });
 });

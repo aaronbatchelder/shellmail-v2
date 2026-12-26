@@ -7,6 +7,8 @@ export interface Env {
   // Optional comma list of more domains (and their subdomains) refused as owner emails, besides DOMAIN.
   RESERVED_EMAIL_DOMAINS?: string;
   TRUSTED_AUTHSERV_ID: string;
+  // Worker secret keying the IP rate-limit buckets (HMAC). Optional only for local dev: hosted must set it.
+  RATE_KEY_SECRET?: string;
   MAILER_MODE: "resend" | "memory";
   RESEND_API_KEY?: string;
   // Most inboxes one retention run purges (1-200, default 200).

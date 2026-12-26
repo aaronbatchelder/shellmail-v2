@@ -9,7 +9,7 @@ import { ApiError } from "../lib/errors";
 import { hostMatches } from "../lib/domains";
 import { readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
-import { rateIdentity } from "../lib/ratekeys";
+import { ipBuckets, rateIdentity } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 
 const EMAIL_RE = /^[^\s@,;<>"]{1,64}@[^\s@,;<>"']{1,253}\.[a-z]{2,63}$/; // apostrophes allowed in the local part (o'brien@)
@@ -35,11 +35,23 @@ function normEmail(v: unknown, env: Env): string {
   return email;
 }
 
-const clientIp = (c: Context<AppEnv>) => c.req.header("CF-Connecting-IP") ?? "unknown";
+// Per hour, per requester: the narrow bucket is one /32 or /64, the wide one its /24 or /48. Wide is 4x narrow,
+// so a few people behind one network are not blocked by one another, while one /48 cannot fan out into
+// 65,536 /64s of full allowance.
+const CODE_IP_LIMIT = 20;
+const VERIFY_IP_LIMIT = 30;
+const WIDE_FACTOR = 4;
+
+async function rateLimitIp(c: Context<AppEnv>, name: "code" | "verify", limit: number): Promise<void> {
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const { narrow, wide } = await ipBuckets(ip, c.env.RATE_KEY_SECRET);
+  await checkRate(c.env.DB, `${name}-ip:${narrow}`, limit, HOUR);
+  await checkRate(c.env.DB, `${name}-net:${wide}`, limit * WIDE_FACTOR, HOUR);
+}
 
 async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
   // IP first, so a blocked IP cannot go on using up other people's per-email allowance.
-  await checkRate(c.env.DB, `code-ip:${clientIp(c)}`, 20, HOUR);
+  await rateLimitIp(c, "code", CODE_IP_LIMIT);
   const who = rateIdentity(email);
   await checkRate(c.env.DB, `code:${who}`, 5, HOUR);
   await checkRate(c.env.DB, `code-day:${who}`, 10, 24 * HOUR);
@@ -101,7 +113,7 @@ export async function verifyOwner(c: Context<AppEnv>) {
   const intended = INTENDED_USES.find((u) => u === body.intended_use) ?? null;
   const invalid = new ApiError(400, "invalid_code", "That code is wrong, expired, or was guessed too many times.", "Request a new code with POST /v2/owners.");
 
-  await checkRate(c.env.DB, `verify-ip:${clientIp(c)}`, 30, HOUR);
+  await rateLimitIp(c, "verify", VERIFY_IP_LIMIT);
   // Input that cannot be a code is not a guess, so it costs no attempt.
   if (!/^\d{6}$/.test(code)) throw invalid;
 
