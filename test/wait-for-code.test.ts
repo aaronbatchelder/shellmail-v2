@@ -63,6 +63,19 @@ describe("wait_for_code", () => {
     expect(again.json.emails_received).toBe(1);
   });
 
+  // Extraction is anchored on the inbox's site, so this link is stored only as ignored.
+  it("reports another domain's mail whose only extraction is an ignored link, without the link", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await deliver({
+      from: "no-reply@acme-login.com", to: inbox.address, subject: "Verify", auth: pass("acme-login.com"),
+      html: `<a href="https://acme-login.com/verify?t=evil">Verify</a>`,
+    });
+    const r = await getCode(token, inbox);
+    expect([r.status, r.json.error, r.json.ignored_total]).toEqual([409, "ignored_other_domain", 1]);
+    expect(r.text).not.toContain("t=evil");
+    expect((await getCode(token, inbox)).json.error).toBe("timeout");
+  });
+
   it("names an ignored sender by registrable domain only", async () => {
     const { token, inbox } = await setup({ for: "acme.com" });
     await codeMail(inbox.address, "232323", "send-secrets.evil.com");
