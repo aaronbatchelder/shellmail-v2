@@ -1,6 +1,6 @@
 // src/sentry.ts
-// Error reports to Sentry, off unless SENTRY_DSN is set. A report keeps only: error type, a scrubbed
-// message (scrubText), stack frames (file, function, line, column), mechanism, request method and origin and
+// Error reports to Sentry, off unless SENTRY_DSN is set. A report keeps only: error type, the message
+// (scrubbed by scrubText, and only for the few types in MESSAGE_TYPES; otherwise a constant), stack frames (file, function, line, column), mechanism, request method and origin and
 // path, and the transaction name, with every non-route path segment replaced by :param, SDK, release and
 // environment. Headers (Authorization),
 // cookies, bodies, query strings, user, IP, tags, extras, contexts, breadcrumbs and local variables are all
@@ -53,9 +53,20 @@ function templateUrl(u: string): string | undefined {
 
 const frame = (f: StackFrame): StackFrame => ({ filename: f.filename, function: f.function, lineno: f.lineno, colno: f.colno, in_app: f.in_app });
 
+// Error types whose messages the runtime writes about code (a property name, a bad date), not about data.
+// Every other type (Error, SyntaxError from JSON.parse, library errors) can quote input, so only its type
+// and a constant leave; the stack still shows where it happened. Our own constant messages are kept too.
+const MESSAGE_TYPES = new Set(["TypeError", "RangeError", "ReferenceError"]);
+const OWN_MESSAGE = /^inbound_transient_failure: [A-Za-z]{1,40}$/;
+const WITHHELD = "message withheld";
+const TYPE_NAME = /^[A-Za-z_$][\w$]{0,63}$/;
+
+const messageOf = (type: string | undefined, value: string): string =>
+  (type !== undefined && MESSAGE_TYPES.has(type)) || OWN_MESSAGE.test(value) ? scrubText(value) : WITHHELD;
+
 const exception = (e: Exception): Exception => ({
-  type: e.type,
-  value: e.value === undefined ? undefined : scrubText(e.value),
+  type: e.type === undefined ? undefined : TYPE_NAME.test(e.type) ? e.type : "Error",
+  value: e.value === undefined ? undefined : messageOf(e.type, e.value),
   mechanism: e.mechanism && { type: e.mechanism.type, handled: e.mechanism.handled },
   stacktrace: e.stacktrace && { frames: e.stacktrace.frames?.map(frame) },
 });

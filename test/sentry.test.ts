@@ -46,7 +46,7 @@ describe("scrubEvent", () => {
       level: "error",
       transaction: `GET /v2/inboxes/${INBOX}/code`,
       exception: {
-        values: [{ type: "Error", value: `boom for owner@example.com in ${INBOX}`, stacktrace: { frames: [{ filename: "index.js", function: "f", lineno: 1, vars: { token: SECRET }, context_line: BODY }] } }],
+        values: [{ type: "TypeError", value: `boom for owner@example.com in ${INBOX}`, stacktrace: { frames: [{ filename: "index.js", function: "f", lineno: 1, vars: { token: SECRET }, context_line: BODY }] } }],
       },
       request: {
         method: "GET",
@@ -68,9 +68,25 @@ describe("scrubEvent", () => {
     for (const s of FORBIDDEN) expect(text).not.toContain(s);
     expect(out).toMatchObject({
       transaction: "GET /v2/inboxes/:param/code",
-      exception: { values: [{ type: "Error", value: "boom for <email> in :id", stacktrace: { frames: [{ filename: "index.js", function: "f", lineno: 1 }] } }] },
+      exception: { values: [{ type: "TypeError", value: "boom for <email> in :id", stacktrace: { frames: [{ filename: "index.js", function: "f", lineno: 1 }] } }] },
       request: { method: "GET", url: "https://shellmail.test/v2/inboxes/:param/code" },
     });
+  });
+});
+
+describe("error messages", () => {
+  const valueOf = (type: string, value: string) => scrubEvent({ exception: { values: [{ type, value }] } } as unknown as Sentry.ErrorEvent).exception!.values![0]!;
+  it("keeps a scrubbed message only for error types whose messages describe code, not data", () => {
+    expect(valueOf("TypeError", "Cannot read properties of undefined (reading 'x')").value).toBe("Cannot read properties of undefined (reading 'x')");
+    expect(valueOf("RangeError", "Invalid time value").value).toBe("Invalid time value");
+    expect(valueOf("Error", "inbound_transient_failure: TypeError").value).toBe("inbound_transient_failure: TypeError");
+  });
+  it.each([
+    ["Error", "D1_ERROR: UNIQUE constraint failed for X_EVIL owner@example.com"],
+    ["SyntaxError", `Unexpected token 'X', "X_EVIL body" is not valid JSON`],
+    ["MyLibraryError", "X_EVIL"],
+  ])("sends only the type and a constant message for %s", (type, value) => {
+    expect(valueOf(type, value)).toEqual({ type, value: "message withheld", mechanism: undefined, stacktrace: undefined });
   });
 });
 
@@ -103,7 +119,7 @@ describe("a captured error", () => {
     freshSentryClient();
     const handler = Sentry.withSentry((env: Env) => ({ ...sentryOptions(env), transport: capture(sent) }), {
       async fetch(_request: Request, _env: Env, _ctx: ExecutionContext): Promise<Response> {
-        throw new Error("boom_sentry_test");
+        throw new TypeError("boom_sentry_test");
       },
     } satisfies ExportedHandler<Env>);
     const request = new Request(`https://shellmail.test/v2/inboxes/${INBOX}/code?${QUERY}`, {
@@ -166,7 +182,7 @@ describe("reporting", () => {
     sentryTest.transport = capture(sent);
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(memoryOutbox, "push").mockImplementation((mail) => {
-      throw new Error(`boom_${mail.to.split("@")[0]}`);
+      throw new TypeError(`boom_${mail.to.split("@")[0]}`);
     });
     const live = { ...env, SENTRY_DSN: DSN } as Env;
     const post = (email: string) => callWith("POST", "/v2/owners", { body: { email }, headers: { Authorization: `Bearer ${SECRET}` }, env: live });
