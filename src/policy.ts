@@ -61,6 +61,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "GET /api/mail/:id": FULL,
   "PATCH /api/mail/:id": FULL,
   "DELETE /api/mail/:id": FULL,
+  // Bounce and complaint events from the email provider. The handler checks the provider's signature.
+  "POST /internal/resend/events": { auth: "none" },
 };
 
 // The tools a client may offer for each profile, with the routes each one calls. GET /v2/me returns them, so

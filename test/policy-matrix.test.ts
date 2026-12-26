@@ -89,6 +89,7 @@ const MATRIX: Record<string, Row> = {
   "GET /v2/inboxes/:id/emails": agentRoute(OK, GONE, GONE),
   // A verified owner's token has no demo inbox; the unclaimed one sends to its own.
   "POST /v2/demo/send": agentRoute(GONE, GONE, [202]),
+  "POST /internal/resend/events": open([404, "not_found"]), // no RESEND_WEBHOOK_SECRET in tests
   ...Object.fromEntries(Object.keys(ROUTES).filter((k) => ROUTES[k]!.auth === "agent" && (ROUTES[k] as { minProfile: string }).minProfile === "full").map((k) => [k, fullRoute])),
 };
 
