@@ -65,6 +65,17 @@ describe("POST /v2/tokens with profile full", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens WHERE profile = 'full'").first<{ n: number }>())!.n).toBe(2);
   });
 
+  it("refuses demo and the local parts of DEMO_FROM and MAIL_FROM, read when the request arrives", async () => {
+    const { owner_key } = await fullOwner();
+    const as = (address: string, vars: object = {}) => call("POST", "/v2/tokens", { token: owner_key, body: { profile: "full", address }, env: vars as never });
+    expect((await as("demo")).json.error).toBe("invalid_address");
+    const vars = { DEMO_FROM: "Try-Bot@shellmail.test", MAIL_FROM: "ShellMail <Codes.Sender@shellmail.test>" };
+    expect((await as("try-bot", vars)).json.error).toBe("invalid_address");
+    expect((await as("codes.sender", vars)).json.error).toBe("invalid_address");
+    // Without those settings the same names are ordinary.
+    expect((await as("try-bot")).status).toBe(201);
+  });
+
   it("caps the quota of a new Full token at 10", async () => {
     const { owner_key } = await fullOwner();
     expect((await create(owner_key, { profile: "full", send_quota_daily: 50 })).json).toMatchObject({ error: "invalid_quota", max: 10 });

@@ -10,6 +10,8 @@ import { isoIn, nowIso } from "../lib/time";
 import { purgeInbox } from "../purge";
 import { NEW_FULL_QUOTA, fullTokenMinAgeDays, quotaCap } from "../outbound";
 import { mergeSettings, readSettings } from "../settings";
+import { demoSender, ownerSender } from "../start";
+import type { Env } from "../env";
 
 function ownerId(c: Context<AppEnv>): string {
   const p = c.get("principal");
@@ -26,7 +28,7 @@ const LOCAL_PART = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 // Role and service names (RFC 2142 and common practice), and names that would pass for ShellMail itself.
 export const RESERVED_LOCAL_PARTS = new Set([
   "abuse", "account", "accounts", "admin", "administrator", "alerts", "api", "auth", "billing", "bounce", "bounces",
-  "careers", "compliance", "contact", "daemon", "dmarc", "dkim", "email", "ftp", "help", "hostmaster", "hr", "imap",
+  "careers", "compliance", "contact", "daemon", "demo", "dmarc", "dkim", "email", "ftp", "help", "hostmaster", "hr", "imap",
   "info", "invoice", "invoices", "jobs", "legal", "login", "mail", "mailer-daemon", "marketing", "news", "newsletter",
   "no-reply", "nobody", "noc", "noreply", "notifications", "notify", "null", "oauth", "official", "ops", "owner",
   "owners", "payment", "payments", "pop", "postmaster", "press", "privacy", "root", "sales", "security", "shellmail",
@@ -34,10 +36,16 @@ export const RESERVED_LOCAL_PARTS = new Set([
   "verification", "webmaster", "www",
 ]);
 
-function localPartOf(value: unknown): string | null {
+// The addresses this server sends from (DEMO_FROM, MAIL_FROM) are reserved too, read per request so a
+// changed setting takes effect at once. Their local parts are reserved whatever domain they are on.
+function senderLocalParts(env: Env): Set<string> {
+  return new Set([demoSender(env), ownerSender(env)].map((a) => a.slice(0, a.lastIndexOf("@"))));
+}
+
+function localPartOf(value: unknown, env: Env): string | null {
   if (value === undefined || value === null || value === "auto") return null;
   const local = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (!LOCAL_PART.test(local) || local.includes("..") || RESERVED_LOCAL_PARTS.has(local)) {
+  if (!LOCAL_PART.test(local) || local.includes("..") || RESERVED_LOCAL_PARTS.has(local) || senderLocalParts(env).has(local)) {
     throw new ApiError(400, "invalid_address", "`address` must be a name like my-agent (letters, digits, . - _), or \"auto\".", "Pick another name, or send \"auto\" for a random one.", { field: "address" });
   }
   return local;
@@ -73,7 +81,7 @@ export async function createToken(c: Context<AppEnv>) {
   const label = typeof body.label === "string" ? body.label.slice(0, 64) : null;
   const owner = ownerId(c);
   // Checked before anything is spent: a refused Full request uses no hourly allowance.
-  const local = profile === "full" ? localPartOf(body.address) : null;
+  const local = profile === "full" ? localPartOf(body.address, c.env) : null;
   const quota = profile === "full" ? quotaOf(body.send_quota_daily, NEW_FULL_QUOTA) : null;
   if (profile === "full" && !(await mayCreateFull(c, owner))) {
     throw new ApiError(403, "full_not_enabled", "Full tokens (reading and sending) are not enabled for this account yet.", "Use a sandbox token, or ask the operator of this ShellMail server to enable Full tokens.");
