@@ -8,6 +8,7 @@
 // Only candidates within SCORE_MARGIN of the best are returned, at most MAX_CODES.
 import { maskDecoys } from "./decoys";
 import { LOCAL_COPULA, LOCAL_KEYWORDS, narrow } from "./keywords";
+import { otherMeanings } from "./meanings";
 
 const BODY_LIMIT = 32_768; // characters of the body scanned: codes come early, and this bounds CPU
 const MIN_LENGTH = 4;
@@ -121,6 +122,8 @@ const MAX_SUBJECT_CHARS = 1000;
 export function extractCodes(subject: string, body: string): string[] {
   const best = new Map<string, number>(); // value -> score, in order of first appearance
   let subjectHasKeyword = false;
+  // Cut as `scan` cuts them.
+  const otherMeaning = otherMeanings(subject.slice(0, MAX_SUBJECT_CHARS), body.slice(0, BODY_LIMIT));
   const scan = (input: string, isSubject: boolean) => {
     const limit = isSubject ? MAX_SUBJECT_CHARS : BODY_LIMIT;
     // Composed accents, so keywords match however the mail encodes them; non-breaking and other spaces as spaces.
@@ -157,7 +160,7 @@ export function extractCodes(subject: string, body: string): string[] {
         keywordReaches(masked, keywords, at, ownLine) ||
         (USE_BEFORE.test(before) && USE_AFTER.test(after)) ||
         (!isSubject && subjectHasKeyword && ownLine);
-      if (!qualified) continue;
+      if (!qualified || otherMeaning(value, text, at, end)) continue;
       const score =
         (isSubject ? SCORE.subject : 0) +
         (stated ? SCORE.stated : 0) +
