@@ -20,6 +20,7 @@ Mail reaches staging only through exact-address Email Routing rules; the zone's 
 | Unknown address routed to staging | SMTP `555 5.7.1 Address not accepted` (setReject is a permanent 5xx) |
 | 60-second `wait_for_code` on an empty inbox | `504 timeout` after 60.2s, no errors |
 | Worker logs on successful deliveries | Empty (no content) |
+| Owner signup through Resend (from `noreply@shellmail.ai`) | Code arrived in Gmail's inbox; verify returned owner key and Sandbox token; token created an inbox; audit shows `owner.signup`; reusing the code fails with `invalid_code` |
 
 ## Findings to act on
 
@@ -32,4 +33,3 @@ Mail reaches staging only through exact-address Email Routing rules; the zone's 
 - A thrown handler (`InboxBusy`) giving the sender a 4xx: needs 100+ unverified messages to one inbox; not run to avoid flooding from a residential IP.
 - `setReject` after `message.raw` has been read (500 unverified held).
 - Hourly retention cron firing on staging (first run at :17).
-- Owner signup end to end through Resend (needs a real address and the owner to relay the code).
