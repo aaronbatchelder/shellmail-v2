@@ -263,3 +263,28 @@ describe("M-2: Turnstile answers must be for this page", () => {
     expect(verify.mock.calls[1]![3]).toMatchObject({ action: "go-approve" });
   });
 });
+
+describe("M-6: a long-poll writes no rate row", () => {
+  it("counts wait=0 polls and answers that return at once, not pending long-polls", async () => {
+    const { clock } = await import("../src/lib/http");
+    const real = { ...clock };
+    let now = 0;
+    clock.now = () => now;
+    clock.sleep = async (ms) => { now += ms; };
+    const rows = () => env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key LIKE 'poll:%'").first<number>("n");
+    try {
+      const s = (await start()).json;
+      for (let i = 0; i < 3; i++) await call("POST", "/v2/start/poll", { body: { session_secret: s.session_secret, wait: 10 } });
+      expect(await rows()).toBe(0);
+      await poll(s.session_secret);
+      expect(await rows()).toBe(1);
+      await page("POST", goPath(s.verify_url), { email: "h@example.com" });
+      await approve(linkPath("h@example.com"));
+      // Approved: a long-poll returns at once, so it counts.
+      await call("POST", "/v2/start/poll", { body: { session_secret: s.session_secret, wait: 10 } });
+      expect(await rows()).toBe(2);
+    } finally {
+      Object.assign(clock, real);
+    }
+  });
+});

@@ -185,7 +185,9 @@ export async function pollSession(c: Context<AppEnv>) {
   const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client, email FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
   let s = await lookup.first<SessionRow>();
   if (!s) throw sessionGone("session_expired");
-  await checkRate(c.env.DB, `poll:${s.id}`, POLLS_PER_MINUTE, 60_000);
+  // Only polls that answer at once are counted: a pending long-poll holds its request for at least one poll
+  // interval, so it limits itself, and a row per long-poll would only fill rate_events.
+  if (waitS === 0 || s.status !== "pending") await checkRate(c.env.DB, `poll:${s.id}`, POLLS_PER_MINUTE, 60_000);
 
   const started = clock.now();
   const deadline = started + waitS * 1000;
