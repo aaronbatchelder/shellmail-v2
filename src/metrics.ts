@@ -61,6 +61,12 @@ export const EVENTS = {
     reader_tokens: COUNT_BUCKETS,
     full_tokens: COUNT_BUCKETS,
   },
+  // Phase 2 (v1 adapter, Outbound). Labels are closed lists, like the rest.
+  token_auth_failed: { prefix: ["sm", "sma", "smo", "other"] },
+  v1_send: { result: ["sent", "failed", "quota", "owner_cap", "global_cap", "burst", "suspended", "disabled"], reply: BOOL },
+  provider_event: { type: ["bounced", "bounced_soft", "complained", "ignored"], suspended: BOOL },
+  v1_webhook: { kind: ["json", "slack", "discord"], result: ["delivered", "http_error", "redirect", "network_error"] },
+  v1_recover: { result: ["reissued", "no_match", "reserved_email"] },
 } as const;
 
 // A count: a non-negative integer, at most MAX_COUNT.

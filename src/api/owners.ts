@@ -8,40 +8,24 @@ import { getMailer, type Mailer } from "../mailer";
 import { track } from "../metrics";
 import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
-import { hostMatches, isValidHost } from "../lib/domains";
+import { ownerEmailProblem } from "../lib/owner-email";
 import { readBody } from "../lib/http";
 import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
 import { emailRateKey, ipBuckets, rateKeySecret } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 
-// ASCII only: a mail system may fold Unicode look-alikes (fullwidth letters, long s, soft hyphen, zero-width
-// space, the ideographic full stop) into another domain, ours included, after this check has passed.
-// The local part is RFC 5322 atext and dots, apostrophes allowed (o'brien@), without '%' (old source routing).
-// No comments, quotes, brackets or address literals anywhere.
-const LOCAL_RE = /^[a-z0-9!#$&'*+\-./=?^_`{|}~]{1,64}$/;
 const INTENDED_USES = ["codes", "reading", "sending"] as const;
 type Purpose = "signup" | "recover";
 // The 6-digit codes verify reads. Magic links (purpose 'link', src/api/go.ts) share the table but not this path.
 const CODE_PURPOSES = "purpose IN ('signup', 'recover')";
 
-// Special-use and private TLDs (RFC 2606, 6761, 6762, 7686; ICANN's .internal) and .arpa: no public mailbox.
-const RESERVED_TLDS = ["invalid", "test", "example", "localhost", "local", "onion", "internal", "arpa"];
-
-// Our own inboxes can receive the code mail, so an agent could sign itself up as a new owner with one.
-function reservedEmailDomain(domain: string, env: Env): boolean {
-  if (RESERVED_TLDS.includes(domain.slice(domain.lastIndexOf(".") + 1))) return true;
-  const extra = (env.RESERVED_EMAIL_DOMAINS ?? "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
-  return [env.DOMAIN, env.TRY_DOMAIN?.trim().toLowerCase(), ...extra].some((d) => d && hostMatches(domain, d));
-}
-
 export function normEmail(v: unknown, env: Env): string {
   const email = typeof v === "string" ? v.trim().toLowerCase() : "";
-  const at = email.lastIndexOf("@");
-  const domain = email.slice(at + 1);
-  if (at < 1 || !LOCAL_RE.test(email.slice(0, at)) || !isValidHost(domain)) {
+  const problem = ownerEmailProblem(email, env);
+  if (problem === "invalid") {
     throw new ApiError(400, "invalid_email", "That is not a valid email address.", "Send {\"email\": \"you@example.com\"}.");
   }
-  if (reservedEmailDomain(domain, env)) {
+  if (problem === "reserved") {
     throw new ApiError(400, "invalid_email", "Use your own email, not a ShellMail address.", "Sign up with an address a person reads, like you@yourcompany.com.");
   }
   return email;
@@ -188,7 +172,8 @@ export async function verifyOwner(c: Context<AppEnv>) {
   const existing = await ownerIdFor(c.env.DB, email);
 
   if (existing) {
-    await c.env.DB.prepare("UPDATE owners SET owner_key_hash = ? WHERE id = ?").bind(ownerKeyHash, existing).run();
+    // A migrated v1 owner proves the email here for the first time.
+    await c.env.DB.prepare("UPDATE owners SET owner_key_hash = ?, email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?").bind(ownerKeyHash, now, existing).run();
     await audit(c.env.DB, { ownerId: existing, action: "owner.recover", result: "ok" });
     return c.json({ owner_key: ownerKey, message: "New owner key issued. The old one no longer works. Agent tokens are unchanged." });
   }

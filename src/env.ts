@@ -24,6 +24,16 @@ export interface Env {
   RATE_KEY_SECRET?: string;
   MAILER_MODE: "resend" | "memory";
   RESEND_API_KEY?: string;
+  // Signing secret (whsec_...) of the Resend webhook that reports bounces and complaints. Unset: the
+  // endpoint answers 404 and no token is ever suspended automatically.
+  RESEND_WEBHOOK_SECRET?: string;
+  // Outbound (src/outbound.ts). "on" refuses every send (kill switch).
+  SEND_DISABLED?: string;
+  // Most sends in any 24 hours by all of one owner's tokens (default 200), and by the whole service (default 500).
+  SEND_OWNER_DAILY_CAP?: string;
+  SEND_GLOBAL_DAILY_CAP?: string;
+  // Who may create new Full tokens: "operator" (default; owners.full_tokens_allowed) or "age:N" (also owners N+ days old).
+  FULL_TOKEN_POLICY?: string;
   // Most inboxes one retention run purges (1-200, default 200).
   RETENTION_MAX_INBOXES?: string;
   // Workers Analytics Engine dataset for product counters (src/metrics.ts). Optional.

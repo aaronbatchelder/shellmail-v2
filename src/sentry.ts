@@ -72,7 +72,7 @@ const exception = (e: Exception): Exception => ({
 });
 
 // The retention steps (src/retention.ts), the only tag value an event may carry.
-export const RETENTION_STEPS = ["owner_codes", "rate_events", "audit", "unclaimed", "start_sessions", "inboxes"] as const;
+export const RETENTION_STEPS = ["owner_codes", "rate_events", "audit", "unclaimed", "start_sessions", "messages", "sent", "v1_deletions", "inboxes"] as const;
 export type RetentionStep = (typeof RETENTION_STEPS)[number];
 const stepTag = (tags: Event["tags"]) => {
   const step = tags?.step;
