@@ -101,6 +101,19 @@ describe("PATCH /v2/tokens/:id", () => {
     expect(JSON.parse(audit!.detail_json)).toEqual({ changed: ["profile", "label"] });
   });
 
+  it("raises to Full only while the owner may still create Full tokens", async () => {
+    const { a, owner_key } = await ownerOfMigrated();
+    const patch = (body: object) => call("PATCH", `/v2/tokens/${a.tokenId}`, { token: owner_key, body });
+    expect((await patch({ profile: "sandbox" })).status).toBe(200);
+    await env.DB.prepare("UPDATE owners SET full_tokens_allowed = 0 WHERE id = ?").bind(a.ownerId).run();
+    const r = await patch({ profile: "full" });
+    expect(r.status).toBe(403);
+    expect(r.json.error).toBe("full_not_enabled");
+    expect(await me(a.token)).toMatchObject({ profile: "sandbox" });
+    // Lowering, labels and quotas need no opt-in.
+    expect((await patch({ label: "x", profile: "sandbox" })).status).toBe(200);
+  });
+
   it("keeps a quota within the token's plan, and refuses Full for a token without an address", async () => {
     const { a, owner_key } = await ownerOfMigrated("reef");
     const patch = (id: string, body: object) => call("PATCH", `/v2/tokens/${id}`, { token: owner_key, body });

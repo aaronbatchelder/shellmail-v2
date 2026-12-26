@@ -172,6 +172,10 @@ export async function updateToken(c: Context<AppEnv>) {
       if (body.profile === "full" && t.addresses === 0) {
         throw new ApiError(409, "needs_address", "A full token needs a persistent address, and this token has none.", "Create a new token with POST /v2/tokens {\"profile\": \"full\"}.");
       }
+      // Raising to Full is creating a Full token as far as the opt-in goes: it is re-checked every time.
+      if (body.profile === "full" && !(await mayCreateFull(c, owner))) {
+        throw new ApiError(403, "full_not_enabled", "Full tokens (reading and sending) are not enabled for this account yet.", "Keep this token on Sandbox, or ask the operator of this ShellMail server to enable Full tokens.");
+      }
       sets.push("profile = ?");
       binds.push(body.profile);
     } else if (key === "send_quota_daily") {
@@ -183,7 +187,9 @@ export async function updateToken(c: Context<AppEnv>) {
   }
   if (!sets.length) throw new ApiError(400, "nothing_to_update", "Send label, profile or send_quota_daily.", "Send at least one field.");
   // v2_changed_at: the migration's delta run must not undo an owner's change.
-  await c.env.DB.prepare(`UPDATE tokens SET ${sets.join(", ")}, v2_changed_at = ? WHERE id = ? AND owner_id = ?`).bind(...binds, nowIso(), id, owner).run();
+  // revoked_at IS NULL again here: a token revoked since the SELECT above stays as it was.
+  const res = await c.env.DB.prepare(`UPDATE tokens SET ${sets.join(", ")}, v2_changed_at = ? WHERE id = ? AND owner_id = ? AND revoked_at IS NULL`).bind(...binds, nowIso(), id, owner).run();
+  if (!res.meta.changes) throw new ApiError(404, "not_found", "No active token with that id.", "List tokens with GET /v2/tokens.");
   c.set("auditDetail", { changed: Object.keys(body) });
   const row = await c.env.DB.prepare("SELECT id, label, profile, send_quota_daily FROM tokens WHERE id = ?").bind(id).first();
   return c.json({ token: row });
