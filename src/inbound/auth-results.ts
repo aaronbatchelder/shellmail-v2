@@ -194,6 +194,7 @@ export interface Delivery {
   fromDomain: string | null;
   headers: Headers;
   recipient: string; // the inbox's address, in lower case
+  receivedAt: Date;
 }
 
 export interface Verdict {
@@ -219,6 +220,12 @@ const UNBOUND: Verdict = { verified: false, reason: "recipient_unbound" };
 // Of two, a signature covers one and a reader may show the other.
 const repeatsHeader = (headers: Headers) => ["from", "to", "subject", "date"].some((name) => headers.filter((h) => h.key === name).length > 1);
 
+// x= is in seconds. One that can't be read counts as past.
+function expired(t: Signature, at: Date): boolean {
+  const x = t.get("x");
+  return x !== undefined && !(/^\d+$/.test(x) && Number(x) * 1000 >= at.getTime());
+}
+
 export function verifySender(a: AuthResults, m: Delivery): Verdict {
   if (!a.trusted || !m.fromDomain || repeatsHeader(m.headers)) return UNVERIFIED;
   const from = m.fromDomain.toLowerCase();
@@ -231,7 +238,7 @@ export function verifySender(a: AuthResults, m: Delivery): Verdict {
       .map((p) => pinned(p, all))
       .filter((t) => t !== null)
       // With l=, anything may have been added below the signed part of the body.
-      .filter((t) => !t.has("l"))
+      .filter((t) => !t.has("l") && !expired(t, m.receivedAt))
       .filter((t) => signs(t, "from"));
     if (!usable.length) return UNVERIFIED;
     const toSigned = usable.filter((t) => signs(t, "to"));

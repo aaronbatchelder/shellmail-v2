@@ -6,6 +6,9 @@ const H = (key: string, value: string) => ({ key, value });
 const TO = "x7k2m9qpfa@shellmail.test";
 const B = "HvX5bzy6Qm1rT0u+9aL/4Ck2dNfZp8sWqYe3GhJ7VbXc=";
 
+const RECEIVED = new Date("2026-12-25T10:00:00.000Z");
+const SECONDS = RECEIVED.getTime() / 1000;
+
 const AR = (results = "dkim=pass header.d=gmail.com header.s=20260707 header.b=HvX5bzy6") =>
   H(
     "authentication-results",
@@ -21,7 +24,7 @@ const SIG = (o?: Record<string, string | null>) => H("dkim-signature", tags(o));
 
 const MESSAGE = [H("from", "A Person <a@gmail.com>"), H("to", `<${TO}>`), H("subject", "Code"), H("date", "Fri, 25 Dec 2026 10:00:00 +0000")];
 
-const judge = (headers: { key: string; value: string }[]) => verifySender(readAuthResults(headers, "mx.test"), { fromDomain: "gmail.com", headers, recipient: TO });
+const judge = (headers: { key: string; value: string }[]) => verifySender(readAuthResults(headers, "mx.test"), { fromDomain: "gmail.com", headers, recipient: TO, receivedAt: RECEIVED });
 const verified = (headers: { key: string; value: string }[]) => judge(headers).verified;
 
 describe("signature pinning", () => {
@@ -122,5 +125,16 @@ describe("repeated headers", () => {
     const twice = [...MESSAGE, MESSAGE.find((h) => h.key === key)!];
     expect(judge([AR(), SIG(), ...twice])).toEqual({ verified: false });
     expect(judge([spfOnly, ...twice])).toEqual({ verified: false });
+  });
+});
+
+describe("signature expiry", () => {
+  it("verifies before x=, and at it", () => {
+    expect(verified([AR(), SIG({ x: String(SECONDS + 3600) }), ...MESSAGE])).toBe(true);
+    expect(verified([AR(), SIG({ x: String(SECONDS) }), ...MESSAGE])).toBe(true);
+  });
+
+  it.each([String(SECONDS - 1), "", "soon", "-1", "1e12"])("is unverified with x=%s", (x) => {
+    expect(judge([AR(), SIG({ x }), ...MESSAGE])).toEqual({ verified: false });
   });
 });

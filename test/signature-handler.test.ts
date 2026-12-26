@@ -60,6 +60,16 @@ describe("repeated headers", () => {
   });
 });
 
+describe("expired signature", () => {
+  it("is withheld when x= is before the time of receipt", async () => {
+    const { token, create } = await setup();
+    const inbox = await create();
+    const expired = Math.floor(Date.now() / 1000) - 60;
+    await deliverRaw(inbox.address, genuine(inbox.address).replace("h=from:to:subject:date;", `h=from:to:subject:date; x=${expired};`));
+    await expectWithheld(token, inbox);
+  });
+});
+
 describe("replayed mail", () => {
   it("is withheld from another inbox than the one it was addressed to", async () => {
     const { token, create } = await setup();
