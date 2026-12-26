@@ -3,7 +3,7 @@
 import type { Env } from "./env";
 import { HOUR } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
-import { track } from "./metrics";
+import { track, type Values } from "./metrics";
 import { purgeInbox } from "./purge";
 import { readSettings } from "./settings";
 
@@ -26,6 +26,18 @@ export interface RetentionSummary {
   codes_deleted: number;
   rate_events_deleted: number;
   audit_deleted: number;
+}
+
+// The values recorded for a run, picked by name, so a field added to RetentionSummary later can't make the
+// point fall outside the vocabulary and be dropped. To record a new field, append it to VALUES.retention_run too.
+export function retentionValues(s: RetentionSummary): Values<"retention_run"> {
+  return {
+    inboxes_purged: s.inboxes_purged,
+    inboxes_failed: s.inboxes_failed,
+    codes_deleted: s.codes_deleted,
+    rate_events_deleted: s.rate_events_deleted,
+    audit_deleted: s.audit_deleted,
+  };
 }
 
 const errorName = (error: unknown) => (error instanceof Error ? error.name : typeof error);
@@ -162,6 +174,6 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
   await step("inboxes", () => purgeInboxes(env, start + budgetMs, summary));
 
   console.log("retention_run", JSON.stringify(summary));
-  track(env, "retention_run", { had_failures: summary.inboxes_failed > 0 }, summary);
+  track(env, "retention_run", { had_failures: summary.inboxes_failed > 0 }, retentionValues(summary));
   return summary;
 }

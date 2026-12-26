@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
-import { runRetention } from "../src/retention";
+import { VALUES, metricsSink, toDataPoint } from "../src/metrics";
+import { retentionValues, runRetention } from "../src/retention";
 import { call, signup } from "./helpers";
 import { captureMetrics } from "./metrics-helpers";
 
@@ -17,4 +18,25 @@ it("records each retention run with its counts", async () => {
   expect(m.points).toEqual([
     { event: "retention_run", dims: ["false"], doubles: [1, s.inboxes_purged, s.inboxes_failed, s.codes_deleted, s.rate_events_deleted, s.audit_deleted] },
   ]);
+});
+
+it("writes a retention point the vocabulary accepts, never a rejected one", async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const write = vi.spyOn(metricsSink, "write").mockImplementation(() => {});
+  await runRetention(env);
+  expect(warn.mock.calls.map((c) => c[0])).not.toContain("metrics_rejected");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0]![1].indexes).toEqual(["retention_run"]);
+});
+
+it("keeps recording if RetentionSummary gains a field: values are picked by name", () => {
+  const summary = { inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 2, rate_events_deleted: 3, audit_deleted: 4, some_new_count: 9 };
+  const values = retentionValues(summary);
+  expect(Object.keys(values)).toEqual(Object.keys(VALUES.retention_run));
+  expect(toDataPoint("retention_run", { had_failures: false }, values)).toEqual({
+    indexes: ["retention_run"],
+    blobs: ["retention_run", "false"],
+    doubles: [1, 1, 0, 2, 3, 4],
+  });
 });
