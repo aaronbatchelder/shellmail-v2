@@ -121,7 +121,7 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 
 **Forwarded mail:** mail from a registered forwarder is checked for the owner's own signature. The owner's added note is marked as owner instructions only when verified; the forwarded content is always untrusted. High-risk owner instructions can still require confirmation through a separate channel (Correspondent release).
 
-**Inbound limits:** each inbox holds at most 500 messages and accepts at most 100 an hour; beyond that mail is rejected permanently with the same generic text.
+**Inbound limits** (per inbox, one indexed count per delivery): at 2,000 held messages, or 300 verified messages in the last hour, all further mail is deferred (temporary failure, the sender retries). An inbox with an expiry permanently rejects unverified mail once it holds 500 unverified messages (generic text). More than 100 unverified messages in an hour defers further unverified mail. Verified mail is never rejected permanently.
 
 **Retention:** an hourly cron deletes expired inboxes with their D1 rows and R2 objects. Bodies are kept for the inbox's lifetime unless the owner chooses discard-after-extraction.
 
