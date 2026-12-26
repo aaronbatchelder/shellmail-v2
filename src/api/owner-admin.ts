@@ -4,7 +4,8 @@ import type { AppEnv } from "./app";
 import { newId, newSecret, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
 import { readBody } from "../lib/http";
-import { nowIso } from "../lib/time";
+import { isoIn, nowIso } from "../lib/time";
+import { purgeInbox } from "../purge";
 import { mergeSettings, readSettings } from "../settings";
 
 function ownerId(c: Context<AppEnv>): string {
@@ -38,13 +39,71 @@ export async function listTokens(c: Context<AppEnv>) {
   return c.json({ tokens: rows.results });
 }
 
+// How long a revoked token's `keep` inboxes go on living, so that none lives forever unused.
+const ORPHANED_KEEP_MS = 7 * 24 * 3_600_000;
+
 export async function revokeToken(c: Context<AppEnv>) {
-  const res = await c.env.DB
-    .prepare("UPDATE tokens SET revoked_at = ? WHERE id = ? AND owner_id = ? AND revoked_at IS NULL")
-    .bind(nowIso(), c.req.param("id"), ownerId(c))
-    .run();
-  if (!res.meta.changes) throw new ApiError(404, "not_found", "No active token with that id.", "List tokens with GET /v2/tokens.");
-  return c.json({ revoked: true });
+  const id = c.req.param("id")!;
+  const owner = ownerId(c);
+  const expiresAt = isoIn(ORPHANED_KEEP_MS);
+  // One batch, so the token is never revoked with its inboxes left to live forever.
+  const [revoked, orphaned] = await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE id = ? AND owner_id = ? AND revoked_at IS NULL").bind(nowIso(), id, owner),
+    // An inbox another live token can still use is left alone.
+    c.env.DB
+      .prepare(
+        "UPDATE inboxes SET expires_at = ?1 WHERE owner_id = ?2 AND deleted_at IS NULL AND keep = 1 " +
+          "AND (created_by_token = ?3 OR assigned_token = ?3) AND (expires_at IS NULL OR expires_at > ?1) " +
+          "AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.id IN (inboxes.created_by_token, inboxes.assigned_token) AND t.revoked_at IS NULL)",
+      )
+      .bind(expiresAt, owner, id),
+  ]);
+  if (!revoked!.meta.changes) throw new ApiError(404, "not_found", "No active token with that id.", "List tokens with GET /v2/tokens.");
+  const expiring = orphaned!.meta.changes;
+  if (!expiring) return c.json({ revoked: true, kept_inboxes_expiring: 0 });
+  c.set("auditDetail", { kept_inboxes_expiring: expiring, expires_at: expiresAt });
+  return c.json({
+    revoked: true,
+    kept_inboxes_expiring: expiring,
+    kept_inboxes_expire_at: expiresAt,
+    message: `This token's ${expiring} persistent inbox(es) will expire in 7 days. Delete them sooner with DELETE /v2/owner/inboxes/{id}.`,
+  });
+}
+
+const OWNER_INBOX_LIMIT = 500;
+
+interface OwnerInboxRow {
+  inbox_id: string;
+  address: string;
+  created_at: string;
+  expires_at: string | null;
+  keep: number;
+  created_by_token: string | null;
+  assigned_token: string | null;
+  message_count: number;
+}
+
+export async function listOwnerInboxes(c: Context<AppEnv>) {
+  const rows = await c.env.DB
+    .prepare(
+      "SELECT id AS inbox_id, address, created_at, expires_at, keep, created_by_token, assigned_token, " +
+        "(SELECT COUNT(*) FROM messages m WHERE m.inbox_id = inboxes.id) AS message_count " +
+        "FROM inboxes WHERE owner_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
+    )
+    .bind(ownerId(c), nowIso(), OWNER_INBOX_LIMIT)
+    .all<OwnerInboxRow>();
+  return c.json({ inboxes: rows.results.map((r) => ({ ...r, keep: r.keep === 1 })) });
+}
+
+// Expired inboxes that are not yet purged can be deleted too.
+export async function deleteOwnerInbox(c: Context<AppEnv>) {
+  const row = await c.env.DB
+    .prepare("SELECT id FROM inboxes WHERE id = ? AND owner_id = ? AND deleted_at IS NULL")
+    .bind(c.req.param("id"), ownerId(c))
+    .first<{ id: string }>();
+  if (!row) throw new ApiError(404, "not_found", "No inbox with that id.", "List inboxes with GET /v2/owner/inboxes.");
+  await purgeInbox(c.env, row.id);
+  return c.json({ deleted: true });
 }
 
 export async function updateSettings(c: Context<AppEnv>) {

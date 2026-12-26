@@ -44,6 +44,8 @@ const MATRIX: Record<string, Row> = {
   "GET /v2/tokens": ownerRoute(OK, OK),
   "DELETE /v2/tokens/:id": ownerRoute(OK, GONE),
   "PUT /v2/settings": ownerRoute(OK, OK),
+  "GET /v2/owner/inboxes": ownerRoute(OK, OK),
+  "DELETE /v2/owner/inboxes/:id": ownerRoute(OK, GONE),
   "GET /v2/audit": ownerRoute(OK, OK),
   "GET /v2/emails/:id/raw": ownerRoute(OK, GONE),
   "POST /v2/inboxes": agentRoute(CREATED, CREATED),
@@ -87,6 +89,7 @@ async function world() {
   const ids: Record<string, string> = {
     "/v2/tokens/:id": spare.id,
     "/v2/emails/:id/raw": email!.id,
+    "/v2/owner/inboxes/:id": inbox.inbox_id,
     "/v2/inboxes/:id": inbox.inbox_id,
     "/v2/inboxes/:id/code": inbox.inbox_id,
     "/v2/inboxes/:id/emails": inbox.inbox_id,

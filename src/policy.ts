@@ -18,6 +18,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "GET /v2/tokens": { auth: "owner" },
   "DELETE /v2/tokens/:id": { auth: "owner" },
   "PUT /v2/settings": { auth: "owner" },
+  "GET /v2/owner/inboxes": { auth: "owner" },
+  "DELETE /v2/owner/inboxes/:id": { auth: "owner" },
   "GET /v2/audit": { auth: "owner" },
   "GET /v2/emails/:id/raw": { auth: "owner" },
   "POST /v2/inboxes": { auth: "agent", minProfile: "sandbox" },
