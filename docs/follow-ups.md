@@ -35,3 +35,9 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - Site links: Features, API, CLI, Status (`/health`), Documentation (`llms.txt`), TypeScript SDK, MCP Server, ClawHub skill, GitHub (v1 repo). Each needs a v2 equivalent at cutover.
 - Privacy and Terms links on shellmail.ai currently point to `#`. Real pages are needed before launch (the LLC should own them).
 - npm packages are published by the `shellmail` npm account; publishing 2.0.0 needs the owner's access.
+
+## Owner signup gate (proposal 5.1)
+- Rate-limit identity folds Gmail dots and `+tag`s, but owners are still keyed by the address as written, so one mailbox can hold several owner accounts (`ab@gmail.com`, `a.b@gmail.com`). Decide whether signup should refuse a second owner with the same identity.
+- The owner-mail budget is one global bucket: one requester spread over many /48s (or many IPv4 /24s) can still use it up and lock out real signups for up to a day. That is the intended trade (a busy 503 instead of a Resend bill or block); the device flow and Turnstile (proposal 5.3) are the real fix. Watch for `mailer_busy` in logs.
+- Rate-limit order: each passing check records its event before the next check runs, so a request refused by a later check (wide IP bucket, per-email, mail budget, live-token cap) still spends the earlier ones. Same as before this change; tighten only if it matters.
+- Still open from 5.1's neighbours: `verifyOwner` on an existing email rotates the owner key (recovery semantics), and retention never purges `owners` rows.

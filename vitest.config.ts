@@ -14,6 +14,7 @@ export default defineConfig(async () => {
             MAILER_MODE: "memory",
             DOMAIN: "shellmail.test",
             TRUSTED_AUTHSERV_ID: "mx.test",
+            RATE_KEY_SECRET: "test-rate-key",
           },
         },
       }),

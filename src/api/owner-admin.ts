@@ -5,6 +5,7 @@ import { INBOX_ID } from "./inboxes";
 import { newId, newSecret, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
 import { readBody } from "../lib/http";
+import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso } from "../lib/time";
 import { purgeInbox } from "../purge";
 import { mergeSettings, readSettings } from "../settings";
@@ -15,6 +16,9 @@ function ownerId(c: Context<AppEnv>): string {
   return p.ownerId;
 }
 
+const TOKENS_PER_HOUR = 20;
+const MAX_LIVE_TOKENS = 50;
+
 export async function createToken(c: Context<AppEnv>) {
   const body = await readBody(c, false);
   const profile = body.profile ?? "sandbox";
@@ -22,12 +26,21 @@ export async function createToken(c: Context<AppEnv>) {
     throw new ApiError(400, "profile_unavailable", "Only the sandbox profile is available in this release.", "Create a sandbox token; Reader and Full arrive in later releases.");
   }
   const label = typeof body.label === "string" ? body.label.slice(0, 64) : null;
+  const owner = ownerId(c);
+  await checkRate(c.env.DB, `token:${owner}`, TOKENS_PER_HOUR, HOUR);
   const token = newSecret("sma");
   const id = newId("tok");
-  await c.env.DB
-    .prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, label, created_at) VALUES (?, ?, ?, 'sandbox', ?, ?)")
-    .bind(id, ownerId(c), await sha256Hex(token), label, nowIso())
+  // Count and insert in one statement, so parallel requests cannot pass the cap.
+  const res = await c.env.DB
+    .prepare(
+      "INSERT INTO tokens (id, owner_id, token_hash, profile, label, created_at) SELECT ?1, ?2, ?3, 'sandbox', ?4, ?5 " +
+        "WHERE (SELECT COUNT(*) FROM tokens WHERE owner_id = ?2 AND revoked_at IS NULL) < ?6",
+    )
+    .bind(id, owner, await sha256Hex(token), label, nowIso(), MAX_LIVE_TOKENS)
     .run();
+  if (!res.meta.changes) {
+    throw new ApiError(429, "too_many_tokens", `This owner already has ${MAX_LIVE_TOKENS} live agent tokens.`, "Revoke tokens you no longer use with DELETE /v2/tokens/{id}.");
+  }
   c.set("auditTarget", id);
   return c.json({ id, token, profile: "sandbox", label, message: "Store this token now; it is not shown again." }, 201);
 }
