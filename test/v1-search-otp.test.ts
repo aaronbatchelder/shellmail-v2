@@ -32,12 +32,28 @@ describe("GET /api/mail/search", () => {
     expect((await v1("GET", "/api/mail/search?q=x&limit=101", a.token)).status).toBe(200);
   });
 
+  it("matches non-ASCII text in any case, and cuts the body at 20,000 characters, not code units", async () => {
+    const a = await migratedAccount();
+    await mailTo(a.address, { subject: "ÄRGER mit Übergrößen", text: "Grüße aus MÜNCHEN" });
+    const count = async (q: string) => (await v1("GET", `/api/mail/search?q=${encodeURIComponent(q)}`, a.token)).json.count;
+    expect([await count("ärger"), await count("ÜBERGRÖSSEN".toLowerCase()), await count("übergrößen"), await count("münchen"), await count("GRÜSSE")]).toEqual([1, 0, 1, 1, 0]);
+    expect(await count("Grüße")).toBe(1);
+    // 20,000 emoji (40,000 code units): kept whole, none split in half.
+    await mailTo(a.address, { subject: "emoji", text: "\u{1F600}".repeat(20_001) });
+    const body = (await env.DB.prepare("SELECT body FROM search_text WHERE body LIKE '%' || ? || '%'").bind("\u{1F600}").first<{ body: string }>())!.body;
+    const emoji = Array.from(body).filter((ch) => ch === "\u{1F600}").length;
+    expect(emoji).toBe(20_000);
+    expect(body).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
   it("keeps no searchable body text for an owner who discards bodies", async () => {
     const a = await migratedAccount({ email: "owner@example.com" });
     const { owner_key } = await signup("owner@example.com");
     expect((await call("PUT", "/v2/settings", { token: owner_key, body: { discard_bodies: true } })).status).toBe(200);
     await mailTo(a.address, { subject: "Private", text: "my secret diagnosis is xyzzy-private" });
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM search_text").first<{ n: number }>())!.n).toBe(0);
+    // Only the subject and sender, which messages holds anyway, are kept for search.
+    const kept = await env.DB.prepare("SELECT body FROM search_text").all<{ body: string }>();
+    expect(kept.results.map((r) => r.body).join("")).not.toContain("xyzzy");
     expect((await v1("GET", "/api/mail/search?q=xyzzy-private", a.token)).json.count).toBe(0);
     // The subject is still searchable: it is stored either way.
     expect((await v1("GET", "/api/mail/search?q=private", a.token)).json.count).toBe(1);
