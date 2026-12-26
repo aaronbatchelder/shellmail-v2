@@ -139,11 +139,12 @@ export async function rawEmail(c: Context<AppEnv>) {
         .first<{ r2_key: string | null; body_retained: number }>()
     : null;
   if (!row) throw new ApiError(404, "not_found", "No email with that id.", "Check the email_id.");
+  const useExtracted = "Use the extracted code or links from wait_for_code or list_emails instead.";
   if (!row.body_retained || !row.r2_key) {
-    throw new ApiError(410, "body_discarded", "This email's body was discarded after extraction, per your settings.", "Turn off discard_bodies to keep future bodies.");
+    throw new ApiError(410, "body_discarded", "This email's body was discarded after extraction, per your settings.", useExtracted);
   }
   const obj = await c.env.MAIL.get(row.r2_key);
-  if (!obj) throw new ApiError(410, "body_discarded", "This email's body is no longer stored.", "Bodies are deleted when the inbox expires.");
+  if (!obj) throw new ApiError(410, "body_discarded", "This email's body is no longer stored.", useExtracted);
   return new Response(obj.body, {
     headers: {
       "Content-Type": "message/rfc822",

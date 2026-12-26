@@ -10,7 +10,8 @@ export async function checkRate(db: D1Database, key: string, limit: number, wind
     .bind(key, nowIso(), since, limit)
     .run();
   if (!res.meta.changes) {
-    throw new ApiError(429, "rate_limited", "Too many requests.", `Wait up to ${Math.ceil(windowMs / 60_000)} minutes and try again.`);
+    const next = windowMs >= 24 * HOUR ? "Try again tomorrow." : `Wait up to ${Math.ceil(windowMs / 60_000)} minutes and try again.`;
+    throw new ApiError(429, "rate_limited", "Too many requests.", next);
   }
 }
 

@@ -1,11 +1,11 @@
 // Hourly cleanup. Each run is bounded; anything left over is picked up by the next one.
 // Safe to run again at any point. Logs carry ids, error names and counts only.
 import type { Env } from "./env";
+import { HOUR } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
 import { purgeInbox } from "./purge";
-import { DEFAULT_SETTINGS, readSettings } from "./settings";
+import { readSettings } from "./settings";
 
-const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 // The longest rate limit window is a day, so rows must live at least that long.
 const RATE_EVENT_MAX_AGE = 25 * HOUR;
@@ -63,7 +63,6 @@ async function pruneAudit(db: D1Database, maxQueries: number, deadline: number, 
     }
   };
 
-  await prune("owner_id IS NULL AND ts < ?", cutoff(DEFAULT_SETTINGS.audit_retention_days));
   if (!allowed()) return;
   const start = await db.prepare("SELECT id FROM owners ORDER BY random() LIMIT 1").first<string>("id");
   if (start === null) return;

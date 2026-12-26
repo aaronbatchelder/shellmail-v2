@@ -23,7 +23,7 @@ const addOwner = (id: string, settings: object | null = null) =>
   env.DB
     .prepare("INSERT INTO owners (id, email, owner_key_hash, settings_json, created_at) VALUES (?1, ?1, ?1, ?2, '2000-01-01')")
     .bind(id, settings && JSON.stringify(settings));
-const addAudit = (ownerId: string | null, action: string, ts: string) =>
+const addAudit = (ownerId: string, action: string, ts: string) =>
   env.DB.prepare("INSERT INTO audit_log (ts, owner_id, action, result) VALUES (?, ?, ?, 'ok')").bind(ts, ownerId, action);
 
 it("purges expired inboxes, old codes, rate events and old audit entries", async () => {
@@ -84,7 +84,7 @@ it("keeps rate events long enough for the daily cap", async () => {
   expect(await count("rate_events WHERE key = 'recent'")).toBe(1);
 });
 
-it("applies each owner's audit retention, and 90 days to rows with no owner", async () => {
+it("applies each owner's audit retention, 90 days by default", async () => {
   await env.DB.batch([
     addOwner("short", { audit_retention_days: 1 }),
     addOwner("long", { audit_retention_days: 365 }),
@@ -95,13 +95,11 @@ it("applies each owner's audit retention, and 90 days to rows with no owner", as
     addAudit("long", "gone", ago(366 * DAY)),
     addAudit("unset", "stays", ago(89 * DAY)),
     addAudit("unset", "gone", ago(91 * DAY)),
-    addAudit(null, "stays", ago(89 * DAY)),
-    addAudit(null, "gone", ago(91 * DAY)),
   ]);
 
-  expect((await runRetention(env)).audit_deleted).toBe(4);
+  expect((await runRetention(env)).audit_deleted).toBe(3);
   expect(await count("audit_log WHERE action = 'gone'")).toBe(0);
-  expect(await count("audit_log WHERE action = 'stays'")).toBe(4);
+  expect(await count("audit_log WHERE action = 'stays'")).toBe(3);
 });
 
 it("reaches owners beyond the first page", async () => {
@@ -253,10 +251,10 @@ it("limits the queries spent on audit, and still reaches every owner over severa
     stmts.push(addOwner(id), addAudit(id, "gone", "2000-01-01"));
   }
   await env.DB.batch(stmts);
-  // Six queries: ownerless rows, the starting point, then two pages of owners and their deletes.
+  // Five queries: the starting point, then two pages of owners and their deletes.
   // That is the fewest that lets a run wrap around to the first owners.
-  expect((await runRetention(env, { auditQueries: 6 })).audit_deleted).toBeLessThanOrEqual(400);
-  for (let run = 0; run < 60 && (await count("audit_log")) > 0; run++) await runRetention(env, { auditQueries: 6 });
+  expect((await runRetention(env, { auditQueries: 5 })).audit_deleted).toBeLessThanOrEqual(400);
+  for (let run = 0; run < 60 && (await count("audit_log")) > 0; run++) await runRetention(env, { auditQueries: 5 });
   expect(await count("audit_log")).toBe(0);
 });
 

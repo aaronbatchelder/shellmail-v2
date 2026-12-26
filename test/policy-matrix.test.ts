@@ -215,7 +215,7 @@ const attacks: Attack[] = [
   {
     name: "a forged From with failing DKIM",
     send: (to) => deliver({ ...evil(to, ANCHOR, `mx.test; dkim=fail header.d=${ANCHOR}; spf=fail smtp.mailfrom=${LOOKALIKE}; dmarc=fail header.from=x-evil-sub.${ANCHOR}`) }),
-    code: [409, "ignored_other_domain"],
+    code: [409, "ignored_unverified"],
     withheld: ["sender_unverified"],
   },
   {
@@ -238,7 +238,7 @@ const attacks: Attack[] = [
           .replace("secret subject 482913", `X_EVIL_SUBJECT ${INJECTION}`)
           .replace("Your code is 482913", evilText),
       ),
-    code: [408, "timeout"],
+    code: [504, "timeout"],
     withheld: ["unparsed"],
   },
 ];
@@ -268,7 +268,7 @@ describe("safety regressions", () => {
     await deliver(evil(inbox.address, ANCHOR, `mx.test; dkim=fail header.d=${ANCHOR}`));
     await deliver(evil(inbox.address, UNRELATED));
     const before = await agentResponses(agent_token, inbox);
-    expect(before.code.json.error).toBe("ignored_other_domain");
+    expect(before.code.json.error).toBe("ignored_unverified");
     expect(before.listed.map((e) => e.withheld)).toEqual(["sender_unverified", "sender_unverified"]);
     expectClean(before.all);
     await genuine(inbox.address);
