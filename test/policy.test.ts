@@ -38,10 +38,16 @@ describe("authenticate", () => {
 
   it("carries the owner's tier on an agent token", async () => {
     const { agentToken, ownerKey } = await seed();
-    await env.DB.prepare("UPDATE owners SET tier = 'unclaimed' WHERE id = 'own_1'").run();
+    await env.DB.prepare("UPDATE owners SET tier = 'unclaimed', unclaimed_expires_at = '2999-01-01T00:00:00.000Z' WHERE id = 'own_1'").run();
     expect(await authenticate(env.DB, `Bearer ${agentToken}`)).toMatchObject({ kind: "agent", tier: "unclaimed" });
     // An unclaimed owner's key hash is a value nobody holds, but even a matching one is never an owner principal.
     expect(await authenticate(env.DB, `Bearer ${ownerKey}`)).toEqual({ kind: "invalid" });
+  });
+
+  it("rejects an unclaimed owner's token past its expiry", async () => {
+    const { agentToken } = await seed();
+    await env.DB.prepare("UPDATE owners SET tier = 'unclaimed', unclaimed_expires_at = '2026-01-01T00:00:00.000Z' WHERE id = 'own_1'").run();
+    expect(await authenticate(env.DB, `Bearer ${agentToken}`)).toEqual({ kind: "invalid" });
   });
 
   it("rejects revoked tokens", async () => {

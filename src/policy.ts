@@ -63,8 +63,12 @@ export async function authenticate(db: D1Database, header: string | undefined): 
   }
   if (secret.startsWith("sma_")) {
     const row = await db
-      .prepare("SELECT t.id, t.owner_id, t.profile, o.tier FROM tokens t JOIN owners o ON o.id = t.owner_id WHERE t.token_hash = ? AND t.revoked_at IS NULL")
-      .bind(hash)
+      // An unclaimed owner's token ends at its expiry, whether or not retention has purged it yet.
+      .prepare(
+        "SELECT t.id, t.owner_id, t.profile, o.tier FROM tokens t JOIN owners o ON o.id = t.owner_id WHERE t.token_hash = ?1 AND t.revoked_at IS NULL " +
+          "AND (o.tier = 'verified' OR o.unclaimed_expires_at > ?2)",
+      )
+      .bind(hash, nowIso())
       .first<{ id: string; owner_id: string; profile: Profile; tier: Tier }>();
     if (!row) return { kind: "invalid" };
     await db.prepare("UPDATE tokens SET last_used_at = ? WHERE id = ?").bind(nowIso(), row.id).run();

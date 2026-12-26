@@ -220,3 +220,14 @@ describe("I-5: consent phishing into an existing account", () => {
     expect((await page("POST", `/go/notice/${"a".repeat(32)}`, { action: "revoke" })).status).toBe(404);
   });
 });
+
+describe("M-1: an unclaimed token stops at its owner's expiry", () => {
+  it("P4: past unclaimed_expires_at the token is refused even before retention runs", async () => {
+    const s = (await start()).json;
+    const tok = s.demo.agent_token;
+    expect((await call("GET", "/v2/inboxes", { token: tok })).status).toBe(200);
+    await env.DB.prepare("UPDATE owners SET unclaimed_expires_at = ?").bind(new Date(Date.now() - 1000).toISOString()).run();
+    expect((await call("GET", "/v2/inboxes", { token: tok })).status).toBe(401);
+    expect((await call("GET", `/v2/inboxes/${s.demo.inbox_id}/code?wait=0`, { token: tok })).status).toBe(401);
+  });
+});
