@@ -115,6 +115,30 @@ describe("POST /api/recover", () => {
     expect(memoryOutbox).toEqual([]);
   });
 
+  it("is limited per network too: 40 an hour from one /24, however many /32s", async () => {
+    const at = (i: number, ip: string) => call("POST", "/api/recover", { ip, body: { address: `n${i}@shellmail.test`, recovery_email: "x@example.com" } });
+    for (let i = 0; i < 40; i++) {
+      await env.DB.prepare("DELETE FROM rate_events WHERE key = 'recover-miss'").run();
+      expect((await at(i, `203.0.113.${i}`)).status, `request ${i}`).toBe(200);
+    }
+    expect((await at(40, "203.0.113.200")).status).toBe(429);
+  });
+
+  it("stops for everyone, match or not, after 20 requests a day that matched nothing", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    for (let i = 0; i < 20; i++) {
+      const r = await call("POST", "/api/recover", { ip: `198.51.${i}.1`, body: { address: `n${i}@shellmail.test`, recovery_email: "x@example.com" } });
+      expect(r.status, `miss ${i}`).toBe(200);
+    }
+    memoryOutbox.length = 0;
+    const budget = (await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = 'owner-mail'").first<{ n: number }>())!.n;
+    const r = await call("POST", "/api/recover", { ip: "192.0.2.1", body: { address: a.address, recovery_email: "owner@example.com" } });
+    expect([r.status, r.json.code]).toEqual([503, "recover_busy"]);
+    expect(memoryOutbox).toEqual([]);
+    // A refused request spends no owner-mail budget.
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = 'owner-mail'").first<{ n: number }>())!.n).toBe(budget);
+  });
+
   it("is limited to 3 tries per address an hour", async () => {
     const a = await migratedAccount();
     for (let i = 0; i < 3; i++) expect((await recover(a.address, "x@example.com")).status).toBe(200);
