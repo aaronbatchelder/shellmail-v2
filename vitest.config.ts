@@ -20,7 +20,7 @@ export default defineConfig(async () => {
     ],
     test: {
       setupFiles: ["./test/apply-migrations.ts"],
-      include: ["test/**/*.test.ts"],
+      include: ["test/**/*.test.ts", "canary/test/**/*.test.ts"],
     },
   };
 });
