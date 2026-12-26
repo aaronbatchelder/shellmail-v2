@@ -33,7 +33,7 @@ export async function getOtp(c: Context<AppEnv>) {
         found: true,
         code: m.otp_code,
         from: m.from_address,
-        subject: m.subject,
+        subject: m.subject ?? "",
         email_id: m.id,
         received_at: m.received_at,
         link: m.otp_link,

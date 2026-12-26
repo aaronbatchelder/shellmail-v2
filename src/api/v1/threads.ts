@@ -49,7 +49,7 @@ export async function listThreads(c: Context<AppEnv>) {
     : [];
   const byId = new Map(last.map((m) => [m.id, m]));
   return c.json({
-    threads: threads.map(({ last_id, ...t }) => ({ ...t, last_message: byId.get(last_id) ?? null })),
+    threads: threads.map(({ last_id, ...t }) => ({ ...t, subject: t.subject ?? "", last_message: byId.get(last_id) ?? null })),
     count: (total!.results[0] as { n: number }).n,
   });
 }
@@ -76,7 +76,7 @@ export async function getThread(c: Context<AppEnv>) {
         from_addr: m.from_address,
         from_name: m.from_name,
         to_addr: box.address,
-        subject: m.subject ?? body?.subject ?? null,
+        subject: m.subject ?? "",
         body_text: body?.text ?? null,
         body_html: body?.html ?? null,
         direction: "inbound" as const,
@@ -104,6 +104,6 @@ export async function getThread(c: Context<AppEnv>) {
   }));
   const messages = [...inbound, ...outbound].sort((a, b) => a.at.localeCompare(b.at) || Number(a.direction === "outbound") - Number(b.direction === "outbound") || a.seq - b.seq);
   if (!messages.length) throw notFound;
-  const subject = messages.find((m) => m.subject)?.subject ?? null;
+  const subject = messages.find((m) => m.subject)?.subject ?? "";
   return c.json({ thread_id: id, subject, messages: messages.map(({ at: _at, seq: _seq, ...m }) => m), message_count: messages.length });
 }
