@@ -6,6 +6,7 @@ import { createToken, deleteOwnerInbox, listAudit, listOwnerInboxes, listTokens,
 import { createOwner, recoverOwner, verifyOwner } from "./owners";
 import { decideLink, decideNotice, sendLink, showLink, showNotice, showStart } from "./go";
 import { pollSession, sendDemo, startSession } from "./start";
+import { me } from "./me";
 import { receiveTelemetry } from "./telemetry";
 
 export const app = createApp();
@@ -30,6 +31,7 @@ register(app, "PUT /v2/settings", updateSettings);
 register(app, "GET /v2/owner/inboxes", listOwnerInboxes);
 register(app, "DELETE /v2/owner/inboxes/:id", deleteOwnerInbox);
 register(app, "GET /v2/audit", listAudit);
+register(app, "GET /v2/me", me);
 register(app, "POST /v2/inboxes", createInbox);
 register(app, "GET /v2/inboxes", listInboxes);
 register(app, "DELETE /v2/inboxes/:id", deleteInbox);

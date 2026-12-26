@@ -17,7 +17,7 @@ const ID = /\b(?:ibx|em|tok|own|ex|ses)_[a-z0-9]+\b/gi;
 // Free text from an error: whatever it says, these never leave.
 export function scrubText(s: string): string {
   return s
-    .replace(/\bsm[aost]_[A-Za-z0-9_-]+/g, "<secret>")
+    .replace(/\bsm[aost]?_[A-Za-z0-9_-]+/g, "<secret>")
     .replace(/\bhttps?:\/\/\S+/gi, "<url>")
     .replace(/[^\s@<>()"']+@[^\s@<>()"']+/g, "<email>")
     .replace(ID, ":id")

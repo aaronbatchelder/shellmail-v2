@@ -6,6 +6,8 @@ import { nowIso } from "./lib/time";
 export type Profile = "sandbox" | "reader" | "full";
 const RANK: Record<Profile, number> = { sandbox: 0, reader: 1, full: 2 };
 
+export const atLeast = (profile: Profile, min: Profile) => RANK[profile] >= RANK[min];
+
 export type Tier = "verified" | "unclaimed";
 
 // `unclaimed: true` lets a token whose owner has not been approved by a human (POST /v2/start) use the route.
@@ -36,6 +38,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "DELETE /v2/owner/inboxes/:id": { auth: "owner" },
   "GET /v2/audit": { auth: "owner" },
   "GET /v2/emails/:id/raw": { auth: "owner" },
+  // Not open to unclaimed tokens: what a token may do is only worth asking once a human has approved it.
+  "GET /v2/me": { auth: "agent", minProfile: "sandbox" },
   "POST /v2/inboxes": { auth: "agent", minProfile: "sandbox" },
   "GET /v2/inboxes": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   "DELETE /v2/inboxes/:id": { auth: "agent", minProfile: "sandbox", unclaimed: true },
@@ -44,37 +48,82 @@ export const ROUTES: Record<string, RouteRule> = {
   "POST /v2/demo/send": { auth: "agent", minProfile: "sandbox", unclaimed: true },
 };
 
+// The tools a client may offer for each profile, with the routes each one calls. GET /v2/me returns them, so
+// clients (MCP tools/list, CLI help) never offer a tool the server would refuse. v1 tools need a v1 address.
+export const TOOLS: Record<string, { profile: Profile; v1?: true; routes: string[] }> = {
+  create_inbox: { profile: "sandbox", routes: ["POST /v2/inboxes"] },
+  wait_for_code: { profile: "sandbox", routes: ["GET /v2/inboxes/:id/code"] },
+  wait_for_email: { profile: "sandbox", routes: ["GET /v2/inboxes/:id/emails"] },
+  list_emails: { profile: "sandbox", routes: ["GET /v2/inboxes/:id/emails", "GET /v2/inboxes"] },
+  delete_inbox: { profile: "sandbox", routes: ["DELETE /v2/inboxes/:id"] },
+};
+
+export function toolsFor(profile: Profile, hasV1Address: boolean): string[] {
+  return Object.entries(TOOLS)
+    .filter(([, t]) => atLeast(profile, t.profile) && (!t.v1 || hasV1Address))
+    .map(([name]) => name);
+}
+
 export type Principal =
   | { kind: "owner"; ownerId: string }
   | { kind: "agent"; ownerId: string; tokenId: string; profile: Profile; tier: Tier }
   | { kind: "anonymous" }
   | { kind: "invalid" };
 
+// How agent tokens are stored. Migrated v1 tokens (sm_) are stored as SHA-256 hex like v2's (sma_), whatever
+// form v1 kept them in (the migration converts). A scheme is added here only if v1's storage cannot be
+// converted; see docs/migration.md, "Token storage".
+export const HASH_SCHEMES: Record<string, (secret: string) => Promise<string>> = { sha256: sha256Hex };
+const SCHEMES_FOR = { sma_: ["sha256"], sm_: Object.keys(HASH_SCHEMES) } as const;
+
+type TokenRow = { id: string; owner_id: string; profile: Profile; tier: Tier; replaces_token_id: string | null };
+
+async function findToken(db: D1Database, secret: string, schemes: readonly string[]): Promise<TokenRow | null> {
+  for (const scheme of schemes) {
+    const row = await db
+      // An unclaimed owner's token ends at its expiry, whether or not retention has purged it yet.
+      .prepare(
+        "SELECT t.id, t.owner_id, t.profile, o.tier, t.replaces_token_id FROM tokens t JOIN owners o ON o.id = t.owner_id " +
+          "WHERE t.token_hash = ?1 AND t.hash_scheme = ?2 AND t.revoked_at IS NULL AND (o.tier = 'verified' OR o.unclaimed_expires_at > ?3)",
+      )
+      .bind(await HASH_SCHEMES[scheme]!(secret), scheme, nowIso())
+      .first<TokenRow>();
+    if (row) return row;
+  }
+  return null;
+}
+
+// The first use of a token POST /api/recover issued: it takes over the old token's address and webhook, and
+// the old token (and any other replacement for it) stops working. One batch, so the address is never left
+// without a token; running it twice (two first requests at once) changes nothing more.
+async function activateReplacement(db: D1Database, tokenId: string, oldId: string): Promise<void> {
+  const now = nowIso();
+  await db.batch([
+    db.prepare("UPDATE tokens SET replaces_token_id = NULL WHERE id = ? AND replaces_token_id = ?").bind(tokenId, oldId),
+    db.prepare("UPDATE inboxes SET assigned_token = ?1 WHERE assigned_token = ?2 AND keep = 1").bind(tokenId, oldId),
+    db.prepare("UPDATE webhooks SET token_id = ?1, v2_changed_at = ?3 WHERE token_id = ?2").bind(tokenId, oldId, now),
+    db.prepare("UPDATE tokens SET revoked_at = ?1, v2_changed_at = ?1 WHERE (id = ?2 OR (replaces_token_id = ?2 AND id != ?3)) AND revoked_at IS NULL").bind(now, oldId, tokenId),
+  ]);
+}
+
 export async function authenticate(db: D1Database, header: string | undefined): Promise<Principal> {
   if (!header) return { kind: "anonymous" };
   const m = /^Bearer\s+(\S+)$/i.exec(header.trim());
   if (!m) return { kind: "invalid" };
-  const secret = m[1];
-  const hash = await sha256Hex(secret);
+  const secret = m[1]!;
   if (secret.startsWith("smo_")) {
+    const hash = await sha256Hex(secret);
     // An unclaimed owner's key hash is random and never handed out; it is refused here all the same.
     const row = await db.prepare("SELECT id FROM owners WHERE owner_key_hash = ? AND tier = 'verified'").bind(hash).first<{ id: string }>();
     return row ? { kind: "owner", ownerId: row.id } : { kind: "invalid" };
   }
-  if (secret.startsWith("sma_")) {
-    const row = await db
-      // An unclaimed owner's token ends at its expiry, whether or not retention has purged it yet.
-      .prepare(
-        "SELECT t.id, t.owner_id, t.profile, o.tier FROM tokens t JOIN owners o ON o.id = t.owner_id WHERE t.token_hash = ?1 AND t.revoked_at IS NULL " +
-          "AND (o.tier = 'verified' OR o.unclaimed_expires_at > ?2)",
-      )
-      .bind(hash, nowIso())
-      .first<{ id: string; owner_id: string; profile: Profile; tier: Tier }>();
-    if (!row) return { kind: "invalid" };
-    await db.prepare("UPDATE tokens SET last_used_at = ? WHERE id = ?").bind(nowIso(), row.id).run();
-    return { kind: "agent", ownerId: row.owner_id, tokenId: row.id, profile: row.profile, tier: row.tier };
-  }
-  return { kind: "invalid" };
+  const prefix = secret.startsWith("sma_") ? "sma_" : secret.startsWith("sm_") ? "sm_" : null;
+  if (!prefix) return { kind: "invalid" };
+  const row = await findToken(db, secret, SCHEMES_FOR[prefix]);
+  if (!row) return { kind: "invalid" };
+  if (row.replaces_token_id) await activateReplacement(db, row.id, row.replaces_token_id);
+  await db.prepare("UPDATE tokens SET last_used_at = ? WHERE id = ?").bind(nowIso(), row.id).run();
+  return { kind: "agent", ownerId: row.owner_id, tokenId: row.id, profile: row.profile, tier: row.tier };
 }
 
 // app.ts adds the session's verify_url to next_step when it can find one.

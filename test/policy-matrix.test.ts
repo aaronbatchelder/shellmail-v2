@@ -30,6 +30,7 @@ const CREDENTIALS = [
   "other owner's agent token",
   "sibling agent token",
   "unclaimed agent token", // from POST /v2/start, not yet approved by a human; it has a demo inbox of its own
+  "probation agent token", // owner A's, added through a sign-in link (src/api/go.ts) and not yet confirmed
 ] as const;
 type Credential = (typeof CREDENTIALS)[number];
 type Outcome = readonly [status: number, error?: string];
@@ -42,11 +43,12 @@ const CREATED: Outcome = [201];
 const CLAIM: Outcome = [403, "claim_required"];
 
 // One cell per credential, in CREDENTIALS order.
-type Row = readonly [Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome];
-const open = (o: Outcome): Row => [o, o, o, o, o, o, o, o, o]; // public: the credential is ignored
-const ownerRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUTH, own, WRONG, other, WRONG, WRONG, WRONG];
+type Row = readonly [Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome];
+const open = (o: Outcome): Row => [o, o, o, o, o, o, o, o, o, o]; // public: the credential is ignored
+const ownerRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUTH, own, WRONG, other, WRONG, WRONG, WRONG, WRONG];
 // `unclaimed`: what an unclaimed token gets. Routes without `unclaimed: true` in their rule refuse it.
-const agentRoute = (own: Outcome, other: Outcome, unclaimed: Outcome = CLAIM): Row => [UNAUTH, UNAUTH, UNAUTH, WRONG, own, WRONG, other, other, unclaimed];
+// A probation token is a sibling (same owner, neither creator nor assignee) with an inbox limit it has not reached.
+const agentRoute = (own: Outcome, other: Outcome, unclaimed: Outcome = CLAIM): Row => [UNAUTH, UNAUTH, UNAUTH, WRONG, own, WRONG, other, other, unclaimed, other];
 
 const MATRIX: Record<string, Row> = {
   "GET /health": open(OK),
@@ -72,6 +74,7 @@ const MATRIX: Record<string, Row> = {
   "DELETE /v2/owner/inboxes/:id": ownerRoute(OK, GONE),
   "GET /v2/audit": ownerRoute(OK, OK),
   "GET /v2/emails/:id/raw": ownerRoute(OK, GONE),
+  "GET /v2/me": agentRoute(OK, OK),
   "POST /v2/inboxes": agentRoute(CREATED, CREATED),
   "GET /v2/inboxes": agentRoute(OK, OK, OK),
   "DELETE /v2/inboxes/:id": agentRoute(OK, GONE, GONE),
@@ -101,6 +104,8 @@ async function world() {
   const email = await env.DB.prepare("SELECT id FROM messages").first<{ id: string }>();
   const spare = (await call("POST", "/v2/tokens", { token: a.owner_key, body: {} })).json;
   const revoked = (await call("POST", "/v2/tokens", { token: a.owner_key, body: {} })).json;
+  const probation = (await call("POST", "/v2/tokens", { token: a.owner_key, body: {} })).json;
+  await env.DB.prepare("UPDATE tokens SET probation_until = ? WHERE id = ?").bind(new Date(Date.now() + 86_400_000).toISOString(), probation.id).run();
   // The revoked token could see the inbox, so only the revocation stands in its way.
   await env.DB.prepare("UPDATE inboxes SET assigned_token = ?").bind(revoked.id).run();
   await call("DELETE", `/v2/tokens/${revoked.id}`, { token: a.owner_key });
@@ -114,6 +119,7 @@ async function world() {
     "other owner's agent token": b.agent_token,
     "sibling agent token": spare.token, // same owner, neither creator nor assignee
     "unclaimed agent token": (await start()).json.demo.agent_token,
+    "probation agent token": probation.token,
   };
   const ids: Record<string, string> = {
     "/v2/tokens/:id": spare.id,
@@ -156,8 +162,9 @@ describe("policy matrix", () => {
       for (const id of aIds) expect(r.text).not.toContain(id);
       expect(await stateOfA()).toEqual(before);
     }
-    if (who === "sibling agent token" && ROUTES[route]!.auth === "agent") {
-      for (const id of aIds) expect(r.text).not.toContain(id);
+    if ((who === "sibling agent token" || who === "probation agent token") && ROUTES[route]!.auth === "agent") {
+      // GET /v2/me names the sibling's own token id, which is in aIds.
+      for (const id of aIds) if (!(route === "GET /v2/me" && who === "sibling agent token" && id === ids["/v2/tokens/:id"])) expect(r.text).not.toContain(id);
       if (status !== 201) expect(await stateOfA()).toEqual(before);
     }
   });
