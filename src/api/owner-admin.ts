@@ -72,6 +72,9 @@ export async function revokeToken(c: Context<AppEnv>) {
 }
 
 const OWNER_INBOX_LIMIT = 500;
+// Messages counted per inbox, so a list reads about a million index rows at most. A message_count of 2001
+// means "2,000+", and message_count_capped is then true.
+const MESSAGE_COUNT_CAP = 2001;
 
 interface OwnerInboxRow {
   inbox_id: string;
@@ -88,12 +91,12 @@ export async function listOwnerInboxes(c: Context<AppEnv>) {
   const rows = await c.env.DB
     .prepare(
       "SELECT id AS inbox_id, address, created_at, expires_at, keep, created_by_token, assigned_token, " +
-        "(SELECT COUNT(*) FROM messages m WHERE m.inbox_id = inboxes.id) AS message_count " +
+        `(SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.inbox_id = inboxes.id LIMIT ${MESSAGE_COUNT_CAP})) AS message_count ` +
         "FROM inboxes WHERE owner_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
     )
     .bind(ownerId(c), nowIso(), OWNER_INBOX_LIMIT)
     .all<OwnerInboxRow>();
-  return c.json({ inboxes: rows.results.map((r) => ({ ...r, keep: r.keep === 1 })) });
+  return c.json({ inboxes: rows.results.map((r) => ({ ...r, keep: r.keep === 1, message_count_capped: r.message_count >= MESSAGE_COUNT_CAP })) });
 }
 
 // Expired inboxes that are not yet purged can be deleted too.
@@ -107,14 +110,23 @@ export async function deleteOwnerInbox(c: Context<AppEnv>) {
   return c.json({ deleted: true });
 }
 
+// Each retry means another request wrote the settings in between, so this many failures in a row is not ordinary use.
+const SETTINGS_ATTEMPTS = 10;
+
 export async function updateSettings(c: Context<AppEnv>) {
   const body = await readBody(c);
   const id = ownerId(c);
-  const row = await c.env.DB.prepare("SELECT settings_json FROM owners WHERE id = ?").bind(id).first<{ settings_json: string | null }>();
-  const next = mergeSettings(readSettings(row?.settings_json), body);
-  await c.env.DB.prepare("UPDATE owners SET settings_json = ? WHERE id = ?").bind(JSON.stringify(next), id).run();
-  c.set("auditDetail", { changed: Object.keys(body) });
-  return c.json({ settings: next });
+  // Compare-and-swap: write only over the value that was merged into, so concurrent updates cannot undo each other.
+  for (let attempt = 0; attempt < SETTINGS_ATTEMPTS; attempt++) {
+    const row = await c.env.DB.prepare("SELECT settings_json FROM owners WHERE id = ?").bind(id).first<{ settings_json: string | null }>();
+    const current = row?.settings_json ?? null;
+    const next = mergeSettings(readSettings(current), body);
+    const res = await c.env.DB.prepare("UPDATE owners SET settings_json = ?1 WHERE id = ?2 AND settings_json IS ?3").bind(JSON.stringify(next), id, current).run();
+    if (!res.meta.changes) continue;
+    c.set("auditDetail", { changed: Object.keys(body) });
+    return c.json({ settings: next });
+  }
+  throw new ApiError(409, "settings_conflict", "The settings kept changing while this update was applied.", "Send the request again.");
 }
 
 export async function listAudit(c: Context<AppEnv>) {

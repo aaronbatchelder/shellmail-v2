@@ -6,7 +6,7 @@ import { newId } from "../lib/crypto";
 import { domainOf, senderSite } from "../lib/domains";
 import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
-import { purgeInbox } from "../purge";
+import { purgeInbox, queuePurge } from "../purge";
 import { readSettings } from "../settings";
 import { isSenderVerified, readAuthResults } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
@@ -65,7 +65,7 @@ interface Summary {
   auth: object | null;
   flags: string[];
   codes: string[];
-  links: LinkResult;
+  links: { kept: LinkResult["kept"]; ignored: ReturnType<typeof rankIgnored> };
 }
 
 // Cuts without splitting a surrogate pair.
@@ -74,6 +74,14 @@ const truncate = (s: string | null, max: number) => (s === null ? null : s.slice
 const errorName = (error: unknown) => (error instanceof Error ? error.name : typeof error);
 
 const storable = <T extends { url: string }>(links: T[]) => links.filter((l) => l.url.length <= MAX_URL_CHARS).slice(0, MAX_LINKS);
+
+// The rank a link set aside as another domain's would have had on its own domain's mail, asked of the extractor
+// itself: above 0 only for a verification-like link that is not boilerplate. Ranked first, so that footer links
+// cannot push it past the storage limit.
+const rankIgnored = (links: LinkResult["ignored"]) =>
+  links
+    .map((l) => ({ ...l, rank: l.reason === "other_domain" ? (extractLinks([l.url], "", l.host).kept[0]?.rank ?? 0) : 0 }))
+    .sort((a, b) => b.rank - a.rank);
 
 // What we store when the message can't be processed: nothing taken from it.
 const unparsed = (): Summary => ({
@@ -113,7 +121,7 @@ async function summarize(parsed: ParsedEmail, forDomain: string | null, env: Env
     auth: clean.styleRulesHide ? { ...auth, style_rules_hide: true } : auth,
     flags,
     codes: failed ? [] : extractCodes(parsed.subject, clean.text),
-    links: failed ? { kept: [], ignored: [] } : { kept: storable(links.kept), ignored: storable(links.ignored) },
+    links: failed ? { kept: [], ignored: [] } : { kept: storable(links.kept), ignored: storable(rankIgnored(links.ignored)) },
   };
 }
 
@@ -127,11 +135,11 @@ async function store(
     db
       .prepare(
         "INSERT INTO messages (id, inbox_id, received_at, from_address, from_name, subject, message_id_header, in_reply_to, thread_id, " +
-          "sender_domain, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sender_domain, sender_site, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .bind(
         m.id, m.inboxId, m.receivedAt, s.fromAddress, s.fromName, s.subject, s.messageId, s.inReplyTo, s.inReplyTo ?? s.messageId,
-        s.senderDomain, s.verified ? 1 : 0, s.auth && JSON.stringify(s.auth), m.size, m.r2Key, JSON.stringify(s.flags), m.r2Key ? 1 : 0,
+        s.senderDomain, senderSite(s.senderDomain), s.verified ? 1 : 0, s.auth && JSON.stringify(s.auth), m.size, m.r2Key, JSON.stringify(s.flags), m.r2Key ? 1 : 0,
       ),
     ...s.codes.map((value, i) =>
       db.prepare("INSERT INTO extractions (id, message_id, kind, value, rank) VALUES (?, ?, 'code', ?, ?)").bind(newId("ex"), m.id, value, s.codes.length - i),
@@ -141,9 +149,17 @@ async function store(
     ),
     ...s.links.ignored.map((l) =>
       db
-        .prepare("INSERT INTO extractions (id, message_id, kind, value, host, ignored_reason) VALUES (?, ?, 'link', ?, ?, ?)")
-        .bind(newId("ex"), m.id, l.url, l.host, l.reason),
+        .prepare("INSERT INTO extractions (id, message_id, kind, value, host, ignored_reason, rank) VALUES (?, ?, 'link', ?, ?, ?, ?)")
+        .bind(newId("ex"), m.id, l.url, l.host, l.reason, l.rank),
     ),
+    // Deleted or expired while this message was processed: queued in the same write, in case the handler is
+    // killed before it can purge.
+    db
+      .prepare(
+        "INSERT INTO purge_queue (inbox_id, queued_at) SELECT id, ?2 FROM inboxes WHERE id = ?1 AND (deleted_at IS NOT NULL OR expires_at <= ?2) " +
+          "ON CONFLICT(inbox_id) DO UPDATE SET queued_at = excluded.queued_at",
+      )
+      .bind(m.inboxId, nowIso()),
   ];
   await db.batch(stmts);
 }
@@ -168,7 +184,7 @@ async function summarizeOrFailClosed(raw: ArrayBuffer, forDomain: string | null,
 }
 
 // The inbox may have been deleted while its message was being processed, after the purge had already run.
-// The message is committed by now, so a failure here is only logged: it must not fail delivery.
+// The message is committed by now, so a failure here is logged and queued: it must not fail delivery.
 async function purgeIfGone(env: Env, inboxId: string, messageId: string): Promise<void> {
   try {
     const live = await env.DB
@@ -178,6 +194,8 @@ async function purgeIfGone(env: Env, inboxId: string, messageId: string): Promis
     if (!live) await purgeInbox(env, inboxId);
   } catch (error) {
     console.error("email_late_purge_failed", JSON.stringify({ inbox_id: inboxId, message_id: messageId, error: errorName(error) }));
+    // The check itself may be what failed, so the inbox may be live: retention only unqueues a live one.
+    await queuePurge(env, inboxId);
   }
 }
 

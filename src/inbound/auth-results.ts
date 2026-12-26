@@ -1,5 +1,5 @@
 // src/inbound/auth-results.ts
-import { hostMatches, registrableHost } from "../lib/domains";
+import { hostMatches, isPublicSuffix, signingDomain } from "../lib/domains";
 
 export interface AuthResults {
   trusted: boolean;
@@ -117,7 +117,7 @@ export function readAuthResults(headers: { key: string; value: string }[], trust
     const result = m[2]!.toLowerCase();
     if (method === "dkim" && result === "pass") {
       const d = property(words, "header.d");
-      const host = d ? registrableHost(d) : null;
+      const host = d ? signingDomain(d) : null;
       if (host) out.dkimPass.push(host);
     } else if (method === "spf") {
       out.spf = result;
@@ -140,7 +140,8 @@ export function readAuthResults(headers: { key: string; value: string }[], trust
 
 export function isSenderVerified(a: AuthResults, fromDomain: string | null): boolean {
   if (!a.trusted || !fromDomain) return false;
-  // DMARC vouches for the exact From domain it evaluated; DKIM also covers subdomains of the signer.
+  // DMARC vouches for the exact From domain it evaluated; DKIM also covers subdomains of the signer, except
+  // under a shared suffix (supabase.co), where those belong to other parties.
   if (a.dmarc === "pass" && !a.dmarcUnsafe && a.dmarcFrom === fromDomain.toLowerCase()) return true;
-  return a.dkimPass.some((d) => hostMatches(fromDomain, d));
+  return a.dkimPass.some((d) => (isPublicSuffix(d) ? fromDomain.toLowerCase() === d : hostMatches(fromDomain, d)));
 }
