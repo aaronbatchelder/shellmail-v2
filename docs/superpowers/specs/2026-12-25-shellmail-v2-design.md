@@ -215,7 +215,7 @@ Each phase gets its own implementation plan:
 1. Inbound, Policy, owner onboarding, Sandbox API, Audit
 2. v1 adapter, minimal Outbound for Full, data migration, cutover
 3. Reader profile and Safety (labels, quarantine mode, monitor, forwarders)
-4. Clients (MCP, CLI, SDK, skill), Deploy-to-Cloudflare, benchmark harness port and CI
+4. Clients, in order of today's traction: the ClawHub skill first (about 2,400 downloads all time, growing), then CLI, MCP and SDK; Deploy-to-Cloudflare, benchmark harness port and CI. Every client identifies itself (channel and version, no personal data) so installs can be traced to first inbox and first code by channel.
 5. Next release: custom domains, Correspondent, agent identity
 
 ## 15. Open questions
