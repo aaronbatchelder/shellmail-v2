@@ -13,6 +13,9 @@ afterEach(() => vi.restoreAllMocks());
 describe("I-1: approval can't be redirected to another account unseen", () => {
   it("P1: a second email for the same code is refused, and the agent learns who approved", async () => {
     const s = (await start({ client: "mcp/2.0.1" }, { ip: "203.0.113.5" })).json;
+    // The agent is told to show its human the code and, once approved, who approved.
+    expect(s.message).toContain("user_code");
+    expect(s.message).toContain("approved_by");
     const go = goPath(s.verify_url);
     expect((await page("POST", go, { email: "victim@example.com" }, { ip: "203.0.113.5" })).status).toBe(200);
     const victimLink = linkPath("victim@example.com");

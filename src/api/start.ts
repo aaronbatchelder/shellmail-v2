@@ -144,9 +144,10 @@ export async function startSession(c: Context<AppEnv>) {
       expires_at: expiresAt,
       poll_interval_s: POLL_INTERVAL_S,
       demo: demo ? { agent_token: token, inbox_id: inboxId, address, expires_at: demoExpiresAt } : null,
-      message: demo
-        ? "Ask your human to open verify_url and approve (one click). Until then, only the demo inbox works: POST /v2/demo/send, then wait_for_code on it."
-        : "Ask your human to open verify_url and approve (one click). Then POST /v2/start/poll returns your agent token.",
+      message:
+        "Ask your human to open verify_url and approve, and show them user_code: the page asks them to check it. " +
+        "Once approved, POST /v2/start/poll returns approved_by (masked): tell your human which account you joined. " +
+        (demo ? "Until then, only the demo inbox works: POST /v2/demo/send, then wait_for_code on it." : "Until then, poll for your agent token."),
     },
     201,
   );
