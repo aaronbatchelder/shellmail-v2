@@ -7,6 +7,7 @@
 // - what it looks like: six digits is the commonest code, then other digits and six-character mixes.
 // Only candidates within SCORE_MARGIN of the best are returned, at most MAX_CODES.
 import { maskDecoys } from "./decoys";
+import { LOCAL_COPULA, LOCAL_KEYWORDS, narrow } from "./keywords";
 
 const BODY_LIMIT = 32_768; // characters of the body scanned: codes come early, and this bounds CPU
 const MIN_LENGTH = 4;
@@ -79,6 +80,7 @@ function keywordEnds(text: string): number[] {
       (brand !== null && !SENTENCE_START.test(before.slice(0, brand.index)));
     if (counts) ends.push(m.index + m[0].length);
   }
+  for (const re of LOCAL_KEYWORDS) for (const m of text.matchAll(re)) ends.push(m.index + m[0].length);
   return ends.sort((a, b) => a - b);
 }
 
@@ -104,6 +106,12 @@ function keywordReaches(text: string, ends: number[], at: number, ownLine: boole
   return false;
 }
 
+// Does a keyword end later in the sentence that starts at `from`?
+function keywordFollows(text: string, ends: number[], from: number): boolean {
+  const sentence = text.slice(from, from + STATED_AFTER_WINDOW).split(/[.!?\n]/, 1)[0]!;
+  return ends.some((end) => end > from && end <= from + sentence.length);
+}
+
 // Subjects are short in real mail; cap them so a huge subject can't burn CPU.
 const MAX_SUBJECT_CHARS = 1000;
 
@@ -112,7 +120,9 @@ export function extractCodes(subject: string, body: string): string[] {
   let subjectHasKeyword = false;
   const scan = (input: string, isSubject: boolean) => {
     const limit = isSubject ? MAX_SUBJECT_CHARS : BODY_LIMIT;
-    const text = input.slice(0, limit + MARGIN).replace(/[^\S\r\n]/g, " "); // non-breaking and other spaces, one for one
+    // Composed accents, so keywords match however the mail encodes them; non-breaking and other spaces as spaces.
+    const composed = input.slice(0, 2 * (limit + MARGIN)).normalize("NFC").slice(0, limit + MARGIN);
+    const text = narrow(composed).replace(/[^\S\r\n]/g, " ");
     const masked = maskDecoys(text);
     const keywords = keywordEnds(masked);
     const keywordAt = new Set(keywords);
@@ -132,7 +142,8 @@ export function extractCodes(subject: string, body: string): string[] {
       const outro = STATED_AFTER.exec(after);
       const stated =
         (intro !== null && keywordAt.has(at - before.length + intro.index + intro[1]!.length)) ||
-        (outro !== null && keywordAt.has(end + outro[0].length));
+        (outro !== null && keywordAt.has(end + outro[0].length)) ||
+        (LOCAL_COPULA.test(after) && keywordFollows(masked, keywords, end));
       if (YEAR.test(value) && !stated) continue;
       // Lowercase is usually a word or an identifier, so it needs to be called the code.
       if (/[a-z]/.test(value) && !stated && !isSubject) continue;
