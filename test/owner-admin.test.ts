@@ -171,6 +171,18 @@ describe("audit detail", () => {
   });
 });
 
+describe("concurrent settings updates", () => {
+  it("keeps every field when updates of different fields race", async () => {
+    const { owner_key } = await signup("race@example.com");
+    const results = await Promise.all(
+      [{ allow_keep: false }, { discard_bodies: true }, { audit_retention_days: 7 }].map((body) => call("PUT", "/v2/settings", { token: owner_key, body })),
+    );
+    expect(results.map((r) => r.status)).toEqual([200, 200, 200]);
+    const row = await env.DB.prepare("SELECT settings_json FROM owners").first<{ settings_json: string }>();
+    expect(JSON.parse(row!.settings_json)).toMatchObject({ allow_keep: false, discard_bodies: true, audit_retention_days: 7 });
+  });
+});
+
 const newInbox = async (token: string, body: object = {}) => (await call("POST", "/v2/inboxes", { token, body })).json;
 const expiry = async (id: string) =>
   (await env.DB.prepare("SELECT expires_at FROM inboxes WHERE id = ?").bind(id).first<{ expires_at: string | null }>())!.expires_at;

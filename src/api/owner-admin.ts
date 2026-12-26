@@ -107,14 +107,23 @@ export async function deleteOwnerInbox(c: Context<AppEnv>) {
   return c.json({ deleted: true });
 }
 
+// Each retry means another request wrote the settings in between, so this many failures in a row is not ordinary use.
+const SETTINGS_ATTEMPTS = 10;
+
 export async function updateSettings(c: Context<AppEnv>) {
   const body = await readBody(c);
   const id = ownerId(c);
-  const row = await c.env.DB.prepare("SELECT settings_json FROM owners WHERE id = ?").bind(id).first<{ settings_json: string | null }>();
-  const next = mergeSettings(readSettings(row?.settings_json), body);
-  await c.env.DB.prepare("UPDATE owners SET settings_json = ? WHERE id = ?").bind(JSON.stringify(next), id).run();
-  c.set("auditDetail", { changed: Object.keys(body) });
-  return c.json({ settings: next });
+  // Compare-and-swap: write only over the value that was merged into, so concurrent updates cannot undo each other.
+  for (let attempt = 0; attempt < SETTINGS_ATTEMPTS; attempt++) {
+    const row = await c.env.DB.prepare("SELECT settings_json FROM owners WHERE id = ?").bind(id).first<{ settings_json: string | null }>();
+    const current = row?.settings_json ?? null;
+    const next = mergeSettings(readSettings(current), body);
+    const res = await c.env.DB.prepare("UPDATE owners SET settings_json = ?1 WHERE id = ?2 AND settings_json IS ?3").bind(JSON.stringify(next), id, current).run();
+    if (!res.meta.changes) continue;
+    c.set("auditDetail", { changed: Object.keys(body) });
+    return c.json({ settings: next });
+  }
+  throw new ApiError(409, "settings_conflict", "The settings kept changing while this update was applied.", "Send the request again.");
 }
 
 export async function listAudit(c: Context<AppEnv>) {
