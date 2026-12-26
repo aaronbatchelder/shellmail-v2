@@ -7,7 +7,7 @@ import type { AppEnv } from "./app";
 import { CLIENT_HEADER, clientOf } from "../client";
 import { ApiError } from "../lib/errors";
 import { clock } from "../lib/http";
-import { LATENCY_BUCKETS, WAIT_BUCKETS, bucket, isSynthetic, track, type Dims } from "../metrics";
+import { LATENCY_BUCKETS, WAIT_BUCKETS, bucket, isSynthetic, metricsEnabled, track, type Dims } from "../metrics";
 
 type Outcome = Dims<"wait_for_code">["outcome"];
 
@@ -20,19 +20,21 @@ const ERROR_OUTCOMES: Partial<Record<string, Outcome>> = {
 
 // Mail wait_for_code skips because it could not be read ('unparsed' also matches html_unparsed).
 const HAS_UNREADABLE = "SELECT 1 FROM messages WHERE inbox_id = ? AND instr(flags_json, 'unparsed') > 0 LIMIT 1";
-// An earlier successful wait_for_code by this owner, from the guard's audit rows (kept 90 days by default).
-const HAD_CODE = "SELECT EXISTS (SELECT 1 FROM audit_log WHERE owner_id = ? AND action = 'GET /v2/inboxes/:id/code' AND result = 'ok' AND ts < ?) AS seen";
+// Marks the owner's first successful wait_for_code. Only the request that sets it counts first_code.
+const MARK_FIRST_CODE = "UPDATE owners SET first_code_at = ? WHERE id = ? AND first_code_at IS NULL";
 
 export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Response>): Handler<AppEnv> {
   return async (c) => {
+    // Nothing would be recorded: skip the wrapper's lookups and response parsing entirely.
+    if (!metricsEnabled(c.env)) return handler(c);
     const started = clock.now();
-    const startedIso = new Date().toISOString();
     const p = c.get("principal");
     const ownerId = p.kind === "agent" ? p.ownerId : null;
     const synthetic = isSynthetic(c.env, ownerId);
     const record = (outcome: Outcome, waitedMs: number, latencyMs: number | null) => {
       const waited = bucket(Math.floor(waitedMs / 1000), WAIT_BUCKETS);
-      const latency = latencyMs === null ? null : bucket(Math.floor(Math.max(0, latencyMs) / 1000), LATENCY_BUCKETS);
+      // Unknown (an unreadable timestamp gives NaN) is "na", never the largest bucket.
+      const latency = latencyMs === null || !Number.isFinite(latencyMs) ? null : bucket(Math.floor(Math.max(0, latencyMs) / 1000), LATENCY_BUCKETS);
       track(c.env, "wait_for_code", { outcome, waited_s: waited, latency_s: latency ?? "na", synthetic }, { waited_s: waited, latency_s: latency ?? -1 });
     };
 
@@ -63,8 +65,8 @@ export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Respons
           const body = await res.clone().json<{ code: string | null; received_at: string }>();
           record(body.code ? "code" : "link", waited, fetchedAt - Date.parse(body.received_at));
           if (ownerId === null) return;
-          const prior = await c.env.DB.prepare(HAD_CODE).bind(ownerId, startedIso).first<{ seen: number }>();
-          if (prior && !prior.seen) track(c.env, "first_code", { client });
+          const marked = await c.env.DB.prepare(MARK_FIRST_CODE).bind(new Date(fetchedAt).toISOString(), ownerId).run();
+          if (marked.meta.changes === 1) track(c.env, "first_code", { client });
         })().catch(() => undefined),
       );
     }

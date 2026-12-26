@@ -66,3 +66,25 @@ describe("wait_for_code metrics", () => {
     expect(m.of("first_code")).toEqual([["clawhub-skill"]]);
   });
 });
+
+describe("first_code", () => {
+  it("is counted once per owner even after the audit log is pruned, and once under concurrency", async () => {
+    const { token, inbox } = await setup();
+    await codeMail(inbox.address);
+    const m = captureMetrics();
+    await Promise.all([getCode(token, inbox.inbox_id), getCode(token, inbox.inbox_id), getCode(token, inbox.inbox_id)]);
+    expect(m.of("first_code")).toEqual([["none"]]);
+    await env.DB.prepare("DELETE FROM audit_log").run();
+    await getCode(token, inbox.inbox_id);
+    expect(m.of("first_code")).toEqual([["none"]]);
+  });
+});
+
+it("records an unknown latency as na, not as the largest bucket", async () => {
+  const { token, inbox } = await setup();
+  await codeMail(inbox.address);
+  await env.DB.prepare("UPDATE messages SET received_at = 'not a time'").run();
+  const m = captureMetrics();
+  expect((await getCode(token, inbox.inbox_id)).status).toBe(200);
+  expect(codeEvents(m)).toEqual([{ dims: ["code", "0", "na", "false"], doubles: [1, 0, -1] }]);
+});

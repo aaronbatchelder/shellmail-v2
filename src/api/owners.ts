@@ -1,36 +1,97 @@
 // src/api/owners.ts
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
+import type { Env } from "../env";
 import { audit } from "../audit";
 import { CLIENT_HEADER, clientOf } from "../client";
 import { getMailer, type Mailer } from "../mailer";
 import { track } from "../metrics";
 import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
+import { hostMatches, isValidHost } from "../lib/domains";
 import { readBody } from "../lib/http";
-import { HOUR, checkRate } from "../lib/ratelimit";
+import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
+import { emailRateKey, ipBuckets, rateKeySecret } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 
-const EMAIL_RE = /^[^\s@,;<>"]{1,64}@[^\s@,;<>"']{1,253}\.[a-z]{2,63}$/; // apostrophes allowed in the local part (o'brien@)
+// ASCII only: a mail system may fold Unicode look-alikes (fullwidth letters, long s, soft hyphen, zero-width
+// space, the ideographic full stop) into another domain, ours included, after this check has passed.
+// The local part is RFC 5322 atext and dots, apostrophes allowed (o'brien@), without '%' (old source routing).
+// No comments, quotes, brackets or address literals anywhere.
+const LOCAL_RE = /^[a-z0-9!#$&'*+\-./=?^_`{|}~]{1,64}$/;
 const INTENDED_USES = ["codes", "reading", "sending"] as const;
 type Purpose = "signup" | "recover";
 
-function normEmail(v: unknown): string {
+// Special-use and private TLDs (RFC 2606, 6761, 6762, 7686; ICANN's .internal) and .arpa: no public mailbox.
+const RESERVED_TLDS = ["invalid", "test", "example", "localhost", "local", "onion", "internal", "arpa"];
+
+// Our own inboxes can receive the code mail, so an agent could sign itself up as a new owner with one.
+function reservedEmailDomain(domain: string, env: Env): boolean {
+  if (RESERVED_TLDS.includes(domain.slice(domain.lastIndexOf(".") + 1))) return true;
+  const extra = (env.RESERVED_EMAIL_DOMAINS ?? "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
+  return [env.DOMAIN, ...extra].some((d) => hostMatches(domain, d));
+}
+
+function normEmail(v: unknown, env: Env): string {
   const email = typeof v === "string" ? v.trim().toLowerCase() : "";
-  if (!EMAIL_RE.test(email)) throw new ApiError(400, "invalid_email", "That is not a valid email address.", "Send {\"email\": \"you@example.com\"}.");
+  const at = email.lastIndexOf("@");
+  const domain = email.slice(at + 1);
+  if (at < 1 || !LOCAL_RE.test(email.slice(0, at)) || !isValidHost(domain)) {
+    throw new ApiError(400, "invalid_email", "That is not a valid email address.", "Send {\"email\": \"you@example.com\"}.");
+  }
+  if (reservedEmailDomain(domain, env)) {
+    throw new ApiError(400, "invalid_email", "Use your own email, not a ShellMail address.", "Sign up with an address a person reads, like you@yourcompany.com.");
+  }
   return email;
 }
 
-const clientIp = (c: Context<AppEnv>) => c.req.header("CF-Connecting-IP") ?? "unknown";
+// Per hour, per requester: the narrow bucket is one /32 or /64, the wide one its /24 or /48. Wide is 4x narrow,
+// so a few people behind one network are not blocked by one another, while one /48 cannot fan out into
+// 65,536 /64s of full allowance.
+const CODE_IP_LIMIT = 20;
+const VERIFY_IP_LIMIT = 30;
+const WIDE_FACTOR = 4;
+
+async function rateLimitIp(c: Context<AppEnv>, name: "code" | "verify", limit: number): Promise<void> {
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const { narrow, wide } = await ipBuckets(ip, rateKeySecret(c.env));
+  await checkRate(c.env.DB, `${name}-ip:${narrow}`, limit, HOUR);
+  await checkRate(c.env.DB, `${name}-net:${wide}`, limit * WIDE_FACTOR, HOUR);
+}
 
 async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
   // IP first, so a blocked IP cannot go on using up other people's per-email allowance.
-  await checkRate(c.env.DB, `code-ip:${clientIp(c)}`, 20, HOUR);
-  await checkRate(c.env.DB, `code:${email}`, 5, HOUR);
-  await checkRate(c.env.DB, `code-day:${email}`, 10, 24 * HOUR);
+  await rateLimitIp(c, "code", CODE_IP_LIMIT);
+  const who = await emailRateKey(rateKeySecret(c.env), email);
+  await checkRate(c.env.DB, `code:${who}`, 5, HOUR);
+  await checkRate(c.env.DB, `code-day:${who}`, 10, 24 * HOUR);
 }
 
-async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): Promise<void> {
+// All code mail, across every owner, in any 24 hours. The default stays under Resend Free's 100 a day.
+const OWNER_MAIL_KEY = "owner-mail";
+const DEFAULT_OWNER_MAIL_DAILY_CAP = 80;
+
+function ownerMailCap(env: Env): number {
+  const raw = env.OWNER_MAIL_DAILY_CAP?.trim();
+  const n = raw ? Number(raw) : NaN;
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_OWNER_MAIL_DAILY_CAP;
+}
+
+async function mailerBusy(db: D1Database): Promise<ApiError> {
+  const freesAt = await rateFreesAt(db, OWNER_MAIL_KEY, DAY);
+  const hours = Math.max(1, Math.ceil(((freesAt ?? Date.now() + DAY) - Date.now()) / HOUR));
+  return new ApiError(503, "mailer_busy", "We have sent as many code emails today as we can.", `Try again in ${hours} hour${hours === 1 ? "" : "s"}.`, {
+    retry_after_hours: hours,
+  });
+}
+
+// Spent in one statement, so parallel requests cannot pass the cap.
+async function takeMailBudget(c: Context<AppEnv>): Promise<void> {
+  if (!(await takeRate(c.env.DB, OWNER_MAIL_KEY, ownerMailCap(c.env), DAY))) throw await mailerBusy(c.env.DB);
+}
+
+// `budgetTaken`: the caller already spent this mail's budget slot.
+async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose, budgetTaken = false): Promise<void> {
   let mailer: Mailer;
   try {
     mailer = getMailer(c.env);
@@ -38,6 +99,7 @@ async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): P
     track(c.env, "owner_code_email", { purpose, result: "misconfigured" });
     throw error;
   }
+  if (!budgetTaken) await takeMailBudget(c);
   const code = randomCode6();
   const what = purpose === "signup" ? "setup" : "recovery";
   try {
@@ -68,7 +130,7 @@ async function ownerIdFor(db: D1Database, email: string): Promise<string | null>
 
 export async function createOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
-  const email = normEmail(body.email);
+  const email = normEmail(body.email, c.env);
   await rateLimitCodes(c, email);
   // The answer is the same either way, so signup does not reveal which emails have accounts.
   await issueCode(c, email, (await ownerIdFor(c.env.DB, email)) ? "recover" : "signup");
@@ -80,12 +142,15 @@ export async function createOwner(c: Context<AppEnv>) {
 
 export async function recoverOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
-  const email = normEmail(body.email);
+  const email = normEmail(body.email, c.env);
   await rateLimitCodes(c, email);
+  // Spent before answering and whether or not the account exists, so neither the answer nor the budget
+  // left for the next request shows which emails have accounts.
+  await takeMailBudget(c);
   // Runs after the response, so neither timing nor a mail failure shows whether the account exists.
   c.executionCtx.waitUntil(
     (async () => {
-      if (await ownerIdFor(c.env.DB, email)) await issueCode(c, email, "recover");
+      if (await ownerIdFor(c.env.DB, email)) await issueCode(c, email, "recover", true);
     })().catch((err) => console.error("recover_code_failed", err)),
   );
   return c.json({ status: "code_sent_if_account_exists", next_step: "POST /v2/owners/verify with the email and the code." }, 202);
@@ -93,12 +158,12 @@ export async function recoverOwner(c: Context<AppEnv>) {
 
 export async function verifyOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
-  const email = normEmail(body.email);
+  const email = normEmail(body.email, c.env);
   const code = typeof body.code === "string" ? body.code.trim() : "";
   const intended = INTENDED_USES.find((u) => u === body.intended_use) ?? null;
   const invalid = new ApiError(400, "invalid_code", "That code is wrong, expired, or was guessed too many times.", "Request a new code with POST /v2/owners.");
 
-  await checkRate(c.env.DB, `verify-ip:${clientIp(c)}`, 30, HOUR);
+  await rateLimitIp(c, "verify", VERIFY_IP_LIMIT);
   // Input that cannot be a code is not a guess, so it costs no attempt.
   if (!/^\d{6}$/.test(code)) throw invalid;
 

@@ -49,7 +49,7 @@ export const EVENTS = {
 
 // A count: a non-negative integer, at most MAX_COUNT.
 const COUNT = "count" as const;
-const MAX_COUNT = 1_000_000;
+export const MAX_COUNT = 1_000_000;
 
 // Numeric values, written as double2, double3, ...: bucket bounds or counts only.
 export const VALUES = {
@@ -120,10 +120,18 @@ export function track<E extends EventName>(
   }
 }
 
+// A value that is not a number (NaN) also lands in the last bucket: callers that can get one must check first.
+// A count made to fit the vocabulary: a non-negative integer, at most MAX_COUNT.
+export const clampCount = (n: number): number => (Number.isFinite(n) ? Math.min(MAX_COUNT, Math.max(0, Math.floor(n))) : 0);
+
 export function bucket<const B extends readonly number[]>(value: number, bounds: B): B[number] {
   for (const b of bounds) if (value <= b) return b;
   return bounds[bounds.length - 1]! as B[number];
 }
+
+// Whether anything can be recorded. A hook that needs a D1 lookup checks this first, so a deployment
+// without the binding never pays for metrics.
+export const metricsEnabled = (env: Env): boolean => Boolean(env.METRICS);
 
 // Traffic from the canary's owner, kept apart so it doesn't count as usage.
 export const isSynthetic = (env: Env, ownerId: string | null | undefined): boolean =>

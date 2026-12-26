@@ -7,7 +7,7 @@ import { ApiError } from "../lib/errors";
 import { clampWait, clock, readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso, parseTtl } from "../lib/time";
-import { isSynthetic, track } from "../metrics";
+import { isSynthetic, metricsEnabled, track } from "../metrics";
 import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
 import { sandboxView, withheldView, type ExtractionRow, type MessageRow } from "./views";
@@ -131,12 +131,13 @@ export async function createInbox(c: Context<AppEnv>) {
   });
   const client = clientOf(c.req.header(CLIENT_HEADER));
   track(c.env, "inbox_created", { anchored: forDomain !== null, keep, synthetic: isSynthetic(c.env, p.ownerId), client });
-  // The owner's first inbox ever (deleted inboxes keep their row). Checked after the response.
-  c.executionCtx.waitUntil(
-    c.env.DB.prepare("SELECT EXISTS (SELECT 1 FROM inboxes WHERE owner_id = ? AND id != ?) AS seen")
-      .bind(p.ownerId, row.id)
-      .first<{ seen: number }>()
-      .then((r) => { if (r && !r.seen) track(c.env, "first_inbox", { client }); }, () => undefined),
+  // The owner's first inbox ever: the request that sets the mark counts it, so concurrent ones count it once.
+  // After the response.
+  if (metricsEnabled(c.env)) c.executionCtx.waitUntil(
+    c.env.DB.prepare("UPDATE owners SET first_inbox_at = ? WHERE id = ? AND first_inbox_at IS NULL")
+      .bind(row.created_at, p.ownerId)
+      .run()
+      .then((r) => { if (r.meta.changes === 1) track(c.env, "first_inbox", { client }); }, () => undefined),
   );
   c.set("auditTarget", row.id);
   return c.json(view(row), 201);
