@@ -200,7 +200,7 @@ export interface Delivery {
 export interface Verdict {
   verified: boolean;
   reason?: "recipient_unbound"; // authentic, but not shown to have been sent to this inbox
-  subjectUnsigned?: true; // verified, but the Subject could have been added by anyone: take nothing from it
+  subjectUnsigned?: true; // verified, but the Subject could have been added by anyone: neither show it nor take from it
 }
 
 const UNVERIFIED: Verdict = { verified: false };

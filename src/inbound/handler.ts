@@ -112,7 +112,8 @@ async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Dat
   return {
     fromAddress: truncate(parsed.fromAddress, MAX_HEADER_CHARS),
     fromName: truncate(parsed.fromName, MAX_FROM_NAME_CHARS),
-    subject: truncate(parsed.subject, MAX_SUBJECT_CHARS),
+    // Not stored when unsigned, so no view can show it.
+    subject: subjectUnsigned ? null : truncate(parsed.subject, MAX_SUBJECT_CHARS),
     messageId: truncate(parsed.messageId, MAX_HEADER_CHARS),
     inReplyTo: truncate(parsed.inReplyTo, MAX_HEADER_CHARS),
     senderDomain,

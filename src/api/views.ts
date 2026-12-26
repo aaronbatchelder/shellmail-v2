@@ -35,7 +35,8 @@ export function withheldView(m: MessageRow, reason: Withheld) {
 }
 
 // The Sandbox view: everything an agent may see about a message. Never a body. The subject and From
-// address are sender-written text, so they are shown only when the sender is verified.
+// address are sender-written text, so they are shown only when the sender is verified (and the subject only when
+// stored: one the sender's signature does not cover is not).
 export function sandboxView(m: MessageRow, ex: ExtractionRow[]) {
   const verified = m.sender_verified === 1;
   return {
@@ -44,7 +45,7 @@ export function sandboxView(m: MessageRow, ex: ExtractionRow[]) {
     from: verified ? m.from_address : null,
     sender_domain: m.sender_domain,
     sender_verified: verified,
-    subject: verified ? (m.subject ?? "").slice(0, MAX_SUBJECT).replace(/[\uD800-\uDBFF]$/, "") : null,
+    subject: verified && m.subject !== null ? m.subject.slice(0, MAX_SUBJECT).replace(/[\uD800-\uDBFF]$/, "") : null,
     codes: ex.filter((e) => e.kind === "code").map((e) => e.value),
     links: ex.filter((e) => e.kind === "link").map((e) => e.value),
     flags: JSON.parse(m.flags_json) as string[],
