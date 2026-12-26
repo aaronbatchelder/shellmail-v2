@@ -12,7 +12,7 @@ const parse = (raw: string) => parseEmail(new TextEncoder().encode(raw).buffer a
 // The whole path: raw bytes -> parsed headers and From -> verdict.
 async function verdict(raw: string): Promise<boolean> {
   const p = await parse(raw);
-  return verifySender(readAuthResults(p.headers, "mx.test"), { fromDomain: domainOf(p.fromAddress), headers: p.headers }).verified;
+  return verifySender(readAuthResults(p.headers, "mx.test"), { fromDomain: domainOf(p.fromAddress), headers: p.headers, recipient: "x@shellmail.test" }).verified;
 }
 const mail = (auth: string | undefined, from = "no-reply@acme.com", extraHeaders?: string[], dkim?: string[]) =>
   rawEmail({ from, to: "x@shellmail.test", subject: "Verify", text: "hi", auth, extraHeaders, dkim });

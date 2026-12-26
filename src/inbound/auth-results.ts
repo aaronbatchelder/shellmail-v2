@@ -1,4 +1,5 @@
 // src/inbound/auth-results.ts
+import { addressParser } from "postal-mime";
 import { hostMatches, senderSite, signingDomain } from "../lib/domains";
 
 // One reported DKIM pass, with what names the signature it was for.
@@ -192,13 +193,27 @@ function pinned(pass: DkimPass, all: Signature[]): Signature | null {
 export interface Delivery {
   fromDomain: string | null;
   headers: Headers;
+  recipient: string; // the inbox's address, in lower case
 }
 
 export interface Verdict {
   verified: boolean;
+  reason?: "recipient_unbound"; // authentic, but not shown to have been sent to this inbox
 }
 
 const UNVERIFIED: Verdict = { verified: false };
+
+// A signed message can be sent again to anyone, so it counts only where its one To header names the inbox.
+function addressedTo(m: Delivery): boolean {
+  const to = m.headers.filter((h) => h.key === "to");
+  return to.length === 1 && addressParser(to[0]!.value, { flatten: true }).some((x) => x.address?.toLowerCase() === m.recipient);
+}
+
+// h= names the headers a signature covers.
+const signs = (t: Signature, name: string) => (t.get("h") ?? "").toLowerCase().split(":").includes(name);
+
+const BOUND: Verdict = { verified: true };
+const UNBOUND: Verdict = { verified: false, reason: "recipient_unbound" };
 
 export function verifySender(a: AuthResults, m: Delivery): Verdict {
   if (!a.trusted || !m.fromDomain) return UNVERIFIED;
@@ -211,7 +226,9 @@ export function verifySender(a: AuthResults, m: Delivery): Verdict {
       .filter((p) => a.dkimPass.includes(p.d) && covers(p.d, from))
       .map((p) => pinned(p, all))
       .filter((t) => t !== null);
-    return { verified: usable.length > 0 };
+    if (!usable.length) return UNVERIFIED;
+    return addressedTo(m) && usable.some((t) => signs(t, "to")) ? BOUND : UNBOUND;
   }
-  return { verified: dmarcVouches(a, from) };
+  if (!dmarcVouches(a, from)) return UNVERIFIED;
+  return addressedTo(m) ? BOUND : UNBOUND;
 }

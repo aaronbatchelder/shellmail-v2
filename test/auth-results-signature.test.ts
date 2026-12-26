@@ -21,7 +21,7 @@ const SIG = (o?: Record<string, string | null>) => H("dkim-signature", tags(o));
 
 const MESSAGE = [H("from", "A Person <a@gmail.com>"), H("to", `<${TO}>`), H("subject", "Code"), H("date", "Fri, 25 Dec 2026 10:00:00 +0000")];
 
-const judge = (headers: { key: string; value: string }[]) => verifySender(readAuthResults(headers, "mx.test"), { fromDomain: "gmail.com", headers });
+const judge = (headers: { key: string; value: string }[]) => verifySender(readAuthResults(headers, "mx.test"), { fromDomain: "gmail.com", headers, recipient: TO });
 const verified = (headers: { key: string; value: string }[]) => judge(headers).verified;
 
 describe("signature pinning", () => {
@@ -54,5 +54,37 @@ describe("signature pinning", () => {
   it("does not fall back to DMARC when the site's own signature does not qualify", () => {
     const ar = H("authentication-results", "mx.test; dkim=pass header.d=gmail.com header.s=20260707; dmarc=pass header.from=gmail.com");
     expect(verified([ar, SIG({ s: "other" }), ...MESSAGE])).toBe(false);
+  });
+});
+
+describe("replay binding", () => {
+  const to = (...values: string[]) => [...MESSAGE.filter((h) => h.key !== "to"), ...values.map((v) => H("to", v))];
+
+  it.each([`<${TO}>`, TO.toUpperCase(), `"Someone, Else" <other@example.com>, Me <${TO}>`, `list: ${TO};`])("accepts To: %s", (value) => {
+    expect(verified([AR(), SIG(), ...to(value)])).toBe(true);
+  });
+
+  it("accepts h= naming To in any case", () => {
+    expect(verified([AR(), SIG({ h: "From : TO : subject" }), ...MESSAGE])).toBe(true);
+  });
+
+  it.each([
+    ["h= does not cover To", [AR(), SIG({ h: "from:subject:date" }), ...MESSAGE]],
+    ["h= names only a header like To", [AR(), SIG({ h: "from:reply-to:delivered-to:subject" }), ...MESSAGE]],
+    ["To names another inbox", [AR(), SIG(), ...to("<other@shellmail.test>")]],
+    ["the inbox is only the display name", [AR(), SIG(), ...to(`"${TO}" <other@example.com>`)]],
+    ["there is no To", [AR(), SIG(), ...to()]],
+  ])("is recipient_unbound when %s", (_name, headers) => {
+    expect(judge(headers)).toMatchObject({ verified: false, reason: "recipient_unbound" });
+  });
+
+  it("holds mail that only DMARC vouches for to the same recipient", () => {
+    const ar = H("authentication-results", "mx.test; spf=pass smtp.mailfrom=a@gmail.com; dmarc=pass header.from=gmail.com");
+    expect(verified([ar, ...MESSAGE])).toBe(true);
+    expect(judge([ar, ...to("<other@shellmail.test>")])).toMatchObject({ verified: false, reason: "recipient_unbound" });
+  });
+
+  it("gives no recipient reason to mail that fails anyway", () => {
+    expect(judge([AR(), SIG({ s: "other" }), ...to("<other@shellmail.test>")]).reason).toBeUndefined();
   });
 });

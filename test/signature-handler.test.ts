@@ -1,0 +1,39 @@
+// Signature conditions, through delivery and the API.
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { call, deliverRaw, pass, rawEmail, signup } from "./helpers";
+
+async function setup() {
+  const { agent_token } = await signup();
+  const create = async () => (await call("POST", "/v2/inboxes", { token: agent_token, body: { for: "acme.com" } })).json;
+  return { token: agent_token, create };
+}
+
+const genuine = (to: string) => rawEmail({ from: "a@acme.com", to, subject: "Code", text: "Your verification code is 482913", auth: pass("acme.com") });
+
+const get = (token: string, inbox: { inbox_id: string }, path: string) => call("GET", `/v2/inboxes/${inbox.inbox_id}/${path}`, { token });
+
+const authOf = async (inboxId: string) =>
+  JSON.parse((await env.DB.prepare("SELECT auth_json FROM messages WHERE inbox_id = ?").bind(inboxId).first<{ auth_json: string }>())!.auth_json);
+
+async function expectWithheld(token: string, inbox: { inbox_id: string }) {
+  const listed = await get(token, inbox, "emails");
+  expect(listed.json.emails[0]).toMatchObject({ withheld: "sender_unverified", sender_verified: false });
+  const code = await get(token, inbox, "code?wait=0");
+  expect([code.status, code.json.error]).toEqual([409, "ignored_unverified"]);
+  expect(listed.text + code.text).not.toMatch(/482913|recipient_unbound/);
+}
+
+describe("replayed mail", () => {
+  it("is withheld from another inbox than the one it was addressed to", async () => {
+    const { token, create } = await setup();
+    const first = await create();
+    const second = await create();
+    const source = genuine(first.address);
+    await deliverRaw(first.address, source);
+    await deliverRaw(second.address, source);
+    expect((await get(token, first, "code?wait=0")).json.code).toBe("482913");
+    await expectWithheld(token, second);
+    expect((await authOf(second.inbox_id)).unverified_reason).toBe("recipient_unbound");
+  });
+});
