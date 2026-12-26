@@ -5,7 +5,10 @@ export interface LinkResult {
   ignored: { url: string; host: string | null; reason: string }[];
 }
 
-const VERIFY_HINT = /verify|confirm|activate|magic|token|login|signin|sign-in|auth|reset/i;
+const VERIFY_HINT = /verif|confirm|activat|magic|token|log[-_]?in|sign[-_]?in|one[-_]?time|auth|reset/i;
+// The same in prose, where a URL itself says nothing: "Here's your magic link:".
+const ACTION_WORDS = /\b(?:sign(?:ing)?[ -]?in|log(?:ging)?[ -]?in|magic link|verif\w*|confirm\w*|activat\w*|reset)\b/i;
+const LOOK_BACK = 200; // characters before a bare URL read for those words
 const BOILERPLATE = /unsubscribe|privacy|terms|preferences|legal|cookie/i;
 const UNSUBSCRIBE = /(?<![a-z])unsubscribe(?![a-z])/i; // as a whole word: tokens contain anything
 // A bare URL ends at a ")" that nothing in it opened, so "(see https://x)" and "Markdown](https://x)" work.
@@ -34,11 +37,25 @@ function refusal(u: URL, host: string, site: string | null): string | null {
   return null;
 }
 
+// Do the words before the URL at `at`, on its line or the last non-empty line above, ask for an action?
+// Words that introduce another URL don't count for this one.
+function introduced(text: string, at: number): boolean {
+  const lines = text.slice(Math.max(0, at - LOOK_BACK), at).split("\n");
+  const same = lines.pop()!.replace(BARE_URL, " ");
+  const above = lines.filter((line) => line.trim()).pop() ?? "";
+  return ACTION_WORDS.test(same) || (!above.includes("://") && ACTION_WORDS.test(above));
+}
+
 // `site` is the inbox's declared domain if it has one, otherwise the sender's domain. `actionHrefs` are
 // those whose label says to sign in or confirm: they rank like a URL that says so.
 export function extractLinks(hrefs: string[], text: string, site: string | null, actionHrefs: string[] = []): LinkResult {
   const actions = new Set(actionHrefs.map((raw) => URL.parse(raw)?.href));
-  const bare = [...text.matchAll(BARE_URL)].map((m) => m[0].replace(TRAILING, ""));
+  const bare: string[] = [];
+  for (const m of text.matchAll(BARE_URL)) {
+    const url = m[0].replace(TRAILING, "");
+    bare.push(url);
+    if (introduced(text, m.index)) actions.add(URL.parse(url)?.href);
+  }
   const out: LinkResult = { kept: [], ignored: [] };
   const seen = new Set<string>();
   for (const raw of [...hrefs, ...bare]) {
