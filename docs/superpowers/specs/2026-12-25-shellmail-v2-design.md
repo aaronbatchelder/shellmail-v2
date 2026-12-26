@@ -40,9 +40,9 @@ v2 is written from this spec and from v1's public interface (README, `openapi.js
 
 **Becoming an owner from the agent's first call (device flow, Stage A of `docs/research/2026-12-26-no-signup-inbox-proposal.md`):**
 1. An agent with no token calls `POST /v2/start`. It gets a session secret (kept out of the model's context), a user code (8 letters of the RFC 8628 alphabet, shown as `WXYZ-BCDF`), a `verify_url` and, when the server has a `TRY_DOMAIN`, a demo inbox with its agent token. Nothing is mailed.
-2. Its human opens `verify_url` (valid 72 hours) in a browser, types or confirms an email, passes Turnstile and gets a sign-in link (valid 24 hours). The page and the mail are held to the same gate as owner codes. Opening the link shows the code, the client and the requester's country, with Approve and Deny buttons; only a POST decides, so a mail scanner that fetches the link approves nothing.
-3. Approve with a new email turns the session's unclaimed owner into a verified owner. Approve with an email that already has an owner moves the session's token and demo inbox to that owner, whose key is neither rotated nor shown. This path never calls `POST /v2/owners/verify`. Deny revokes the token.
-4. `POST /v2/start/poll` then returns the session's agent token: the same token as the demo's, derived from the session secret, so the server never stores it.
+2. Its human opens `verify_url` (valid 72 hours) in a browser, types an email (never prefilled: the agent cannot suggest one), passes Turnstile and gets a sign-in link (valid 24 hours). The page and the mail are held to the same gate as owner codes. Once a link went to one email, the session refuses links to any other (`409`); the agent can start again. Sending the link sets a random `__Host-` cookie (HttpOnly, Secure, SameSite=Lax) in that browser and stores its hash on the session. Opening the link shows the client and the requester's country, with Approve and Deny buttons; only a POST decides. From the browser that asked, that is all; from any other (a second device, a form-submitting mail scanner, an agent with curl) the POST must also pass Turnstile.
+3. Approve with a new email turns the session's unclaimed owner into a verified owner. Approve with an email that already has an owner is guarded against consent phishing: the page warns, does not show the code and requires the owner to type the code their own agent shows; the owner is mailed a notice (client, country, time) whose link revokes the agent by POST, or keeps it; and the token is on probation (at most 3 live inboxes, `403 probation_limit`) for 24 hours or until the owner keeps it. The session's token and demo inbox then move to that owner, whose key is neither rotated nor shown. This path never calls `POST /v2/owners/verify`. Deny revokes the token.
+4. `POST /v2/start/poll` then returns the session's agent token with `approved_by`, the approver's email masked (`a•••@gmail.com`), which the agent shows its human. The token is the same as the demo's (the demo token becomes the real token), derived from the session secret, so the server never stores it. An unclaimed token is refused once its owner's `unclaimed_expires_at` passes, whether or not retention has run.
 
 **The owner key is shown only to the human, in a browser or the CLI, never in a tool result or any response an agent receives.**
 
@@ -112,8 +112,9 @@ The API never reads message data except through Policy. Identity (later) attache
 - `webhooks(id, owner_id, token_id, url, secret, format, created_at)`: `token_id` null means owner-wide; `secret` is stored so deliveries can be signed
 - `forwarders(owner_id, address, verified_at)`
 - `audit_log(id, ts, owner_id, token_id, action, target, result, detail_json)`: insert only, never contains email bodies
+- `tokens` also has `probation_until`, `notice_hash` and `notice_expires_at`, for agents added to an existing account by a sign-in link
 - `owners` also has `tier` (`verified` or `unclaimed`), `unclaimed_expires_at` and `origin_client` (the `channel/version` that started it), plus `first_inbox_at` and `first_code_at` for the funnel counters
-- `start_sessions(id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at, approved_at, decision_id, demo_sent_at)`: device-flow sessions, 72 hours; `ip_bucket` is an HMAC of the /32 or /64, never an IP
+- `start_sessions(id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at, approved_at, decision_id, demo_sent_at, link_sent_at, browser_hash)`: device-flow sessions, 72 hours; `ip_bucket` is an HMAC of the /32 or /64, never an IP
 - `owner_codes` also holds sign-in links (`purpose = 'link'`, the token's hash, `session_id`)
 - Funnel counts are Analytics Engine events (section 16), not a D1 table: the proposal's `funnel_daily` was not built
 
@@ -144,13 +145,13 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 **v2 REST (agent token)**
 - `POST /v2/inboxes` · `DELETE /v2/inboxes/{id}`
 - `GET /v2/inboxes/{id}/code?wait=` · `GET /v2/inboxes/{id}/emails?wait=`
-- `POST /v2/demo/send`: mails a code from the demo sender to the session's demo inbox, once per session (unclaimed tokens allowed)
+- `POST /v2/demo/send`: writes a code from the demo sender straight into the session's demo inbox (no mail is sent, so it spends no mail budget), once per session (unclaimed tokens allowed)
 - `GET /v2/emails/{id}` (Reader) · `GET /v2/search` (Reader) · `GET /v2/threads` (Reader) · `POST /v2/emails/{id}/ask` (Reader, quarantine mode)
 
 **v2 REST (no auth)**
 - `POST /v2/owners` · `POST /v2/owners/verify` · `POST /v2/owners/recover` · `GET /health`
 - `POST /v2/start` · `POST /v2/start/poll` (device flow, section 4)
-- `GET /go/{user_code}` · `POST /go/{user_code}` · `GET /go/link/{token}` · `POST /go/link/{token}`: HTML pages for the human; GET never changes anything
+- `GET /go/{user_code}` · `POST /go/{user_code}` · `GET /go/link/{token}` · `POST /go/link/{token}` · `GET /go/notice/{token}` · `POST /go/notice/{token}`: HTML pages for the human; GET never changes anything
 
 **v2 REST (owner key)**
 - `POST /v2/tokens` (profile, reader mode, optional persistent address to assign) · `PATCH /v2/tokens/{id}` · `DELETE /v2/tokens/{id}`
@@ -191,6 +192,9 @@ Every error returns `{error, message, next_step}`. Error text never includes ema
 | `session_denied` (HTTP 410) | The human pressed Deny | `POST /v2/start` again |
 | `mailer_busy` (HTTP 503) | The day's owner-mail budget (`OWNER_MAIL_DAILY_CAP`) is spent | Try again in N hours |
 | `demo_already_sent` (HTTP 429) | `POST /v2/demo/send` a second time in one session | Call `wait_for_code` on the demo inbox |
+| `demo_inbox_full` (HTTP 409) | The demo inbox already holds its 3 messages | Call `wait_for_code` on the demo inbox |
+| `start_busy` (HTTP 503) | `START_HOURLY_CAP` sessions were started in the last hour, across all callers | Wait up to 60 minutes |
+| `probation_limit` (HTTP 403) | An agent added to an existing account in the last 24 hours, not yet confirmed by its owner, holds 3 live inboxes | Delete one, or ask the human to confirm it from the notice email |
 | `site_busy`, `sandbox_busy`, `for_required` | Stage B only; not built | |
 
 Flags (not errors) ride on results: `sender_unverified` (failed signature checks; delivered but never used for anchoring), `suspicious_content`, `hidden_text_removed`.
@@ -256,7 +260,7 @@ Rule: nothing from an email, and no address, domain, id, code or IP, is recorded
 | Event | Dimensions |
 |---|---|
 | `owner_signup` | intended_use (codes, reading, sending, unset), client |
-| `owner_code_email` | purpose (signup, recover, link, demo), result (sent, failed, misconfigured) |
+| `owner_code_email` | purpose (signup, recover, link, notice), result (sent, failed, misconfigured) |
 | `inbox_created` | anchored, keep, synthetic, client |
 | `first_inbox` | client (an owner's first inbox ever, marked on the owner) |
 | `email_received` | outcome (stored, deferred, store_failed, rejected_unknown_address, rejected_too_large, rejected_inbox_full, rejected_sender), verified, unparsed, flagged, synthetic |
@@ -265,6 +269,7 @@ Rule: nothing from an email, and no address, domain, id, code or IP, is recorded
 | `first_code` | client (an owner's first successful `wait_for_code` ever, marked on the owner) |
 | `retention_run` | had_failures; counts purged and deleted |
 | `start_funnel` | step (start_created, demo_issued, demo_code_sent, demo_code_returned, link_sent, approved, denied, expired_unapproved), client |
+| `go_abuse` | kind (miss_flood: unknown codes or links past the global hourly cap) |
 | `telemetry_report` | version (known or other), bucketed inbox and per-profile token counts |
 
 `synthetic` marks traffic from the canary's owner, so it is left out of usage numbers. `client` comes from the `ShellMail-Client: <channel>/<version>` header that clients send: one of clawhub-skill, mcp, cli, sdk, other (unrecognised) or none (no header); the version is never recorded.
