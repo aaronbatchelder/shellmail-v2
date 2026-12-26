@@ -24,7 +24,7 @@ const SIG = (o?: Record<string, string | null>) => H("dkim-signature", tags(o));
 
 const MESSAGE = [H("from", "A Person <a@gmail.com>"), H("to", `<${TO}>`), H("subject", "Code"), H("date", "Fri, 25 Dec 2026 10:00:00 +0000")];
 
-const judge = (headers: { key: string; value: string }[]) => verifySender(readAuthResults(headers, "mx.test"), { fromDomain: "gmail.com", headers, recipient: TO, receivedAt: RECEIVED });
+const judge = (headers: { key: string; value: string }[]) => verifySender(readAuthResults(headers, "mx.test"), { fromDomain: "gmail.com", headers, headerMalformed: false, recipient: TO, receivedAt: RECEIVED });
 const verified = (headers: { key: string; value: string }[]) => judge(headers).verified;
 
 describe("signature pinning", () => {

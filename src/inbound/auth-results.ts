@@ -193,13 +193,15 @@ function pinned(pass: DkimPass, all: Signature[]): Signature | null {
 export interface Delivery {
   fromDomain: string | null;
   headers: Headers;
+  headerMalformed: boolean; // see parseEmail: what was signed may not be what we read
   recipient: string; // the inbox's address, in lower case
   receivedAt: Date;
 }
 
 export interface Verdict {
   verified: boolean;
-  reason?: "recipient_unbound"; // authentic, but not shown to have been sent to this inbox
+  // recipient_unbound: authentic, but not shown to have been sent to this inbox
+  reason?: "recipient_unbound" | "header_malformed";
   subjectUnsigned?: true; // verified, but the Subject could have been added by anyone: neither show it nor take from it
 }
 
@@ -227,6 +229,7 @@ function expired(t: Signature, at: Date): boolean {
 }
 
 export function verifySender(a: AuthResults, m: Delivery): Verdict {
+  if (m.headerMalformed) return { verified: false, reason: "header_malformed" };
   if (!a.trusted || !m.fromDomain || repeatsHeader(m.headers)) return UNVERIFIED;
   const from = m.fromDomain.toLowerCase();
   // A DKIM pass from the sender's own site: that signature has to hold up, and DMARC, which may rest on it,

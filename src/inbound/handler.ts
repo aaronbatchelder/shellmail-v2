@@ -101,7 +101,7 @@ const unparsed = (): Summary => ({
 async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, forDomain: string | null, env: Env): Promise<Summary> {
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
   const senderDomain = domainOf(parsed.fromAddress);
-  const { verified, reason, subjectUnsigned } = verifySender(auth, { fromDomain: senderDomain, headers: parsed.headers, recipient, receivedAt });
+  const { verified, reason, subjectUnsigned } = verifySender(auth, { fromDomain: senderDomain, headers: parsed.headers, headerMalformed: parsed.headerMalformed, recipient, receivedAt });
   // HTML is what a reader sees; text/plain is used only when there is none.
   const clean = parsed.html ? await cleanHtml(parsed.html) : cleanText(parsed.text ?? "");
   const flags = scanFlags({ subject: parsed.subject, fromName: parsed.fromName, body: clean.text }, clean.hiddenRemoved, verified);

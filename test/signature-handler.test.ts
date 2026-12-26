@@ -86,3 +86,13 @@ describe("replayed mail", () => {
     expect((await authOf(second.inbox_id)).unverified_reason).toBe("recipient_unbound");
   });
 });
+
+describe("smuggled headers", () => {
+  it("is withheld when a line ends the header block early", async () => {
+    const { token, create } = await setup();
+    const inbox = await create();
+    await deliverRaw(inbox.address, genuine(inbox.address).replace("MIME-Version: 1.0", "Note from bank\r\nMIME-Version: 1.0"));
+    await expectWithheld(token, inbox);
+    expect((await authOf(inbox.inbox_id)).unverified_reason).toBe("header_malformed");
+  });
+});
