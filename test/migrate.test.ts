@@ -1,0 +1,206 @@
+// test/migrate.test.ts
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { buildImport } from "../scripts/lib/migrate";
+import { literal, render, type Stmt } from "../scripts/lib/sql";
+import { checkMapping } from "../scripts/lib/v1-rows";
+import { sha256Hex } from "../src/lib/crypto";
+import { call, signup } from "./helpers";
+import { NOW, TOKENS, addresses, mail, sent, webhooks } from "./fixtures/v1-rows";
+
+const apply = (statements: Stmt[]) => env.DB.batch(statements.map((s) => env.DB.prepare(s.sql).bind(...s.params)));
+const migrate = (o: { redact?: boolean; format?: "plaintext" | "sha256_hex"; rows?: typeof addresses; hooks?: typeof webhooks; namesOnly?: boolean } = {}) =>
+  buildImport(
+    { addresses: o.rows ?? addresses, mail, sent, webhooks: o.hooks ?? webhooks, held_names: [{ local: "held-name" }] },
+    { token_format: o.format ?? "plaintext" },
+    { domain: "shellmail.test", now: NOW, redact: o.redact, namesOnly: o.namesOnly },
+  );
+// Each pre-check returns one row { check_name, n }.
+const precheck = async (stmts: Stmt[]) =>
+  Object.fromEntries(await Promise.all(stmts.map(async (s) => {
+    const row = (await env.DB.prepare(s.sql).bind(...s.params).first<{ check_name: string; n: number }>())!;
+    return [row.check_name, row.n];
+  })));
+const count = async (table: string) => (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n;
+const TABLES = ["owners", "tokens", "inboxes", "messages", "extractions", "v1_bodies", "search_text", "sent_messages", "webhooks", "v1_reserved_names"];
+const counts = async () => Object.fromEntries(await Promise.all(TABLES.map(async (t) => [t, await count(t)])));
+
+describe("buildImport", () => {
+  it("makes one owner per recovery email and a Full token with its plan's quota per address", async () => {
+    const { statements, report } = await migrate();
+    await apply(statements);
+    expect(report).toMatchObject({ addresses: 4, owners: 3, plans: { free: 2, reef: 1, shell: 1 }, mail: 2, sent: 1, webhooks: 1, reserved_names: 6 });
+    expect(report.notes).toEqual({ recovery_unverified: 3 });
+    expect(report.skipped).toEqual({
+      address_unsupported: 1, recovery_email_invalid: 1, plan_unknown_used_free: 1,
+      mail_older_than_ttl: 1, mail_without_address: 1, webhook_url_refused: 1,
+    });
+    const tokens = (await env.DB.prepare("SELECT t.label, t.profile, t.send_quota_daily, t.v1_plan, o.email FROM tokens t JOIN owners o ON o.id = t.owner_id ORDER BY t.label").all()).results;
+    expect(tokens).toEqual([
+      { label: "alpha@shellmail.test", profile: "full", send_quota_daily: 10, v1_plan: "free", email: "owner@example.com" },
+      { label: "beta@shellmail.test", profile: "full", send_quota_daily: 100, v1_plan: "reef", email: "owner@example.com" },
+      { label: "gamma@shellmail.test", profile: "full", send_quota_daily: 50, v1_plan: "shell", email: "other@example.org" },
+      { label: "weird@shellmail.test", profile: "full", send_quota_daily: 10, v1_plan: "free", email: "w@example.com" },
+    ]);
+    const inbox = await env.DB.prepare("SELECT keep, expires_at, origin, message_ttl_days FROM inboxes WHERE address = 'beta@shellmail.test'").first();
+    expect(inbox).toEqual({ keep: 1, expires_at: null, origin: "v1", message_ttl_days: 7 });
+  });
+
+  it("lets migrated tokens work on the v1 paths, with the mail as v1 had it", async () => {
+    await apply((await migrate()).statements);
+    const list = await call("GET", "/api/mail?archived=true", { token: TOKENS.alpha });
+    expect(list.json.emails).toMatchObject([{ subject: "Long", is_read: false, is_archived: true }]);
+    const inbox = (await call("GET", "/api/mail", { token: TOKENS.alpha })).json.emails;
+    expect(inbox).toMatchObject([{ from_addr: "noreply@github.com", otp_code: "482913", otp_link: "https://github.com/verify?t=1", is_read: true, sender_verified: false, flags: ["migrated", "sender_unverified"] }]);
+    const long = await call("GET", `/api/mail/${list.json.emails[0].id}`, { token: TOKENS.alpha });
+    expect(long.json.body_text).toBe(mail[1]!.body_text); // reassembled from two chunks
+    expect((await call("GET", "/api/mail/otp", { token: TOKENS.alpha })).json).toMatchObject({ found: true, code: "482913" });
+    expect((await call("GET", "/api/webhook", { token: TOKENS.beta })).json.url).toBe("https://hooks.example.com/beta");
+    expect((await call("GET", "/api/mail/sent", { token: TOKENS.beta })).json.sent_count).toBe(1);
+    // A sent message from an hour ago counts against today's quota.
+    expect((await call("GET", "/api/auth/status", { token: TOKENS.beta })).json).toMatchObject({ plan: "reef", daily_limit: 100, sent_today: 1 });
+  });
+
+  it("never shows migrated mail through the Sandbox view: its senders are unverified", async () => {
+    await apply((await migrate()).statements);
+    const inbox = await env.DB.prepare("SELECT id FROM inboxes WHERE address = 'alpha@shellmail.test'").first<{ id: string }>();
+    const r = await call("GET", `/v2/inboxes/${inbox!.id}/code?wait=0`, { token: TOKENS.alpha });
+    expect(r.json.error).toBe("ignored_unverified");
+    expect(r.text).not.toContain("482913");
+  });
+
+  it("can run again: nothing doubles, and nothing users changed in v2 comes back", async () => {
+    await apply((await migrate()).statements);
+    const before = await counts();
+    // In v2 since: alpha deleted one message and recovered a new token; gamma deleted its address.
+    const alpha = (await call("GET", "/api/mail", { token: TOKENS.alpha })).json.emails[0].id;
+    await call("DELETE", `/api/mail/${alpha}`, { token: TOKENS.alpha });
+    await call("DELETE", "/api/addresses/me", { token: TOKENS.gamma });
+    await apply((await migrate()).statements);
+    const after = await counts();
+    expect(after).toEqual({ ...before, messages: before.messages - 1, extractions: before.extractions - 2, v1_bodies: before.v1_bodies - 1, search_text: before.search_text - 1 });
+    expect((await call("GET", "/api/mail", { token: TOKENS.gamma })).status).toBe(401);
+    const long = (await env.DB.prepare("SELECT length(body_text) AS n FROM v1_bodies").first<{ n: number }>())!.n;
+    expect(long).toBe(25_000);
+  });
+
+  it("joins a v2 owner with the same email only when v1 had verified it, and pre-checks count the rest", async () => {
+    const { owner_key } = await signup("owner@example.com");
+    const built = await migrate();
+    // alpha's recovery email (unverified in v1) belongs to a v2 owner now: not joined.
+    expect(await precheck(built.precheck)).toEqual({ address_conflicts_1: 0, unverified_joins_1: 1 });
+    await apply(built.statements);
+    const labels = (await call("GET", "/v2/tokens", { token: owner_key })).json.tokens.map((t: any) => t.label).sort();
+    expect(labels).toEqual(["beta@shellmail.test", "default"]);
+    expect((await call("GET", "/api/mail", { token: TOKENS.alpha })).status).toBe(401);
+    // Its name stays held for the owner's decision.
+    expect(await env.DB.prepare("SELECT reason FROM v1_reserved_names WHERE local = 'alpha'").first()).toEqual({ reason: "v1_live" });
+  });
+
+  it("fails, never skips, when v2 already gave one of the addresses to someone else", async () => {
+    await signup("someone@example.com");
+    const owner = (await env.DB.prepare("SELECT id FROM owners WHERE email = 'someone@example.com'").first<{ id: string }>())!.id;
+    await env.DB.prepare("INSERT INTO inboxes (id, owner_id, address, keep, created_at) VALUES ('ibx_taken', ?, 'beta@shellmail.test', 1, ?)").bind(owner, NOW).run();
+    const built = await migrate();
+    expect((await precheck(built.precheck)).address_conflicts_1).toBe(1);
+    await expect(apply(built.statements)).rejects.toThrow(/UNIQUE constraint failed: inboxes.address/);
+  });
+
+  it("holds every v1 name, live or held, so no one can choose it in v2", async () => {
+    const built = await migrate({ namesOnly: true });
+    expect(built.statements.every((st) => st.sql.startsWith("INSERT OR IGNORE INTO v1_reserved_names"))).toBe(true);
+    await apply(built.statements);
+    const held = (await env.DB.prepare("SELECT local, reason FROM v1_reserved_names ORDER BY local").all()).results;
+    expect(held).toEqual([
+      { local: "alpha", reason: "v1_live" }, { local: "beta", reason: "v1_live" }, { local: "gamma", reason: "v1_live" },
+      { local: "held-name", reason: "v1_held" }, { local: "nomail", reason: "v1_live" }, { local: "weird", reason: "v1_live" },
+    ]);
+    const { owner_key } = await signup("new@example.com");
+    await env.DB.prepare("UPDATE owners SET full_tokens_allowed = 1").run();
+    for (const name of ["held-name", "nomail"]) {
+      expect((await call("POST", "/v2/tokens", { token: owner_key, body: { profile: "full", address: name } })).json.error).toBe("address_taken");
+    }
+    expect((await call("POST", "/v2/tokens", { token: owner_key, body: { profile: "full", address: "fresh-name" } })).status).toBe(201);
+  });
+
+  it("notes, and still migrates, an address whose recovery email is on a ShellMail domain", async () => {
+    const rows = [{ ...addresses[0]!, recovery_email: "agent@shellmail.test" }];
+    const { report, statements } = await migrate({ rows });
+    expect(report.notes).toMatchObject({ recovery_email_reserved: 1 });
+    await apply(statements);
+    expect((await call("GET", "/api/mail", { token: TOKENS.alpha })).status).toBe(200);
+  });
+
+  it("on a re-run takes v1's newer token, plan and webhook, unless v2 changed them since", async () => {
+    await apply((await migrate()).statements);
+    // In v1 between the two runs: beta recovered a new token and moved its webhook.
+    const beta2 = "sm_beta2222222222222222222222222";
+    const rows = addresses.map((a) => (a.address.startsWith("beta@") ? { ...a, token: beta2 } : a));
+    const hooks = webhooks.map((w) => (w.address.startsWith("beta@") ? { ...w, url: "https://hooks.example.com/beta-2" } : w));
+    await apply((await migrate({ rows, hooks })).statements);
+    expect((await call("GET", "/api/mail", { token: TOKENS.beta })).status).toBe(401);
+    expect((await call("GET", "/api/webhook", { token: beta2 })).json.url).toBe("https://hooks.example.com/beta-2");
+    // Then the user changed the webhook in v2: a third run leaves it alone.
+    await call("PUT", "/api/webhook", { token: beta2, body: { url: "https://mine.example.com/hook" } });
+    await apply((await migrate({ rows })).statements);
+    expect((await call("GET", "/api/webhook", { token: beta2 })).json.url).toBe("https://mine.example.com/hook");
+  });
+
+  it("accepts tokens v1 kept as SHA-256 hex", async () => {
+    const rows = await Promise.all(addresses.slice(0, 1).map(async (a) => ({ ...a, token: await sha256Hex(a.token) })));
+    await apply((await migrate({ format: "sha256_hex", rows })).statements);
+    expect((await call("GET", "/api/mail", { token: TOKENS.alpha })).status).toBe(200);
+  });
+
+  it("redacts for staging: no address, email, token, subject or body survives", async () => {
+    const { statements } = await migrate({ redact: true });
+    await apply(statements);
+    const dump = JSON.stringify(await Promise.all(TABLES.map((t) => env.DB.prepare(`SELECT * FROM ${t}`).all())));
+    const forbidden = [
+      "alpha", "beta", "gamma", "Owner@", "owner@example.com", "Your code", "482913", "hooks.example.com", "user@example.com", "friend@", "😀",
+      // Headers and domains: message ids, sender domains and sites, link hosts.
+      "<m1@github.com>", "m1@github", "s1@shellmail", "github.com", "GitHub", "example.net", "verify?t=1",
+    ];
+    for (const secret of forbidden) {
+      expect(dump, secret).not.toContain(secret);
+    }
+    for (const t of Object.values(TOKENS)) expect((await call("GET", "/api/mail", { token: t })).status).toBe(401);
+    // Same shape: owners grouped, sizes kept.
+    expect(await counts()).toMatchObject({ owners: 3, tokens: 4, messages: 2 });
+    expect((await env.DB.prepare("SELECT MAX(length(body_text)) AS n FROM v1_bodies").first<{ n: number }>())!.n).toBe(25_000);
+  });
+});
+
+describe("Stage A owners", () => {
+  it("never joins a token to an unclaimed owner, even on a verified recovery email", async () => {
+    await env.DB.prepare("INSERT INTO owners (id, email, owner_key_hash, tier, unclaimed_expires_at, created_at) VALUES ('own_unclaimed', 'owner@example.com', 'x', 'unclaimed', '2999-01-01T00:00:00.000Z', ?)").bind(NOW).run();
+    await apply((await migrate()).statements);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens WHERE owner_id = 'own_unclaimed'").first<{ n: number }>())!.n).toBe(0);
+    expect((await call("GET", "/api/mail", { token: TOKENS.beta })).status).toBe(401);
+  });
+});
+
+describe("sql rendering", () => {
+  it("quotes values and checks the placeholder count", () => {
+    expect(literal("it's")).toBe("'it''s'");
+    expect(literal(null)).toBe("NULL");
+    expect(literal("a\0b")).toBe("'ab'");
+    expect(render({ sql: "INSERT INTO t VALUES (?, ?)", params: ["x", 1] })).toBe("INSERT INTO t VALUES ('x', 1);");
+    expect(() => render({ sql: "SELECT ?", params: [] })).toThrow();
+    expect(() => render({ sql: "SELECT 1", params: [1] })).toThrow();
+  });
+
+  it("keeps every statement under D1's 100 KB limit", async () => {
+    const { statements } = await migrate();
+    for (const s of statements) expect(new TextEncoder().encode(render(s)).byteLength).toBeLessThan(100_000);
+  });
+});
+
+describe("checkMapping", () => {
+  it("accepts only single SELECTs and a known token format", () => {
+    expect(() => checkMapping({ token_format: "bcrypt", queries: { addresses: "SELECT 1" } })).toThrow();
+    expect(() => checkMapping({ token_format: "plaintext", queries: { addresses: "DELETE FROM x" } })).toThrow();
+    expect(() => checkMapping({ token_format: "plaintext", queries: { addresses: "SELECT 1; DROP TABLE x" } })).toThrow();
+    expect(checkMapping({ token_format: "plaintext", queries: { addresses: "SELECT 1" } }).token_format).toBe("plaintext");
+  });
+});

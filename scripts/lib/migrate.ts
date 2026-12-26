@@ -1,0 +1,272 @@
+// scripts/lib/migrate.ts
+// v1 rows -> v2 statements. Pure: no I/O, so it runs the same under Vitest and in scripts/migrate-v1.mjs.
+// Every id is derived from v1's data, so running it again (the delta after cutover) adds what is new and
+// refreshes what v1 changed, but never what users changed in v2 since (v2_changed_at, tombstones).
+// A collision with data v2 made itself (an address or token hash already taken) is a hard failure: the
+// statement aborts the run instead of being skipped. buildImport also returns read-only pre-checks that
+// count such collisions before anything is applied.
+import { randomString, sha256B32, sha256Hex, stableId } from "../../src/lib/crypto.ts";
+import { baseDomain, domainOf } from "../../src/lib/domains.ts";
+import { ownerEmailProblem } from "../../src/lib/owner-email.ts";
+import { threadIdOf } from "../../src/lib/threads.ts";
+import { webhookUrlProblem } from "../../src/lib/webhook-url.ts";
+import { PLAN_QUOTAS } from "../../src/outbound.ts";
+import { chunks, stmt, type Stmt } from "./sql.ts";
+import type { Mapping, V1Address, V1HeldName, V1Mail, V1Sent, V1Webhook } from "./v1-rows.ts";
+
+export interface MigrateOptions {
+  domain: string; // the v2 service domain; each address keeps its local part
+  now: string;
+  mailDays?: number; // mail older than this is not copied (v1 kept 7 days); default 7
+  redact?: boolean; // for staging: no personal data, same shape and sizes
+  reservedEmailDomains?: string; // the Worker's RESERVED_EMAIL_DOMAINS
+  namesOnly?: boolean; // only the reserved names (loaded before cutover)
+}
+
+export interface Report {
+  addresses: number;
+  owners: number;
+  plans: Record<string, number>;
+  mail: number;
+  sent: number;
+  webhooks: number;
+  reserved_names: number;
+  chunked_bodies: number;
+  skipped: Record<string, number>;
+  // Migrated, but someone must act: counts only.
+  notes: Record<string, number>;
+}
+
+export const V1_MESSAGE_TTL_DAYS = 7;
+const LOCAL = /^[a-z0-9._-]{1,64}$/;
+const TOKEN_FORMS = { plaintext: /^sm_\S{8,200}$/, sha256_hex: /^[0-9a-f]{64}$/ } as const;
+const SEARCH_TEXT_CHARS = 20_000;
+// Values per pre-check statement: keeps each well under D1's 100 KB statement limit.
+const PRECHECK_BATCH = 500;
+
+function isoOf(v: string | number | null | undefined): string | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = typeof v === "number" ? v : /^\d+(\.\d+)?$/.test(v) ? Number(v) : NaN;
+  // Unix seconds or milliseconds; otherwise a date string.
+  const ms = Number.isFinite(n) ? (n < 1e12 ? n * 1000 : n) : Date.parse(String(v));
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+// Replaces every character but whitespace, so redacted bodies keep their size and line structure.
+const blank = (s: string | null) => (s === null ? null : Array.from(s, (ch) => (/\s/.test(ch) ? ch : "x")).join(""));
+// A stand-in that keeps equality (same input, same output) and nothing else.
+const hashed = async (prefix: string, v: string) => `${prefix}-${await sha256B32(`redact:${v}`, 12)}`;
+const redactId = async (id: string | null) => (id ? `<${await hashed("m", id.toLowerCase())}@redacted.invalid>` : null);
+const redactDomain = async (d: string | null) => (d ? `${await hashed("d", d)}.invalid` : null);
+
+const batches = <T>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / PRECHECK_BATCH) }, (_, i) => xs.slice(i * PRECHECK_BATCH, (i + 1) * PRECHECK_BATCH));
+
+export async function buildImport(
+  input: { addresses: V1Address[]; mail?: V1Mail[]; sent?: V1Sent[]; webhooks?: V1Webhook[]; held_names?: V1HeldName[] },
+  mapping: Pick<Mapping, "token_format">,
+  opts: MigrateOptions,
+): Promise<{ statements: Stmt[]; precheck: Stmt[]; report: Report }> {
+  const out: Stmt[] = [];
+  const report: Report = { addresses: 0, owners: 0, plans: {}, mail: 0, sent: 0, webhooks: 0, reserved_names: 0, chunked_bodies: 0, skipped: {}, notes: {} };
+  const skip = (why: string) => (report.skipped[why] = (report.skipped[why] ?? 0) + 1);
+  const note = (why: string) => (report.notes[why] = (report.notes[why] ?? 0) + 1);
+  const owners = new Map<string, string>(); // v1 recovery email -> v2 owner email
+  const inboxes = new Map<string, string>(); // v1 address -> inbox id
+  const names = new Set<string>();
+  const ours = { addresses: [] as string[], inboxIds: [] as string[], unverified: [] as { email: string; ownerId: string }[] };
+  const mailCutoff = new Date(Date.parse(opts.now) - (opts.mailDays ?? V1_MESSAGE_TTL_DAYS) * 86_400_000).toISOString();
+  const reserve = (local: string, reason: string) => {
+    if (names.has(local)) return;
+    names.add(local);
+    out.push(stmt("INSERT OR IGNORE INTO v1_reserved_names (local, reason) VALUES (?, ?)", local, reason));
+    report.reserved_names++;
+  };
+
+  for (const [n, a] of input.addresses.entries()) {
+    const v1Address = a.address.trim().toLowerCase();
+    const local = v1Address.slice(0, v1Address.lastIndexOf("@"));
+    const recovery = a.recovery_email.trim().toLowerCase();
+    if (!LOCAL.test(local)) { skip("address_unsupported"); continue; }
+    // Every v1 name is held, migrated or not, so no one else can take it in v2.
+    const redact = opts.redact && !a.synthetic;
+    reserve(redact ? `user-${n + 1}` : local, "v1_live");
+    if (opts.namesOnly) continue;
+    const emailProblem = ownerEmailProblem(recovery, { DOMAIN: opts.domain, RESERVED_EMAIL_DOMAINS: opts.reservedEmailDomains });
+    if (emailProblem === "invalid") { skip("recovery_email_invalid"); continue; }
+    // Migrated, so the token keeps working; but no owner key or recovery mail is ever sent there.
+    if (emailProblem === "reserved") note("recovery_email_reserved");
+    if (!TOKEN_FORMS[mapping.token_format].test(a.token)) { skip("token_unrecognized"); continue; }
+    if (inboxes.has(v1Address)) { skip("address_duplicate"); continue; }
+
+    if (!owners.has(recovery)) owners.set(recovery, redact ? `owner-${owners.size + 1}@example.invalid` : recovery);
+    const email = owners.get(recovery)!;
+    const address = `${redact ? `user-${n + 1}` : local}@${opts.domain}`;
+    const plan = a.plan && PLAN_QUOTAS[a.plan] !== undefined ? a.plan : "free";
+    if (plan !== a.plan) skip("plan_unknown_used_free");
+    const created = isoOf(a.created_at) ?? opts.now;
+    const verified = a.recovery_verified ? 1 : 0;
+    if (!verified) note("recovery_unverified");
+    // Redacted: a token nobody knows, so staging accepts none of v1's.
+    const tokenHash = redact ? await sha256Hex(`sm_${randomString(32)}`) : mapping.token_format === "plaintext" ? await sha256Hex(a.token) : a.token;
+    const ownerId = await stableId("own", email);
+    const tokenId = await stableId("tok", v1Address);
+    const inboxId = await stableId("ibx", v1Address);
+    inboxes.set(v1Address, inboxId);
+    ours.addresses.push(address);
+    ours.inboxIds.push(inboxId);
+    if (!verified) ours.unverified.push({ email, ownerId });
+
+    out.push(
+      // An owner who already signed up to v2 with this email keeps their row.
+      stmt(
+        "INSERT OR IGNORE INTO owners (id, email, email_verified_at, owner_key_hash, created_at, full_tokens_allowed) VALUES (?, ?, ?, ?, ?, 1)",
+        ownerId, email, verified ? created : null, `unset:${ownerId}`, created,
+      ),
+      // Joined to an existing v2 owner only when v1 had verified the recovery email; otherwise the token is
+      // not created (a pre-check counts these) and the address waits for the owner's decision.
+      // Never to an unclaimed owner (Stage A's no-signup first run): only a human-approved account.
+      // Re-run: v1's newer token hash and plan win, unless v2 changed or revoked the token since.
+      stmt(
+        "INSERT INTO tokens (id, owner_id, token_hash, hash_scheme, profile, send_quota_daily, v1_plan, label, created_at) " +
+          "SELECT ?, o.id, ?, 'sha256', 'full', ?, ?, ?, ? FROM owners o WHERE o.email = ? AND o.tier = 'verified' AND (o.id = ? OR ? = 1) " +
+          "ON CONFLICT(id) DO UPDATE SET token_hash = excluded.token_hash, v1_plan = excluded.v1_plan, send_quota_daily = excluded.send_quota_daily " +
+          "WHERE tokens.v2_changed_at IS NULL AND tokens.revoked_at IS NULL",
+        tokenId, tokenHash, PLAN_QUOTAS[plan]!, plan, address, created, email, ownerId, verified,
+      ),
+      // Only DO NOTHING on this id: an address v2 gave someone else fails the run (UNIQUE inboxes.address).
+      stmt(
+        "INSERT INTO inboxes (id, owner_id, assigned_token, address, keep, expires_at, created_at, origin, message_ttl_days) " +
+          "SELECT ?, t.owner_id, t.id, ?, 1, NULL, ?, 'v1', ? FROM tokens t WHERE t.id = ? " +
+          "AND NOT EXISTS (SELECT 1 FROM v1_deletions d WHERE d.kind = 'address' AND d.ref = ?) ON CONFLICT(id) DO NOTHING",
+        inboxId, address, created, V1_MESSAGE_TTL_DAYS, tokenId, address,
+      ),
+    );
+    report.addresses++;
+    report.plans[plan] = (report.plans[plan] ?? 0) + 1;
+  }
+  report.owners = owners.size;
+  for (const h of input.held_names ?? []) {
+    const local = h.local.trim().toLowerCase();
+    if (LOCAL.test(local)) reserve(opts.redact ? await hashed("held", local) : local, "v1_held");
+  }
+
+  // Read-only: each returns one count, and each must be 0 before the import is applied.
+  const precheck: Stmt[] = [];
+  for (const [i, group] of batches(ours.addresses.map((a, j) => [a, ours.inboxIds[j]!] as const)).entries()) {
+    precheck.push(stmt(
+      `SELECT 'address_conflicts_${i + 1}' AS check_name, COUNT(*) AS n FROM inboxes WHERE address IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(group.map((g) => g[0])), JSON.stringify(group.map((g) => g[1])),
+    ));
+  }
+  for (const [i, group] of batches(ours.unverified).entries()) {
+    precheck.push(stmt(
+      `SELECT 'unverified_joins_${i + 1}' AS check_name, COUNT(*) AS n FROM owners WHERE email IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(group.map((g) => g.email)), JSON.stringify(group.map((g) => g.ownerId)),
+    ));
+  }
+  if (opts.namesOnly) return { statements: out, precheck: [], report };
+
+  // Copied only into an inbox that is still live: an address deleted in v2 stays deleted.
+  const LIVE = "FROM inboxes i WHERE i.id = ? AND i.deleted_at IS NULL";
+  for (const [n, m] of (input.mail ?? []).entries()) {
+    const inboxId = inboxes.get(m.address.trim().toLowerCase());
+    const received = isoOf(m.received_at);
+    if (!inboxId) { skip("mail_without_address"); continue; }
+    if (!received) { skip("mail_bad_date"); continue; }
+    if (received < mailCutoff) { skip("mail_older_than_ttl"); continue; }
+    const id = await stableId("em", m.id);
+    const realDomain = m.from_addr ? domainOf(m.from_addr.toLowerCase()) : null;
+    const senderDomain = opts.redact ? await redactDomain(realDomain) : realDomain;
+    const from = opts.redact ? (m.from_addr ? `sender@${senderDomain ?? "example.invalid"}` : null) : m.from_addr?.toLowerCase() ?? null;
+    // From v1's own headers, so a reply that arrives after cutover joins the same conversation.
+    const threadId = await threadIdOf({ inReplyTo: m.in_reply_to, messageId: m.message_id }, id);
+    const site = senderDomain && (opts.redact ? senderDomain : baseDomain(senderDomain));
+    out.push(
+      stmt(
+        "INSERT OR IGNORE INTO messages (id, inbox_id, received_at, from_address, from_name, subject, message_id_header, in_reply_to, thread_id, " +
+          "sender_domain, sender_site, sender_verified, flags_json, body_retained, read_at, archived_at) " +
+          `SELECT ?, i.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '["migrated","sender_unverified"]', 0, ?, ? ${LIVE} ` +
+          // Nor does a message the user deleted in v2.
+          "AND NOT EXISTS (SELECT 1 FROM v1_deletions d WHERE d.kind = 'mail' AND d.ref = ?)",
+        id, received, from, opts.redact ? (m.from_name ? "Sender" : null) : m.from_name, opts.redact ? `Subject ${n + 1}` : m.subject,
+        opts.redact ? await redactId(m.message_id) : m.message_id, opts.redact ? await redactId(m.in_reply_to) : m.in_reply_to,
+        threadId, senderDomain, site, m.is_read ? received : null, m.is_archived ? received : null, inboxId, m.id,
+      ),
+    );
+    const code = m.otp_code && (opts.redact ? m.otp_code.replace(/\d/g, "0") : m.otp_code);
+    if (code) out.push(stmt("INSERT OR IGNORE INTO extractions (id, message_id, kind, value, rank) SELECT ?, m.id, 'code', ?, 1 FROM messages m WHERE m.id = ?", await stableId("ex", `${m.id}:code`), code, id));
+    if (m.otp_link) {
+      let host: string | null = null;
+      try { host = new URL(m.otp_link).hostname; } catch { /* not a URL: no link */ }
+      if (host && opts.redact) host = await redactDomain(host);
+      const link = host && (opts.redact ? `https://${host}/redacted` : m.otp_link);
+      if (link) out.push(stmt("INSERT OR IGNORE INTO extractions (id, message_id, kind, value, host, rank) SELECT ?, m.id, 'link', ?, ?, 1 FROM messages m WHERE m.id = ?", await stableId("ex", `${m.id}:link`), link, host, id));
+    }
+    // Bodies longer than one statement allows are appended piece by piece. Each piece applies only while the
+    // stored text has exactly the length before it, so a second run appends nothing.
+    const bodyText = opts.redact ? blank(m.body_text) : m.body_text;
+    const text = chunks(bodyText ?? "");
+    const html = chunks((opts.redact ? blank(m.body_html) : m.body_html) ?? "");
+    out.push(stmt("INSERT OR IGNORE INTO v1_bodies (message_id, v1_id, body_text, body_html) SELECT m.id, ?, ?, ? FROM messages m WHERE m.id = ?", m.id, m.body_text === null ? null : text[0]!, m.body_html === null ? null : html[0]!, id));
+    for (const [column, parts, present] of [["body_text", text, m.body_text !== null], ["body_html", html, m.body_html !== null]] as const) {
+      if (!present) continue;
+      let length = Array.from(parts[0]!).length;
+      for (const part of parts.slice(1)) {
+        out.push(stmt(`UPDATE v1_bodies SET ${column} = ${column} || ? WHERE message_id = ? AND length(${column}) = ?`, part, id, length));
+        length += Array.from(part).length;
+      }
+    }
+    // v1's search matched bodies: the text part, capped like inbound mail's (src/inbound/handler.ts).
+    const searchable = Array.from((bodyText ?? "").toLowerCase()).slice(0, SEARCH_TEXT_CHARS).join("");
+    if (searchable.trim()) {
+      out.push(...chunks(searchable).map((part, i, all) =>
+        i === 0
+          ? stmt("INSERT OR IGNORE INTO search_text (message_id, body) SELECT m.id, ? FROM messages m WHERE m.id = ?", part, id)
+          : stmt("UPDATE search_text SET body = body || ? WHERE message_id = ? AND length(body) = ?", part, id, Array.from(all.slice(0, i).join("")).length),
+      ));
+    }
+    if (text.length > 1 || html.length > 1) report.chunked_bodies++;
+    report.mail++;
+  }
+
+  for (const [n, s] of (input.sent ?? []).entries()) {
+    const inboxId = inboxes.get(s.address.trim().toLowerCase());
+    const sentAt = isoOf(s.sent_at);
+    if (!inboxId) { skip("sent_without_address"); continue; }
+    if (!sentAt || sentAt < mailCutoff) { skip("sent_older_than_ttl"); continue; }
+    const id = await stableId("snt", s.id);
+    const messageId = s.message_id ?? `<${id}@${opts.domain}>`;
+    out.push(
+      stmt(
+        "INSERT OR IGNORE INTO sent_messages (id, token_id, owner_id, inbox_id, to_address, subject, body_text, body_html, message_id_header, thread_id, status, created_at) " +
+          `SELECT ?, i.assigned_token, i.owner_id, i.id, ?, ?, ?, ?, ?, ?, 'sent', ? ${LIVE} AND i.assigned_token IS NOT NULL`,
+        id, opts.redact ? "recipient@example.invalid" : s.to_addr, opts.redact ? `Sent ${n + 1}` : s.subject ?? "",
+        opts.redact ? blank(s.body_text) : s.body_text, opts.redact ? blank(s.body_html) : s.body_html,
+        opts.redact ? (await redactId(messageId))! : messageId, await threadIdOf({ messageId }, id), sentAt, inboxId,
+      ),
+    );
+    report.sent++;
+  }
+
+  for (const [n, w] of (input.webhooks ?? []).entries()) {
+    const address = w.address.trim().toLowerCase();
+    const inboxId = inboxes.get(address);
+    if (!inboxId) { skip("webhook_without_address"); continue; }
+    if (webhookUrlProblem(w.url, opts.domain)) { skip("webhook_url_refused"); continue; }
+    const v2Address = opts.redact ? `user-${input.addresses.findIndex((a) => a.address.trim().toLowerCase() === address) + 1}@${opts.domain}` : address.replace(/@.*$/, `@${opts.domain}`);
+    out.push(
+      stmt(
+        // Re-run: v1's newer URL and secret win unless the user changed or deleted the webhook in v2.
+        "INSERT INTO webhooks (id, owner_id, token_id, url, secret, format, created_at) " +
+          "SELECT ?, i.owner_id, t.id, ?, ?, 'v1', ? FROM inboxes i JOIN tokens t ON t.id = i.assigned_token " +
+          "WHERE i.id = ? AND i.deleted_at IS NULL AND t.revoked_at IS NULL " +
+          "AND NOT EXISTS (SELECT 1 FROM v1_deletions d WHERE d.kind = 'webhook' AND d.ref = i.address) " +
+          "ON CONFLICT(id) DO UPDATE SET url = excluded.url, secret = excluded.secret WHERE webhooks.v2_changed_at IS NULL",
+        await stableId("whk", v2Address), opts.redact ? `https://hook-${n + 1}.example.com/hook` : w.url,
+        opts.redact || !w.secret ? `whsec_${randomString(32)}` : w.secret, opts.now, inboxId,
+      ),
+    );
+    report.webhooks++;
+  }
+  return { statements: out, precheck, report };
+}
