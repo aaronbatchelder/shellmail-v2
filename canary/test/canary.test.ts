@@ -15,7 +15,7 @@ const base: CanaryEnv = {
 };
 const fixed: CanaryEnv = { ...base, CANARY_MODE: "fixed", FIXED_INBOX_ID: "ibx_fixed" };
 
-interface Call { method: string; url: URL; auth: string | null; body: any }
+interface Call { method: string; url: URL; auth: string | null; body: any; timeout: number | undefined }
 interface Mail { email_id: string; codes?: string[]; withheld?: string }
 
 // A fake ShellMail API, Resend and heartbeat. `deliver` decides what arrives for each code sent:
@@ -29,7 +29,7 @@ function world({ deliver = (code: string): string | null => code, oldCodes = [] 
     const method = init.method ?? "GET";
     const headers = new Headers(init.headers);
     const body = typeof init.body === "string" ? JSON.parse(init.body) : null;
-    calls.push({ method, url, auth: headers.get("Authorization"), body });
+    calls.push({ method, url, auth: headers.get("Authorization"), body, timeout: (init.signal as { timeoutMs?: number } | undefined)?.timeoutMs });
     if (url.host === "api.resend.com") {
       const got = deliver(/\b(\d{6})\b/.exec(body.text)![1]!);
       const id = `em_new${emails.length}`;
@@ -60,7 +60,9 @@ function world({ deliver = (code: string): string | null => code, oldCodes = [] 
   };
   const hits = (host: string, path = "") => calls.filter((c) => c.url.host === host && c.url.pathname.includes(path));
   let t = 0;
-  const deps = { fetch: fetch as typeof globalThis.fetch, now: () => (t += 500), code: () => "246810", sleep: async () => {} };
+  // A stand-in for AbortSignal.timeout that remembers its duration.
+  const timeout = (ms: number) => Object.assign(new AbortController().signal, { timeoutMs: ms });
+  const deps = { fetch: fetch as typeof globalThis.fetch, now: () => (t += 500), code: () => "246810", sleep: async () => {}, timeout };
   return { calls, hits, deps };
 }
 
@@ -68,7 +70,7 @@ describe("fresh mode", () => {
   it("creates, sends, fetches the code, deletes and pings the heartbeat", async () => {
     const w = world();
     const result = await runCanary(base, w.deps);
-    expect(result).toEqual({ ok: true, mode: "fresh", stage: null, latency_ms: expect.any(Number), attempts: 1 });
+    expect(result).toEqual({ ok: true, mode: "fresh", stage: null, latency_ms: expect.any(Number), attempts: 1, delete_failed: false });
     expect(w.calls.map((c) => `${c.method} ${c.url.host}${c.url.pathname}`)).toEqual([
       "POST api.test/v2/inboxes",
       "POST api.resend.com/emails",
@@ -129,6 +131,30 @@ describe("fresh mode", () => {
     const silent = world();
     await runCanary({ ...base, HEARTBEAT_URL: undefined }, silent.deps);
     expect(silent.calls).toEqual([]);
+  });
+});
+
+describe("timeouts and cleanup", () => {
+  it("bounds every request: a wait gets its wait plus 15 seconds, anything else 15 seconds", async () => {
+    const w = world();
+    await runCanary(base, w.deps);
+    for (const c of w.calls) expect(c.timeout, `${c.method} ${c.url.pathname}`).toBe(c.url.pathname.endsWith("/code") ? 75_000 : 15_000);
+  });
+
+  it("a request that times out fails its step", async () => {
+    const w = world();
+    const hang = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/code")) throw new DOMException("timed out", "TimeoutError");
+      return w.deps.fetch(input, init);
+    }) as typeof fetch;
+    expect(await runCanary(base, { ...w.deps, fetch: hang })).toMatchObject({ ok: false, stage: "wait" });
+  });
+
+  it("reports a failed delete without failing the check", async () => {
+    const w = world({ status: { delete: 500 } });
+    expect(await runCanary(base, w.deps)).toMatchObject({ ok: true, stage: null, attempts: 1, delete_failed: true });
+    expect(w.calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+    expect(w.hits("heartbeat.test").map((c) => c.url.pathname)).toEqual(["/api/v1/heartbeat/HB_SECRET"]);
   });
 });
 
