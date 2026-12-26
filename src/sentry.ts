@@ -12,7 +12,7 @@ import { ROUTES } from "./policy";
 import { VERSION } from "./version";
 
 const MAX_TEXT = 200;
-const ID = /\b(?:ibx|em|tok|own|ex|ses)_[a-z0-9]+\b/gi;
+const ID = /\b(?:ibx|em|tok|own|ex|ses|snt|th|whk)_[a-z0-9]+\b/gi;
 
 // Free text from an error: whatever it says, these never leave.
 export function scrubText(s: string): string {
