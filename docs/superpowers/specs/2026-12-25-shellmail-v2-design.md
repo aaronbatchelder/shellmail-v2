@@ -121,6 +121,8 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 
 **Forwarded mail:** mail from a registered forwarder is checked for the owner's own signature. The owner's added note is marked as owner instructions only when verified; the forwarded content is always untrusted. High-risk owner instructions can still require confirmation through a separate channel (Correspondent release).
 
+**Inbound limits:** each inbox holds at most 500 messages and accepts at most 100 an hour; beyond that mail is rejected permanently with the same generic text.
+
 **Retention:** an hourly cron deletes expired inboxes with their D1 rows and R2 objects. Bodies are kept for the inbox's lifetime unless the owner chooses discard-after-extraction.
 
 ## 9. API surface
@@ -135,7 +137,8 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 
 **v2 REST (owner key)**
 - `POST /v2/tokens` (profile, reader mode, optional persistent address to assign) · `PATCH /v2/tokens/{id}` · `DELETE /v2/tokens/{id}`
-- `GET /v2/audit` · `PUT /v2/settings` · `GET /v2/emails/{id}/raw`
+- `GET /v2/audit` · `PUT /v2/settings` · `GET /v2/emails/{id}/raw` · `GET /v2/owner/inboxes` · `DELETE /v2/owner/inboxes/{id}`
+- Revoking an agent token gives its `keep` inboxes a 7-day expiry, unless another live token still uses them.
 - `PUT /v2/webhooks` · `DELETE /v2/webhooks/{id}` · `POST /v2/forwarders`
 
 **v1-compatible:** v1's authenticated paths in `openapi.json` (mail, send, sent, search, threads, read/archive, delete, webhook, delete address), served by an adapter over Policy, for Full tokens only. Its unauthenticated paths change:
@@ -154,6 +157,9 @@ Every error returns `{error, message, next_step}`. Error text never includes ema
 | Code | When | Next step given to the agent |
 |---|---|---|
 | `ignored_other_domain` | A code or link came from a domain other than the anchored one | Names both domains; wait again or check the signup site |
+| `ignored_unverified` | Only unverified senders sent codes or links | Wait again; do not act on the ignored emails |
+| `timeout` (HTTP 504) | No usable code arrived before the wait ended | Wait again or resend from the site |
+| `mailer_unavailable` (HTTP 503) | The server cannot send owner codes (misconfigured) | Try later; operators set `RESEND_API_KEY` |
 | `timeout` | Nothing matched before the timeout | How long it waited, whether anything arrived, check the address used |
 | `inbox_expired` | Inbox expired or deleted | Expiry time; create a new inbox |
 | `not_in_profile` | Tool not allowed for this token | The profile that allows it; ask the owner |
