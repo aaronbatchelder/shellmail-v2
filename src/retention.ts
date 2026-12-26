@@ -99,7 +99,8 @@ function inboxLimit(value: string | undefined): number {
 // Random order, so inboxes that keep failing can't hold back the others run after run.
 async function purgeInboxes(env: Env, deadline: number, summary: RetentionSummary): Promise<void> {
   const now = nowIso();
-  // A live inbox is queued when only the check for late mail failed. It has nothing to purge.
+  // A live inbox is queued when only the check for late mail failed. It has nothing to purge. Tidying only: one
+  // can be queued at any moment, so the SELECT below checks liveness itself.
   await env.DB
     .prepare(
       "DELETE FROM purge_queue WHERE EXISTS (SELECT 1 FROM inboxes i WHERE i.id = purge_queue.inbox_id " +
@@ -110,10 +111,12 @@ async function purgeInboxes(env: Env, deadline: number, summary: RetentionSummar
   const due = await env.DB
     .prepare(
       "SELECT id, MAX(queued_at) AS queued_at FROM (" +
-        "SELECT id, NULL AS queued_at FROM inboxes WHERE deleted_at IS NULL AND expires_at <= ? " +
+        "SELECT id, NULL AS queued_at FROM inboxes WHERE deleted_at IS NULL AND expires_at <= ?1 " +
         "UNION ALL " +
-        "SELECT inbox_id, queued_at FROM purge_queue" +
-        ") GROUP BY id ORDER BY random() LIMIT ?",
+        // CROSS JOIN reads the queue first: deleted inboxes pile up forever.
+        "SELECT q.inbox_id, q.queued_at FROM purge_queue q CROSS JOIN inboxes i ON i.id = q.inbox_id " +
+        "WHERE i.deleted_at IS NOT NULL OR i.expires_at <= ?1" +
+        ") GROUP BY id ORDER BY random() LIMIT ?2",
     )
     .bind(now, inboxLimit(env.RETENTION_MAX_INBOXES))
     .all<{ id: string; queued_at: string | null }>();
