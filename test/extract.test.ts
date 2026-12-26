@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractCodes, extractLinks } from "../src/inbound/extract";
+import { maskDecoys } from "../src/inbound/decoys";
 import { scanFlags } from "../src/inbound/flags";
 import { cleanHtml, cleanText } from "../src/inbound/hidden-text";
 
@@ -334,5 +335,75 @@ describe("reach stops at sentence ends; subject is capped", () => {
     const t = performance.now();
     extractCodes("code 123456 ".repeat(90_000), "");
     expect(performance.now() - t).toBeLessThan(200);
+  });
+});
+
+describe("review findings: codes and decoys", () => {
+  it.each([
+    "The HTTP status code is 50312",
+    "Your payroll tax code: 1257L",
+    "50312 is your status code",
+    "Payroll tax code is 1257L",
+  ])("1: stated forms need a qualifying word before 'code': %j", (body) => {
+    expect(extractCodes("", body)).toEqual([]);
+  });
+
+  it.each(["temporary", "single-use", "new", "reset", "sign-up", "Acme"])("1: still reads 'your %s code is'", (word) => {
+    expect(extractCodes("", `Here is your ${word} code is 482913`)).toEqual(["482913"]);
+    expect(extractCodes("", `Your ${word} code is 2041`)).toEqual(["2041"]);
+  });
+
+  it.each([
+    ["Your PIN is 7 0 4 1\n2 attempts left", "7041"],
+    ["Your PIN is 7 0 4 1\r\n2 attempts left", "7041"],
+    ["Your code is below\n4 8 2 9\n1 attempt left", "4829"],
+  ])("2: horizontal digit groups stop at the line end: %j", (body, code) => {
+    expect(extractCodes("", body)).toEqual([code]);
+  });
+
+  it("2: one digit per line does not swallow a line that only starts with a digit", () => {
+    expect(extractCodes("", "Your code\n4\n8\n2\n9\n1 attempt left")).toEqual(["4829"]);
+  });
+
+  it.each([
+    ["Your verification code is: k7xq92", "k7xq92"],
+    ["Your verification code is: 2041", "2041"],
+  ])("3: accepts 'is:' in %j", (body, code) => {
+    expect(extractCodes("", body)).toEqual([code]);
+  });
+
+  it.each(["ROOM12", "PR1234", "CASE12", "STEP12", "SEAT14"])("4: does not split %s into a label and a value", (code) => {
+    expect(extractCodes("", `Your verification code is ${code}`)).toEqual([code]);
+  });
+
+  it.each(["48-29-13", "31-45-12"])("5: reads the dashed code %s, which is no calendar date", (shown) => {
+    expect(extractCodes("", `Your verification code is ${shown}`)).toEqual([shown.replace(/-/g, "")]);
+  });
+
+  it.each(["12/25/2026", "2026-12-25", "25.12.2026", "26-12-25", "1/2/26"])("5: still masks the date %s", (date) => {
+    expect(extractCodes("", `Your code is ${date}`)).toEqual([]);
+  });
+
+  it("6: discards a candidate that crosses the subject or body limit", () => {
+    expect(extractCodes(`${"x".repeat(983)}Your code is 48291337`, "")).toEqual([]);
+    expect(extractCodes("", `${"x ".repeat(16375)}Your code is 4829 1337`)).toEqual([]);
+    expect(extractCodes("", `${"x ".repeat(16370)}Your code is 4829 1337`)).toEqual(["48291337"]);
+  });
+
+  it.each([
+    ["spaced digit lines", "code\n" + "1\n".repeat(1_048_576)],
+    ["digits then spaces", "code 1" + " ".repeat(2_097_152)],
+    ["stated with spaces", "code is" + " ".repeat(2_097_152) + "x"],
+    ["glued labels", "ROOM".repeat(524_288)],
+    ["labels and separators", "room #: ".repeat(262_144)],
+    ["PR and spaces", "PR ".repeat(699_050)],
+    ["steps", "steps" + " 1,".repeat(699_050)],
+    ["date-like", "1-2-".repeat(524_288)],
+    ["dates", "99-99-99 ".repeat(233_017)],
+  ])("handles 2 MB quickly: %s", (_name, text) => {
+    const start = Date.now();
+    maskDecoys(text);
+    extractCodes(text, text);
+    expect(Date.now() - start).toBeLessThan(3000);
   });
 });
