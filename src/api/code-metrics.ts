@@ -20,15 +20,14 @@ const ERROR_OUTCOMES: Partial<Record<string, Outcome>> = {
 
 // Mail wait_for_code skips because it could not be read ('unparsed' also matches html_unparsed).
 const HAS_UNREADABLE = "SELECT 1 FROM messages WHERE inbox_id = ? AND instr(flags_json, 'unparsed') > 0 LIMIT 1";
-// An earlier successful wait_for_code by this owner, from the guard's audit rows (kept 90 days by default).
-const HAD_CODE = "SELECT EXISTS (SELECT 1 FROM audit_log WHERE owner_id = ? AND action = 'GET /v2/inboxes/:id/code' AND result = 'ok' AND ts < ?) AS seen";
+// Marks the owner's first successful wait_for_code. Only the request that sets it counts first_code.
+const MARK_FIRST_CODE = "UPDATE owners SET first_code_at = ? WHERE id = ? AND first_code_at IS NULL";
 
 export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Response>): Handler<AppEnv> {
   return async (c) => {
     // Nothing would be recorded: skip the wrapper's lookups and response parsing entirely.
     if (!metricsEnabled(c.env)) return handler(c);
     const started = clock.now();
-    const startedIso = new Date().toISOString();
     const p = c.get("principal");
     const ownerId = p.kind === "agent" ? p.ownerId : null;
     const synthetic = isSynthetic(c.env, ownerId);
@@ -65,8 +64,8 @@ export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Respons
           const body = await res.clone().json<{ code: string | null; received_at: string }>();
           record(body.code ? "code" : "link", waited, fetchedAt - Date.parse(body.received_at));
           if (ownerId === null) return;
-          const prior = await c.env.DB.prepare(HAD_CODE).bind(ownerId, startedIso).first<{ seen: number }>();
-          if (prior && !prior.seen) track(c.env, "first_code", { client });
+          const marked = await c.env.DB.prepare(MARK_FIRST_CODE).bind(new Date(fetchedAt).toISOString(), ownerId).run();
+          if (marked.meta.changes === 1) track(c.env, "first_code", { client });
         })().catch(() => undefined),
       );
     }
