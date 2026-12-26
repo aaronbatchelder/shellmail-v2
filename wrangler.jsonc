@@ -25,6 +25,8 @@
       "vars": {
         "DOMAIN": "v2test.shellmail.ai",
         "MAIL_FROM": "ShellMail <noreply@shellmail.ai>",
+        // Production inboxes are not owner emails here either.
+        "RESERVED_EMAIL_DOMAINS": "shellmail.ai",
         "TRUSTED_AUTHSERV_ID": "mx.cloudflare.net",
         "MAILER_MODE": "resend",
         "RETENTION_MAX_INBOXES": "8"

@@ -4,14 +4,16 @@ import { env } from "cloudflare:workers";
 import worker from "../src/index";
 import { memoryOutbox } from "../src/mailer";
 
-export async function call(method: string, path: string, opts: { token?: string; body?: unknown } = {}) {
+// `ip` sets CF-Connecting-IP; `env` overrides bindings for this one call.
+export async function call(method: string, path: string, opts: { token?: string; body?: unknown; ip?: string; env?: Partial<Cloudflare.Env> } = {}) {
   const headers: Record<string, string> = {};
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  if (opts.ip) headers["CF-Connecting-IP"] = opts.ip;
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   const ctx = createExecutionContext();
   const res = await worker.fetch(
     new Request(`https://shellmail.test${path}`, { method, headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined }),
-    env,
+    opts.env ? { ...env, ...opts.env } : env,
     ctx,
   );
   await waitOnExecutionContext(ctx);

@@ -1,10 +1,12 @@
 // src/api/owners.ts
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
+import type { Env } from "../env";
 import { audit } from "../audit";
 import { getMailer } from "../mailer";
 import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
+import { hostMatches } from "../lib/domains";
 import { readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso } from "../lib/time";
@@ -13,9 +15,22 @@ const EMAIL_RE = /^[^\s@,;<>"]{1,64}@[^\s@,;<>"']{1,253}\.[a-z]{2,63}$/; // apos
 const INTENDED_USES = ["codes", "reading", "sending"] as const;
 type Purpose = "signup" | "recover";
 
-function normEmail(v: unknown): string {
+// Special-use TLDs (RFC 2606, RFC 6761): no one can read mail there.
+const RESERVED_TLDS = ["invalid", "test", "example", "localhost"];
+
+// Our own inboxes can receive the code mail, so an agent could sign itself up as a new owner with one.
+function reservedEmailDomain(domain: string, env: Env): boolean {
+  if (RESERVED_TLDS.includes(domain.slice(domain.lastIndexOf(".") + 1))) return true;
+  const extra = (env.RESERVED_EMAIL_DOMAINS ?? "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
+  return [env.DOMAIN, ...extra].some((d) => hostMatches(domain, d));
+}
+
+function normEmail(v: unknown, env: Env): string {
   const email = typeof v === "string" ? v.trim().toLowerCase() : "";
   if (!EMAIL_RE.test(email)) throw new ApiError(400, "invalid_email", "That is not a valid email address.", "Send {\"email\": \"you@example.com\"}.");
+  if (reservedEmailDomain(email.slice(email.lastIndexOf("@") + 1), env)) {
+    throw new ApiError(400, "invalid_email", "Use your own email, not a ShellMail address.", "Sign up with an address a person reads, like you@yourcompany.com.");
+  }
   return email;
 }
 
@@ -54,7 +69,7 @@ async function ownerIdFor(db: D1Database, email: string): Promise<string | null>
 
 export async function createOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
-  const email = normEmail(body.email);
+  const email = normEmail(body.email, c.env);
   await rateLimitCodes(c, email);
   // The answer is the same either way, so signup does not reveal which emails have accounts.
   await issueCode(c, email, (await ownerIdFor(c.env.DB, email)) ? "recover" : "signup");
@@ -66,7 +81,7 @@ export async function createOwner(c: Context<AppEnv>) {
 
 export async function recoverOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
-  const email = normEmail(body.email);
+  const email = normEmail(body.email, c.env);
   await rateLimitCodes(c, email);
   // Runs after the response, so neither timing nor a mail failure shows whether the account exists.
   c.executionCtx.waitUntil(
@@ -79,7 +94,7 @@ export async function recoverOwner(c: Context<AppEnv>) {
 
 export async function verifyOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
-  const email = normEmail(body.email);
+  const email = normEmail(body.email, c.env);
   const code = typeof body.code === "string" ? body.code.trim() : "";
   const intended = INTENDED_USES.find((u) => u === body.intended_use) ?? null;
   const invalid = new ApiError(400, "invalid_code", "That code is wrong, expired, or was guessed too many times.", "Request a new code with POST /v2/owners.");

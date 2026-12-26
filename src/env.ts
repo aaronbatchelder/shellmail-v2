@@ -4,6 +4,8 @@ export interface Env {
   DOMAIN: string;
   // Optional sender for owner-code emails; defaults to noreply@DOMAIN. Must be a domain verified with the mail provider.
   MAIL_FROM?: string;
+  // Optional comma list of more domains (and their subdomains) refused as owner emails, besides DOMAIN.
+  RESERVED_EMAIL_DOMAINS?: string;
   TRUSTED_AUTHSERV_ID: string;
   MAILER_MODE: "resend" | "memory";
   RESEND_API_KEY?: string;
