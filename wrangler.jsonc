@@ -13,5 +13,23 @@
     "MAILER_MODE": "resend"
   },
   "observability": { "enabled": true },
-  "triggers": { "crons": ["17 * * * *"] }
+  "triggers": { "crons": ["17 * * * *"] },
+  // Staging: a separate Worker, database and bucket on a test subdomain. Never route shellmail.ai itself here (v1 is live).
+  "env": {
+    "staging": {
+      "name": "shellmail-v2-staging",
+      "d1_databases": [
+        { "binding": "DB", "database_name": "shellmail-v2-staging", "database_id": "5c1f574a-db3e-4e5b-a97b-1e592fc9d69c", "migrations_dir": "migrations" }
+      ],
+      "r2_buckets": [{ "binding": "MAIL", "bucket_name": "shellmail-v2-staging-mail" }],
+      "vars": {
+        "DOMAIN": "v2test.shellmail.ai",
+        "TRUSTED_AUTHSERV_ID": "mx.cloudflare.net",
+        "MAILER_MODE": "resend",
+        "RETENTION_MAX_INBOXES": "8"
+      },
+      "observability": { "enabled": true },
+      "triggers": { "crons": ["17 * * * *"] }
+    }
+  }
 }
