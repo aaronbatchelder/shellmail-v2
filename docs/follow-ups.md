@@ -30,3 +30,8 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - Inbound ceilings: run the 2,000/300 ceiling check after the sender summary and let verified mail from the inbox's own anchor site through, so a verified flood can't defer the real code (still before storing).
 - Staging finding: Cloudflare always writes comments after `dmarc=`, so DMARC is never trusted (fails safe; senders that pass only through SPF show as unverified). Keep the rule until every sender-controlled field written before `dmarc=` has been tested; the DKIM-tag tests so far show Cloudflare does not echo injected text (see the staging report). If relaxed, allow comments only after the DMARC result's own property list, and add a test with a forged `dmarc=pass` inside a DKIM tag.
 - Staging finding: inbound CPU 8–23 ms per message; profile before recommending Workers Free (10 ms).
+
+## Launch surfaces (from shellmail.ai, 2026-12-26)
+- Site links: Features, API, CLI, Status (`/health`), Documentation (`llms.txt`), TypeScript SDK, MCP Server, ClawHub skill, GitHub (v1 repo). Each needs a v2 equivalent at cutover.
+- Privacy and Terms links on shellmail.ai currently point to `#`. Real pages are needed before launch (the LLC should own them).
+- npm packages are published by the `shellmail` npm account; publishing 2.0.0 needs the owner's access.

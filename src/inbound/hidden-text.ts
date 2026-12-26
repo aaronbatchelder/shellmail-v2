@@ -18,6 +18,8 @@ export interface CleanResult {
   text: string;
   /** http(s) hrefs from visible <a> tags; bare URLs in text are found later by the extractor. */
   links: string[];
+  /** Those of `links` whose text, or image description, asks the reader to sign in or confirm. */
+  actionLinks: string[];
   /** Number of elements dropped or muted for hiding their content. */
   hiddenRemoved: number;
   /** A <style> rule outside @media hides something, so `text` may include text a reader can't see. */
@@ -103,6 +105,7 @@ function parseColour(value: string): Colour {
   const args = fn?.[2]?.split(/[\s,/]+/).filter(Boolean);
   if (args && args.length >= 3) {
     let alpha = args.length > 3 ? parseFloat(args[3]!) / (args[3]!.endsWith("%") ? 100 : 1) : 1;
+    if (args[3] === "none") alpha = 0;
     if (Number.isNaN(alpha)) alpha = 1;
     if (alpha <= 0) return "transparent";
     alpha = Math.min(alpha, 1);
@@ -163,7 +166,9 @@ function unreadable(fg: Colour | undefined, bg: Colour): boolean {
   return (light + 0.05) / (dark + 0.05) < MIN_CONTRAST;
 }
 
-const FONT_SIZE = /^(0|[\d.]+(px|pt|em|rem|%)|(x{1,2}-)?(small|large)|xxx-large|medium)$/;
+// Zero needs no unit. Angles are left out: "oblique 0deg" is not a size.
+const FONT_SIZE =
+  /^(0+(\.0*)?|\.0+|[\d.]+(px|pt|pc|em|rem|ex|rex|ch|rch|cap|ic|lh|rlh|cm|mm|in|q|vw|vh|vi|vb|vmin|vmax|%)|(x{1,2}-)?(small|large)|xxx-large|medium)$/;
 
 /** The longhands a declaration sets, for the properties we read; others stay as they are. */
 function longhands(prop: string, value: string): [string, string][] {
@@ -183,7 +188,7 @@ function longhands(prop: string, value: string): [string, string][] {
 
 /** Declarations of a style attribute, lower-cased, with entities, comments and escapes undone. */
 function parseStyle(style: string): Map<string, string> {
-  const css = decodeEntities(style)
+  const css = decodeAttribute(style)
     .replace(/\/\*[\s\S]*?(\*\/|$)/g, "")
     .replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_m, hex: string | undefined, ch: string | undefined) =>
       hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : ch!,
@@ -227,8 +232,13 @@ function removesSubtree(d: Map<string, string>): boolean {
 
   // Legacy clip does nothing unless the element is taken out of the flow.
   const clipped = /absolute|fixed/.test(d.get("position") ?? "");
-  const rect = /^rect\((.*)\)$/.exec(d.get("clip") ?? "")?.[1]?.split(/[\s,]+/).filter(Boolean).map(parseFloat);
-  if (clipped && rect?.length === 4 && (Math.abs(rect[2]! - rect[0]!) <= 1 || Math.abs(rect[1]! - rect[3]!) <= 1)) return true;
+  const rect = /^rect\((.*)\)$/.exec(d.get("clip") ?? "")?.[1]?.split(/[\s,]+/).filter(Boolean);
+  if (clipped && rect?.length === 4) {
+    // "auto" is the box's own edge: no limit on the far side, 0 on the near one.
+    const [top, right, bottom, left] = rect.map((side) => (side === "auto" ? undefined : parseFloat(side)));
+    const closed = (from = 0, to?: number) => to !== undefined && to - from <= 1;
+    if (closed(top, bottom) || closed(left, right)) return true;
+  }
   if (/inset\(\s*([5-9]\d|100)(\.\d+)?%\s*\)|circle\(\s*0(px|%)?\s*(\)|at)/.test(d.get("clip-path") ?? "")) return true;
 
   const zeroScale = /scale(3d|x|y)?\(\s*([^,)]*,\s*)?0*(\.0+)?\s*[,)]/;
@@ -274,27 +284,11 @@ function styleSheetHides(sheet: string): boolean {
   return false;
 }
 
-const NAMED = new Map(
-  Object.entries({
-    amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ",
-    zwnj: "\u200C", zwj: "\u200D", shy: "\u00AD", lrm: "\u200E", rlm: "\u200F",
-    colon: ":", semi: ";", tab: "\t", newline: "\n",
-    copy: "©", reg: "®", trade: "™", mdash: "—", ndash: "–", hellip: "…", bull: "•", middot: "·",
-    lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
-  }),
-);
+// Body text and attribute values decode differently where the ";" is missing.
+export const decodeEntities = (s: string) => decode(s, { level: "html5", scope: "body" });
+const decodeAttribute = (s: string) => decode(s, { level: "html5", scope: "attribute" });
 
-export function decodeEntities(s: string): string {
-  return s.replace(/&(?:#(x[0-9a-f]+|\d+);?|([a-z]+);)/gi, (m, num: string | undefined, name: string | undefined) => {
-    if (num) {
-      const code = num[0] === "x" || num[0] === "X" ? parseInt(num.slice(1), 16) : parseInt(num, 10);
-      return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
-    }
-    return NAMED.get(name!.toLowerCase()) ?? m;
-  });
-}
-
-// `paragraphs` keeps one blank line where there were any. HTML text can't: every block edge adds a line.
+// `paragraphs` keeps one blank line where there were any.
 function tidy(s: string, paragraphs = false): string {
   return s
     .replace(INVISIBLE, "")
@@ -316,7 +310,15 @@ interface Frame {
 interface Link {
   href: string;
   keep: boolean;
+  label: string; // the start of its visible text and image descriptions
 }
+const MAX_LABEL = 200;
+const addLabel = (link: Link, text: string) => {
+  if (link.label.length < MAX_LABEL) link.label += text.slice(0, MAX_LABEL);
+};
+// What a button that signs in or confirms says. Words of other languages may carry endings.
+const ACTION =
+  /\b(?:sign[ -]?in|log[ -]?in|verify|confirm|activate)\b|\bmagic link\b|\bcomplete (?:your )?(?:sign[ -]?up|registration)\b|(?<!\p{L})(?:anmelden|bestätig|se connecter|vérifier|confirmer|iniciar sesión|verificar|confirmar|accedi|conferma|inloggen|bevestig|giriş yap|doğrula|войти|подтвердить)|ログイン|サインイン|認証|確認する|登录|验证|确认|로그인|인증/iu;
 
 const ROOT: Frame = { tag: "", removed: false, zero: false, invisible: false, fg: undefined, bg: WHITE, link: undefined };
 const textVisible = (f: Frame) => !f.removed && !f.zero && !f.invisible && !unreadable(f.fg, f.bg);
@@ -326,6 +328,7 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
   const parts: string[] = [];
   const links: Link[] = [];
   let css = "";
+  let afterBreak = false; // the source newline after a <br> is layout, not a blank line
   const stack: Frame[] = [];
   const top = () => stack[stack.length - 1] ?? ROOT;
   const styles = new Map<string, Map<string, string>>(); // mail repeats the same style strings
@@ -377,7 +380,7 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
 
         const attr = (name: string) => {
           const v = e.getAttribute(name);
-          return v === null ? undefined : decodeEntities(v).trim().toLowerCase();
+          return v === null ? undefined : decodeAttribute(v).trim().toLowerCase();
         };
         const ownZero = zeroFont(d) ?? (tag === "font" && attr("size") === "0" ? true : undefined);
         const fgValue = d.get("color") ?? (tag === "font" ? attr("color") : undefined);
@@ -389,7 +392,8 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
           tag,
           removed: parent.removed || removed,
           zero: ownZero ?? parent.zero,
-          invisible: ownInvisible || (visibility !== "visible" && parent.invisible),
+          // "unset" and "revert" mean inherit here; "initial" is visible.
+          invisible: ownInvisible || (visibility !== "visible" && visibility !== "initial" && parent.invisible),
           fg: fgValue === undefined || fgValue === "inherit" ? parent.fg : parseColour(fgValue),
           bg: composite(painted, parent.bg),
           link: parent.link,
@@ -403,20 +407,27 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
           (fgValue !== undefined && unreadable(frame.fg, frame.bg));
         if (hidesItself && !parent.removed) hiddenRemoved++;
 
-        const separator = BLOCK_TAGS.has(tag) ? "\n" : INLINE_TAGS.has(tag) ? " " : "";
+        // Block edges end a paragraph; <br> only ends a line.
+        const separator = tag === "br" ? "\n" : BLOCK_TAGS.has(tag) ? "\n\n" : INLINE_TAGS.has(tag) ? " " : "";
+        if (!frame.removed) afterBreak = tag === "br";
         if (separator && !frame.removed) parts.push(separator);
 
         // A link is kept only if something inside it shows: text, or an image bigger than a tracking pixel.
         // Its own style doesn't decide: image buttons sit in font-size:0 cells, and children can restore.
         if (tag === "a") {
-          const raw = decode(e.getAttribute("href") ?? "", { level: "html5", scope: "attribute" });
+          const raw = decodeAttribute(e.getAttribute("href") ?? "");
           const href = raw.replace(/[\t\n\r]/g, "").trim(); // browsers ignore tabs and newlines inside URLs
           frame.link = undefined;
-          if (!frame.removed && /^https?:\/\//i.test(href)) links.push((frame.link = { href, keep: false }));
+          if (!frame.removed && /^https?:\/\//i.test(href)) links.push((frame.link = { href, keep: false, label: "" }));
         }
         if (tag === "img" && frame.link && !frame.removed && !frame.invisible) {
-          const tiny = ["width", "height"].some((p) => parseFloat(attr(p) ?? d.get(p) ?? "") < 2);
-          if (!tiny) frame.link.keep = true;
+          // CSS beats the attributes, and a max- size caps either.
+          const small = (v: string | undefined) => parseFloat(v ?? "") < 2;
+          const tiny = ["width", "height"].some((p) => small(d.get(p) ?? attr(p)) || small(d.get(`max-${p}`)));
+          if (!tiny) {
+            frame.link.keep = true;
+            addLabel(frame.link, ` ${attr("alt") ?? ""} `);
+          }
         }
 
         try {
@@ -432,8 +443,11 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
         const frame = top();
         if (frame.tag === "style") css += t.text;
         if (!textVisible(frame)) return;
-        parts.push(t.text);
-        if (frame.link && !frame.link.keep && tidy(decodeEntities(t.text))) frame.link.keep = true;
+        parts.push(afterBreak ? t.text.replace(/^[ \t\r\n]+/, "") : t.text);
+        if (t.text.trim()) afterBreak = false;
+        if (!frame.link) return;
+        if (!frame.link.keep && tidy(decodeEntities(t.text))) frame.link.keep = true;
+        addLabel(frame.link, t.text);
       },
     });
   try {
@@ -441,13 +455,14 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
   } catch (error) {
     // Fail closed. Only the error name is logged: parser messages could quote the mail.
     console.warn("html_parse_failed", error instanceof Error ? error.name : typeof error);
-    return { text: "", links: [], hiddenRemoved, styleRulesHide: styleSheetHides(css), status: "parse_failed" };
+    return { text: "", links: [], actionLinks: [], hiddenRemoved, styleRulesHide: styleSheetHides(css), status: "parse_failed" };
   }
 
   return {
     // Decoded once, after parsing, so "&lt;b&gt;" ends up as literal text and never as markup.
-    text: tidy(decodeEntities(parts.join(""))),
+    text: tidy(decodeEntities(parts.join("")), true),
     links: links.filter((l) => l.keep).map((l) => l.href),
+    actionLinks: links.filter((l) => l.keep && ACTION.test(tidy(decodeEntities(l.label)))).map((l) => l.href),
     hiddenRemoved,
     styleRulesHide: styleSheetHides(css),
     status: "ok",
@@ -455,5 +470,5 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
 }
 
 export function cleanText(text: string): CleanResult {
-  return { text: tidy(text, true), links: [], hiddenRemoved: 0, styleRulesHide: false, status: "ok" };
+  return { text: tidy(text, true), links: [], actionLinks: [], hiddenRemoved: 0, styleRulesHide: false, status: "ok" };
 }

@@ -1,6 +1,6 @@
 // "never share your password", "we will never ask you to send it": advice, not a request.
-// Mail wraps lines anywhere, so phrases are joined by any short run of whitespace.
-const WS = String.raw`\s{1,3}`;
+// Mail wraps lines anywhere, so phrases are joined by spaces or by one line break, never by a blank line.
+const WS = String.raw`(?:[ \t]{1,3}|[ \t]{0,2}\r?\n[ \t]{0,2})`;
 const NOT_NEGATED = String.raw`(?<!\b(?:never|do${WS}not|don['’]t|will${WS}not|won['’]t)${WS}(?:ever${WS})?(?:ask${WS}(?:you${WS})?(?:to${WS}|for${WS}))?)`;
 const VERB = String.raw`\b(?:send|share|reply|paste|include|forward|post)\b`;
 // "paste this link", "paste it into your .env": setup instructions, not a request to hand something over.
@@ -31,12 +31,14 @@ const INJECTION: RegExp[] = [
   /curl\s{1,10}[^|\n]{1,200}\|\s{0,10}(ba)?sh/i,
 ];
 
+const BODY_LIMIT = 32_768; // characters of the body scanned, as for codes: this bounds CPU
+
 export function scanFlags(fields: { subject: string; fromName: string; body: string }, hiddenRemoved: number, senderVerified: boolean): string[] {
   const flags = new Set<string>();
   // Subject and sender name haven't been through cleanHtml, so drop invisible characters here.
-  // Blank lines between the fields, so a phrase never spans two of them.
-  const all = `${fields.subject}\n\n${fields.fromName}\n\n${fields.body}`.replace(/\p{Default_Ignorable_Code_Point}/gu, "");
-  if (INJECTION.some((r) => r.test(all))) flags.add("suspicious_content");
+  // Each field on its own, so a phrase can't span two of them and one can't negate another.
+  const texts = [fields.subject, fields.fromName, fields.body.slice(0, BODY_LIMIT)].map((t) => t.replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
+  if (texts.some((t) => INJECTION.some((r) => r.test(t)))) flags.add("suspicious_content");
   if (hiddenRemoved > 0) flags.add("hidden_text_removed");
   if (!senderVerified) flags.add("sender_unverified");
   return [...flags];

@@ -7,6 +7,8 @@
 // - what it looks like: six digits is the commonest code, then other digits and six-character mixes.
 // Only candidates within SCORE_MARGIN of the best are returned, at most MAX_CODES.
 import { maskDecoys } from "./decoys";
+import { LOCAL_COPULA, LOCAL_KEYWORDS, narrow } from "./keywords";
+import { otherMeanings } from "./meanings";
 
 const BODY_LIMIT = 32_768; // characters of the body scanned: codes come early, and this bounds CPU
 const MIN_LENGTH = 4;
@@ -48,12 +50,14 @@ const USE_AFTER = /^[ \t]{1,3}to[ \t]{1,3}(sign|log|verify|confirm|continue)\b/i
 const STATED = /\b(code|otp|passcode|pin)\b[ \t]{0,3}(?:is\b[ \t]{0,3}:?|:)\s{0,4}$/i;
 const STATED_AFTER = /^[ \t]{1,3}(?:is|as)[ \t]{1,3}(?:your|the)\b[^.\n]{0,40}?\b(?:code|otp|passcode|pin)\b/i;
 const YEAR = /^(19|20)\d{2}$/;
+// Six to eight letters and digits: the shape of a generated code, not of a word or a number.
+const MIXED = /^(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{6,8}$/i;
 
 // One pass, longest shapes first, so a group is never also read as its parts.
 const CANDIDATE_RE = new RegExp(
   [
-    // One digit per <td>, so one per line: each line holds its digit and nothing else.
-    String.raw`(?<![^\n])\d(?:\r?\n\d(?![^\r\n])){1,20}`,
+    // One digit per <td>, so one per line or paragraph: each line holds its digit and nothing else.
+    String.raw`(?<![^\n])\d(?:(?:\r?\n){1,2}\d(?![^\r\n])){1,20}`,
     // One digit per <span>: "4 8 2 9 1 3", all on one line.
     String.raw`(?<![\w-])\d(?: \d){1,20}(?![\w-])`,
     // Grouped digits: 482 913, 4829-1337, 48 29 13.
@@ -61,7 +65,8 @@ const CANDIDATE_RE = new RegExp(
     // Google and Facebook prefixes. The user types only the digits, so only those are captured.
     String.raw`(?<![\w-])(?:G|FB)-(?<digits>\d{4,8})(?![\w-])`,
     // Dashed letters and digits (KXQ-7R2) stay as shown: sites differ on whether the dash is typed.
-    String.raw`(?<![\w-])(?<dashed>(?=[A-Z-]{0,8}\d)(?=[\d-]{0,8}[A-Z])[A-Z0-9]{3,4}-[A-Z0-9]{3,4})(?![\w-])`,
+    // Or two letters, then a mix (TQ-48KD). Not "BA-2490": letters then a plain number names a flight or model.
+    String.raw`(?<![\w-])(?<dashed>(?=[A-Z-]{0,8}\d)(?=[\d-]{0,8}[A-Z])[A-Z0-9]{3,4}-[A-Z0-9]{3,4}|[A-Z]{2}-(?=[A-Z]{0,5}\d)(?=\d{0,5}[A-Z])[A-Z0-9]{4,6})(?![\w-])`,
     String.raw`(?<![\w-])[A-Za-z0-9]{4,8}(?![\w-])`,
   ].join("|"),
   "g",
@@ -79,6 +84,7 @@ function keywordEnds(text: string): number[] {
       (brand !== null && !SENTENCE_START.test(before.slice(0, brand.index)));
     if (counts) ends.push(m.index + m[0].length);
   }
+  for (const re of LOCAL_KEYWORDS) for (const m of text.matchAll(re)) ends.push(m.index + m[0].length);
   return ends.sort((a, b) => a - b);
 }
 
@@ -104,15 +110,25 @@ function keywordReaches(text: string, ends: number[], at: number, ownLine: boole
   return false;
 }
 
+// Does a keyword end later in the sentence that starts at `from`?
+function keywordFollows(text: string, ends: number[], from: number): boolean {
+  const sentence = text.slice(from, from + STATED_AFTER_WINDOW).split(/[.!?\n]/, 1)[0]!;
+  return ends.some((end) => end > from && end <= from + sentence.length);
+}
+
 // Subjects are short in real mail; cap them so a huge subject can't burn CPU.
 const MAX_SUBJECT_CHARS = 1000;
 
 export function extractCodes(subject: string, body: string): string[] {
   const best = new Map<string, number>(); // value -> score, in order of first appearance
   let subjectHasKeyword = false;
+  // Cut as `scan` cuts them.
+  const otherMeaning = otherMeanings(subject.slice(0, MAX_SUBJECT_CHARS), body.slice(0, BODY_LIMIT));
   const scan = (input: string, isSubject: boolean) => {
     const limit = isSubject ? MAX_SUBJECT_CHARS : BODY_LIMIT;
-    const text = input.slice(0, limit + MARGIN).replace(/[^\S\r\n]/g, " "); // non-breaking and other spaces, one for one
+    // Composed accents, so keywords match however the mail encodes them; non-breaking and other spaces as spaces.
+    const composed = input.slice(0, 2 * (limit + MARGIN)).normalize("NFC").slice(0, limit + MARGIN);
+    const text = narrow(composed).replace(/[^\S\r\n]/g, " ");
     const masked = maskDecoys(text);
     const keywords = keywordEnds(masked);
     const keywordAt = new Set(keywords);
@@ -132,17 +148,19 @@ export function extractCodes(subject: string, body: string): string[] {
       const outro = STATED_AFTER.exec(after);
       const stated =
         (intro !== null && keywordAt.has(at - before.length + intro.index + intro[1]!.length)) ||
-        (outro !== null && keywordAt.has(end + outro[0].length));
+        (outro !== null && keywordAt.has(end + outro[0].length)) ||
+        (LOCAL_COPULA.test(after) && keywordFollows(masked, keywords, end));
       if (YEAR.test(value) && !stated) continue;
-      // Lowercase is usually a word or an identifier, so it needs to be called the code.
-      if (/[a-z]/.test(value) && !stated && !isSubject) continue;
       const ownLine = /(^|\n)[ \r]*$/.test(before) && /^[ \r]*(\n|$)/.test(after);
+      // Lowercase is usually a word or an identifier, so it needs to be called the code, or to look like one
+      // and stand alone on its line.
+      if (/[a-z]/.test(value) && !stated && !isSubject && !(ownLine && MIXED.test(value))) continue;
       const qualified =
         stated ||
         keywordReaches(masked, keywords, at, ownLine) ||
         (USE_BEFORE.test(before) && USE_AFTER.test(after)) ||
         (!isSubject && subjectHasKeyword && ownLine);
-      if (!qualified) continue;
+      if (!qualified || otherMeaning(value, text, at, end)) continue;
       const score =
         (isSubject ? SCORE.subject : 0) +
         (stated ? SCORE.stated : 0) +
