@@ -12,7 +12,6 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - Staging (2026-12-26) confirmed: authserv-id `mx.cloudflare.net`; Cloudflare's own Authentication-Results and ARC-Authentication-Results are always topmost; MAIL FROM, HELO and From-display-name injections are cleaned; `;`, `(` and `"` in DKIM-Signature `d=`, `s=` and `i=` tags are not echoed (see the staging report). Still open: any other sender-controlled field Cloudflare echoes before `dmarc=`.
 
 ## Owner settings
-- Concurrent `PUT /v2/settings` can lose an update (use compare-and-set on settings_json).
 - Code extraction: colon-rule wrong codes on contrived lines ("postal district: 94107", "valid for: 1440"); consider a labelled-number decoy family (see Task 9 review). Codes after 32k chars of body text are not scanned.
 
 ## Inbound (src/inbound/handler.ts)
@@ -24,7 +23,7 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 ## Domains and listing
 - `tldts` bundles the Public Suffix List; upgrade it routinely so new suffixes are covered.
 - On any `tldts` upgrade, recompute `messages.sender_site` (backfill job): rows are frozen at ingest.
-- Domains in the PSL private section (e.g. `supabase.co`) are refused as `for` anchors; make the error message say why.
+- Bare PSL private-section domains (e.g. `supabase.co`) are refused as `for` anchors (`www.supabase.co` is accepted as its own site); make the error message say why.
 - `list_emails` with `after` sorts in a temporary B-tree; time it under a large flood and add an index on (inbox_id, rowid) semantics if needed.
 - Inbound ceilings: run the 2,000/300 ceiling check after the sender summary and let verified mail from the inbox's own anchor site through, so a verified flood can't defer the real code (still before storing).
 - Staging finding: Cloudflare always writes comments after `dmarc=`, so DMARC is never trusted (fails safe; senders that pass only through SPF show as unverified). Keep the rule until every sender-controlled field written before `dmarc=` has been tested; the DKIM-tag tests so far show Cloudflare does not echo injected text (see the staging report). If relaxed, allow comments only after the DMARC result's own property list, and add a test with a forged `dmarc=pass` inside a DKIM tag.
