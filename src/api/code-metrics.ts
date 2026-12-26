@@ -7,7 +7,7 @@ import type { AppEnv } from "./app";
 import { CLIENT_HEADER, clientOf } from "../client";
 import { ApiError } from "../lib/errors";
 import { clock } from "../lib/http";
-import { LATENCY_BUCKETS, WAIT_BUCKETS, bucket, isSynthetic, track, type Dims } from "../metrics";
+import { LATENCY_BUCKETS, WAIT_BUCKETS, bucket, isSynthetic, metricsEnabled, track, type Dims } from "../metrics";
 
 type Outcome = Dims<"wait_for_code">["outcome"];
 
@@ -25,6 +25,8 @@ const HAD_CODE = "SELECT EXISTS (SELECT 1 FROM audit_log WHERE owner_id = ? AND 
 
 export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Response>): Handler<AppEnv> {
   return async (c) => {
+    // Nothing would be recorded: skip the wrapper's lookups and response parsing entirely.
+    if (!metricsEnabled(c.env)) return handler(c);
     const started = clock.now();
     const startedIso = new Date().toISOString();
     const p = c.get("principal");

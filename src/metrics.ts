@@ -125,6 +125,10 @@ export function bucket<const B extends readonly number[]>(value: number, bounds:
   return bounds[bounds.length - 1]! as B[number];
 }
 
+// Whether anything can be recorded. A hook that needs a D1 lookup checks this first, so a deployment
+// without the binding never pays for metrics.
+export const metricsEnabled = (env: Env): boolean => Boolean(env.METRICS);
+
 // Traffic from the canary's owner, kept apart so it doesn't count as usage.
 export const isSynthetic = (env: Env, ownerId: string | null | undefined): boolean =>
   Boolean(env.CANARY_OWNER_ID) && ownerId === env.CANARY_OWNER_ID;
