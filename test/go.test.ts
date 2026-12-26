@@ -5,7 +5,7 @@ import { memoryOutbox } from "../src/mailer";
 import { turnstile } from "../src/turnstile";
 import { call, emailKey, signup } from "./helpers";
 import { captureMetrics } from "./metrics-helpers";
-import { goPath, linkPath, page, start } from "./start-helpers";
+import { approve, deny, goPath, linkPath, page, poll, start, startAndLink } from "./start-helpers";
 
 const TURNSTILE_ON = { TURNSTILE_SITE_KEY: "0x4AAAAAAA-site", TURNSTILE_SECRET: "0x4AAAAAAA-secret" };
 const count = async (sql: string, ...args: unknown[]) =>
@@ -212,5 +212,172 @@ describe("POST /v2/owners/verify leaves magic links alone", () => {
     const code = /\b(\d{6})\b/.exec(memoryOutbox.at(-1)!.text)![1];
     expect((await call("POST", "/v2/owners/verify", { body: { email: "h@example.com", code } })).status).toBe(200);
     expect(await count("owner_codes WHERE purpose = 'link'")).toBe(1);
+  });
+});
+
+describe("/go/link/:token approves or denies", () => {
+  const tokenRow = (token: string) =>
+    env.DB.prepare("SELECT t.owner_id, t.revoked_at, o.tier FROM tokens t JOIN owners o ON o.id = t.owner_id WHERE t.token_hash = ?")
+      .bind(token);
+  const sha = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const ownerOf = async (token: string) => tokenRow(await sha(token)).first<{ owner_id: string; revoked_at: string | null; tier: string }>();
+
+  it("a GET alone (a mail scanner's prefetch) approves nothing", async () => {
+    const { session, link } = await startAndLink("human@example.com");
+    const r = await page("GET", link);
+    expect(r.status).toBe(200);
+    expect(r.text).toContain(session.user_code);
+    expect(r.text).toContain('name="action" value="approve"');
+    expect(r.text).toContain('name="action" value="deny"');
+    expect(r.text).toContain("human@example.com");
+    expect((await page("GET", link)).status).toBe(200);
+    expect((await poll(session.session_secret)).json.status).toBe("pending");
+    expect(await env.DB.prepare("SELECT status FROM start_sessions").first<string>("status")).toBe("pending");
+    expect(await env.DB.prepare("SELECT attempts FROM owner_codes").first<number>("attempts")).toBe(0);
+  });
+
+  it("approving with a new email: poll returns the demo's own token, and no response to the agent holds an owner key", async () => {
+    const s = await start({ client: "mcp/2.0.1" });
+    const go = goPath(s.json.verify_url);
+    await page("POST", go, { email: "new@example.com" });
+    const r = await approve(linkPath("new@example.com"));
+    expect(r.status).toBe(200);
+    const p = await poll(s.json.session_secret);
+    expect(p.json).toEqual({ status: "approved", agent_token: s.json.demo.agent_token, profile: "sandbox" });
+    for (const text of [s.text, p.text]) expect(text).not.toMatch(/smo_/);
+    // The token now has full Sandbox use: it may create inboxes on DOMAIN.
+    const inbox = await call("POST", "/v2/inboxes", { token: p.json.agent_token, body: {} });
+    expect(inbox.status).toBe(201);
+    expect(inbox.json.address).toMatch(/@shellmail\.test$/);
+  });
+
+  it("approving with a new email makes the unclaimed owner a verified one, and shows its key once", async () => {
+    const { session, link } = await startAndLink("new@example.com");
+    const r = await approve(link);
+    const key = /smo_[a-z2-7]{32}/.exec(r.text)?.[0];
+    expect(key).toBeTruthy();
+    expect(r.text).toContain("not shown again");
+    const owner = await env.DB.prepare("SELECT email, email_verified_at, tier, unclaimed_expires_at, settings_json, origin_client FROM owners").first<any>();
+    expect(owner).toMatchObject({ email: "new@example.com", tier: "verified", unclaimed_expires_at: null, settings_json: null });
+    expect(owner.email_verified_at).toBeTruthy();
+    expect((await call("GET", "/v2/tokens", { token: key })).status).toBe(200);
+    expect((await ownerOf(session.demo.agent_token))!.tier).toBe("verified");
+    // Reloading shows no key, and the link is spent.
+    for (const method of ["GET", "POST"] as const) {
+      const again = await page(method, link, { action: "approve" });
+      expect(again.status).toBe(404);
+      expect(again.text).not.toMatch(/smo_/);
+    }
+  });
+
+  it("approving with an existing owner's email adds the agent without touching that owner's key", async () => {
+    const { owner_key } = await signup("h@example.com");
+    const before = await env.DB.prepare("SELECT id, owner_key_hash FROM owners WHERE email = 'h@example.com'").first<{ id: string; owner_key_hash: string }>();
+    const { session, link } = await startAndLink("h@example.com", { client: "cli/2.0.0" });
+    const r = await approve(link);
+    expect(r.status).toBe(200);
+    expect(r.text).toContain("Added agent");
+    expect(r.text).toContain("cli/2.0.0");
+    expect(r.text).not.toMatch(/smo_/);
+    const after = await env.DB.prepare("SELECT id, owner_key_hash FROM owners WHERE email = 'h@example.com'").first();
+    expect(after).toEqual(before);
+    expect((await call("GET", "/v2/tokens", { token: owner_key })).status).toBe(200);
+    expect((await ownerOf(session.demo.agent_token))!.owner_id).toBe(before!.id);
+    // The demo inbox moved with it, and the unclaimed owner is gone.
+    const listed = (await call("GET", "/v2/owner/inboxes", { token: owner_key })).json.inboxes;
+    expect(listed.map((i: any) => i.inbox_id)).toContain(session.demo.inbox_id);
+    expect(await count("owners")).toBe(1);
+    expect(await count("owners WHERE tier = 'unclaimed'")).toBe(0);
+    const p = await poll(session.session_secret);
+    expect(p.json.agent_token).toBe(session.demo.agent_token);
+  });
+
+  it("applies the existing owner's token caps to the approval", async () => {
+    const { owner_key } = await signup("h@example.com");
+    await env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 49) " +
+        "INSERT INTO tokens (id, owner_id, token_hash, profile, created_at) SELECT 'tok_seed' || i, (SELECT id FROM owners), 'seed' || i, 'sandbox', '2026-01-01' FROM n",
+    ).run();
+    expect((await call("POST", "/v2/tokens", { token: owner_key, body: {} })).json.error).toBe("too_many_tokens");
+    // 50 live: no 51st by approval either.
+    const { session, link } = await startAndLink("h@example.com");
+    const r = await approve(link);
+    expect(r.status).toBe(429);
+    expect(r.text).toContain("50 live agent tokens");
+    expect((await poll(session.session_secret)).json.status).toBe("pending");
+  });
+
+  it("applies the existing owner's 20-an-hour token limit to the approval", async () => {
+    const { owner_key } = await signup("h@example.com");
+    for (let i = 0; i < 20; i++) await call("POST", "/v2/tokens", { token: owner_key, body: {} });
+    const { link } = await startAndLink("h@example.com");
+    expect((await approve(link)).status).toBe(429);
+  });
+
+  it("deny revokes the token, ends the session and expires the demo", async () => {
+    const { session, link } = await startAndLink("h@example.com");
+    const r = await deny(link);
+    expect(r.status).toBe(200);
+    expect(r.text).toContain("Denied");
+    expect((await call("GET", "/v2/inboxes", { token: session.demo.agent_token })).status).toBe(401);
+    const p = await poll(session.session_secret);
+    expect([p.status, p.json.error]).toEqual([410, "session_denied"]);
+    const owner = await env.DB.prepare("SELECT tier, unclaimed_expires_at FROM owners").first<any>();
+    expect(owner.tier).toBe("unclaimed");
+    expect(owner.unclaimed_expires_at <= new Date().toISOString()).toBe(true);
+    expect(await count("inboxes WHERE expires_at > ?", new Date().toISOString())).toBe(0);
+    expect((await approve(link)).status).toBe(404);
+  });
+
+  it("a link is good for 5 attempts", async () => {
+    const { link } = await startAndLink("h@example.com");
+    for (let i = 0; i < 5; i++) expect((await page("POST", link, { action: "maybe" })).status).toBe(400);
+    expect((await approve(link)).status).toBe(404);
+  });
+
+  it("an older link stops working once a newer one went to another email", async () => {
+    const { go, link } = await startAndLink("first@example.com");
+    await page("POST", go, { email: "second@example.com" });
+    expect((await approve(link)).status).toBe(404);
+    expect((await approve(linkPath("second@example.com"))).status).toBe(200);
+    expect(await env.DB.prepare("SELECT email FROM owners").first<string>("email")).toBe("second@example.com");
+  });
+
+  it("refuses the 11th attempt on one code in a day, decisions included", async () => {
+    const { go, link } = await startAndLink("h@example.com"); // 1
+    for (let i = 0; i < 4; i++) await page("POST", link, { action: "maybe" }); // 2-5
+    for (let i = 0; i < 4; i++) await page("POST", go, { email: `h${i}@example.com` }); // 6-9
+    expect((await page("POST", go, { email: "last@example.com" })).status).toBe(200); // 10
+    const r = await approve(linkPath("last@example.com")); // 11
+    expect(r.status).toBe(429);
+    expect(await env.DB.prepare("SELECT status FROM start_sessions").first<string>("status")).toBe("pending");
+  });
+
+  it("is a 404 for an unknown or malformed link, and for an expired session", async () => {
+    expect((await page("GET", `/go/link/${"a".repeat(32)}`)).status).toBe(404);
+    expect((await page("POST", "/go/link/x", { action: "approve" })).status).toBe(404);
+    const { link } = await startAndLink("h@example.com");
+    await env.DB.prepare("UPDATE start_sessions SET expires_at = ?").bind(new Date(Date.now() - 1000).toISOString()).run();
+    expect((await page("GET", link)).status).toBe(404);
+    expect((await approve(link)).status).toBe(404);
+  });
+
+  it("counts approved and denied, and a new owner's signup", async () => {
+    const m = captureMetrics();
+    const a = await startAndLink("a@example.com", { client: "mcp/2.0.1" });
+    await approve(a.link);
+    const b = await startAndLink("b@example.com", { client: "cli/2.0.0" });
+    await deny(b.link);
+    const steps = m.of("start_funnel").filter(([step]) => step === "approved" || step === "denied");
+    expect(steps).toEqual([["approved", "mcp"], ["denied", "cli"]]);
+    expect(m.of("owner_signup")).toEqual([["unset", "mcp"]]);
+  });
+
+  it("audits the signup and the added agent on the owner", async () => {
+    const { owner_key } = await signup("h@example.com");
+    const { link } = await startAndLink("h@example.com");
+    await approve(link);
+    const entries = (await call("GET", "/v2/audit", { token: owner_key })).json.entries;
+    expect(entries.map((e: any) => e.action)).toContain("owner.agent_added");
   });
 });

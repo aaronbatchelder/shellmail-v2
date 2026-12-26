@@ -47,6 +47,8 @@ const MATRIX: Record<string, Row> = {
   // HTML pages; with no real code in the path they are a 404 page.
   "GET /go/:code": open([404]),
   "POST /go/:code": open([404]),
+  "GET /go/link/:token": open([404]),
+  "POST /go/link/:token": open([404]),
   "POST /v2/tokens": ownerRoute(CREATED, CREATED),
   "GET /v2/tokens": ownerRoute(OK, OK),
   "DELETE /v2/tokens/:id": ownerRoute(OK, GONE),

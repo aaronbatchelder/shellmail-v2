@@ -3,9 +3,11 @@
 // as on POST /v2/owners: reserved domains, per-email and per-network limits (HMAC keys), the owner-mail budget.
 import type { Context, Handler } from "hono";
 import type { AppEnv } from "./app";
+import { audit } from "../audit";
+import { clientOf } from "../client";
 import { getMailer, type Mailer } from "../mailer";
 import { track } from "../metrics";
-import { randomString, sha256Hex } from "../lib/crypto";
+import { newSecret, randomString, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
 import { DAY, HOUR, takeRate } from "../lib/ratelimit";
 import { ipBuckets, rateKeySecret } from "../lib/ratekeys";
@@ -185,3 +187,183 @@ export const sendLink = pageRoute(async (c) => {
   funnel(c.env, "link_sent", s.client);
   return renderPage("Check your email", paragraph(`We sent a sign-in link to ${email}. Open it to approve or deny the agent. It expires in 24 hours.`));
 });
+
+// ---------------------------------------------------------------------------------------------
+// The magic link: GET shows what would be approved, POST decides.
+// ---------------------------------------------------------------------------------------------
+
+const LINK_TOKEN = /^[a-z2-7]{32}$/;
+const LINK_ATTEMPTS = 5;
+const TOKENS_PER_HOUR = 20;
+const MAX_LIVE_TOKENS = 50;
+
+type LinkedSession = Session & { link_email: string };
+
+// The session a live link approves. The link must be the latest one sent for it (its email is the session's).
+async function linkedSession(c: Context<AppEnv>, email: string, sessionId: string): Promise<LinkedSession | null> {
+  const s = await c.env.DB
+    .prepare(`SELECT ${SESSION_COLUMNS} FROM start_sessions s WHERE s.id = ? AND s.status = 'pending' AND s.expires_at > ? AND s.email = ?`)
+    .bind(sessionId, nowIso(), email)
+    .first<Session>();
+  return s && { ...s, link_email: email };
+}
+
+async function linkHash(c: Context<AppEnv>): Promise<string | null> {
+  const token = c.req.param("token") ?? "";
+  return LINK_TOKEN.test(token) ? sha256Hex(token) : null;
+}
+
+export const showLink = pageRoute(async (c) => {
+  const hash = await linkHash(c);
+  const code = hash
+    ? await c.env.DB
+        .prepare("SELECT email, session_id FROM owner_codes WHERE purpose = 'link' AND code_hash = ? AND expires_at > ? AND attempts < ?")
+        .bind(hash, nowIso(), LINK_ATTEMPTS)
+        .first<{ email: string; session_id: string }>()
+    : null;
+  const s = code && (await linkedSession(c, code.email, code.session_id));
+  if (!s) return countMiss(c);
+  const existing = await c.env.DB.prepare("SELECT 1 FROM owners WHERE email = ? AND tier = 'verified'").bind(s.link_email).first();
+  const body =
+    describeAgent(s) +
+    paragraph(
+      existing
+        ? `Approve adds this agent to your ShellMail account (${s.link_email}).`
+        : `Approve creates your ShellMail account for ${s.link_email}, with this agent on it.`,
+    ) +
+    `<form method="post"><button type="submit" name="action" value="approve">Approve</button>` +
+    `<button type="submit" name="action" value="deny">Deny</button></form>` +
+    paragraph("Deny if you don't recognise the agent or the code: its token stops working at once.");
+  return renderPage("Approve this agent?", body);
+});
+
+export const decideLink = pageRoute(async (c) => {
+  const hash = await linkHash(c);
+  // Each POST spends one of the link's attempts first, in one statement, whatever it then asks for.
+  const code = hash
+    ? await c.env.DB
+        .prepare("UPDATE owner_codes SET attempts = attempts + 1 WHERE purpose = 'link' AND code_hash = ? AND expires_at > ? AND attempts < ? RETURNING email, session_id")
+        .bind(hash, nowIso(), LINK_ATTEMPTS)
+        .first<{ email: string; session_id: string }>()
+    : null;
+  if (!code) return countMiss(c);
+  const s = await linkedSession(c, code.email, code.session_id);
+  if (!s) throw notFound();
+  await spendAttempt(c, s);
+  const action = (await formOf(c))("action");
+  if (action === "deny") return denySession(c, s);
+  if (action === "approve") return approveSession(c, s);
+  throw new PageError(400, "Choose Approve or Deny", "Go back and press Approve or Deny.");
+});
+
+// Statements after the first run only if the first marked the session with this request's nonce, so two
+// decisions racing on one session can't both apply. Binds ?1: session id, ?2: nonce.
+const DECIDED = "EXISTS (SELECT 1 FROM start_sessions WHERE id = ?1 AND decision_id = ?2)";
+
+async function denySession(c: Context<AppEnv>, s: LinkedSession): Promise<Response> {
+  const db = c.env.DB;
+  const now = nowIso();
+  const nonce = randomString(16);
+  const [decided] = await db.batch([
+    db.prepare("UPDATE start_sessions SET status = 'denied', decision_id = ?2 WHERE id = ?1 AND status = 'pending' AND expires_at > ?3").bind(s.id, nonce, now),
+    db.prepare(`UPDATE tokens SET revoked_at = ?3 WHERE id = ?4 AND revoked_at IS NULL AND ${DECIDED}`).bind(s.id, nonce, now, s.token_id),
+    // Retention purges the unclaimed owner, its inboxes and its session on its next run.
+    db.prepare(`UPDATE owners SET unclaimed_expires_at = ?3 WHERE id = ?4 AND tier = 'unclaimed' AND ${DECIDED}`).bind(s.id, nonce, now, s.owner_id),
+    db.prepare(`UPDATE inboxes SET expires_at = ?3 WHERE owner_id = ?4 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?3) AND ${DECIDED}`).bind(s.id, nonce, now, s.owner_id),
+    db.prepare(`DELETE FROM owner_codes WHERE purpose = 'link' AND session_id = ?1 AND ${DECIDED}`).bind(s.id, nonce),
+  ]);
+  if (!decided!.meta.changes) throw notFound();
+  funnel(c.env, "denied", s.client);
+  return renderPage("Denied", paragraph("The agent's token no longer works. You can close this page."));
+}
+
+async function approveSession(c: Context<AppEnv>, s: LinkedSession): Promise<Response> {
+  const existing = await c.env.DB.prepare("SELECT id FROM owners WHERE email = ? AND tier = 'verified'").bind(s.link_email).first<string>("id");
+  return existing ? addToOwner(c, s, existing) : createOwnerFrom(c, s);
+}
+
+// The email has an owner: the session's token (and its demo inbox) move to that owner. Its owner key is
+// neither rotated nor shown, so a link can never hand over an existing account.
+async function addToOwner(c: Context<AppEnv>, s: LinkedSession, ownerId: string): Promise<Response> {
+  const db = c.env.DB;
+  const tooMany = () => new ApiError(429, "too_many_tokens", `This account already has ${MAX_LIVE_TOKENS} live agent tokens.`, "Revoke tokens you no longer use with DELETE /v2/tokens/{id}, then open the link again.");
+  // The same limits as POST /v2/tokens: this mints the owner a token.
+  await checkRateOrThrow(c, `token:${ownerId}`);
+  const now = nowIso();
+  const nonce = randomString(16);
+  const [decided] = await db.batch([
+    db
+      .prepare(
+        "UPDATE start_sessions SET status = 'approved', approved_at = ?3, decision_id = ?2, owner_id = ?4 WHERE id = ?1 AND status = 'pending' AND expires_at > ?3 " +
+          "AND (SELECT COUNT(*) FROM tokens WHERE owner_id = ?4 AND revoked_at IS NULL) < ?5",
+      )
+      .bind(s.id, nonce, now, ownerId, MAX_LIVE_TOKENS),
+    db.prepare(`UPDATE tokens SET owner_id = ?3 WHERE id = ?4 AND owner_id = ?5 AND ${DECIDED}`).bind(s.id, nonce, ownerId, s.token_id, s.owner_id),
+    db.prepare(`UPDATE inboxes SET owner_id = ?3 WHERE owner_id = ?4 AND ${DECIDED}`).bind(s.id, nonce, ownerId, s.owner_id),
+    db.prepare(`DELETE FROM audit_log WHERE owner_id = ?3 AND ${DECIDED}`).bind(s.id, nonce, s.owner_id),
+    db.prepare(`DELETE FROM owners WHERE id = ?3 AND tier = 'unclaimed' AND ${DECIDED}`).bind(s.id, nonce, s.owner_id),
+    db.prepare(`DELETE FROM owner_codes WHERE purpose = 'link' AND session_id = ?1 AND ${DECIDED}`).bind(s.id, nonce),
+  ]);
+  if (!decided!.meta.changes) {
+    const live = await db.prepare("SELECT COUNT(*) AS n FROM tokens WHERE owner_id = ? AND revoked_at IS NULL").bind(ownerId).first<number>("n");
+    throw live !== null && live >= MAX_LIVE_TOKENS ? tooMany() : notFound();
+  }
+  await audit(db, { ownerId, tokenId: s.token_id, action: "owner.agent_added", target: s.token_id, result: "ok" });
+  funnel(c.env, "approved", s.client);
+  const agent = s.client ? `<code>${esc(s.client)}</code>` : "your agent";
+  return renderPage(
+    "Agent added",
+    `<p>Added agent ${agent} to your account. It can now use ShellMail with full Sandbox limits; it picks up its token by itself.</p>` +
+      paragraph("Your owner key is unchanged. Revoke this agent at any time with DELETE /v2/tokens/{id}."),
+  );
+}
+
+async function checkRateOrThrow(c: Context<AppEnv>, key: string): Promise<void> {
+  if (!(await takeRate(c.env.DB, key, TOKENS_PER_HOUR, HOUR))) {
+    throw new ApiError(429, "rate_limited", "This account has added too many agent tokens in the last hour.", "Wait up to 60 minutes and open the link again.");
+  }
+}
+
+// A new email: the unclaimed owner becomes the real one in place, keeping its token and inbox. Its owner
+// key is made here and shown on this page once. It never reaches the agent.
+async function createOwnerFrom(c: Context<AppEnv>, s: LinkedSession): Promise<Response> {
+  const db = c.env.DB;
+  const ownerKey = newSecret("smo");
+  const now = nowIso();
+  const nonce = randomString(16);
+  let decided: D1Result;
+  try {
+    [decided] = (await db.batch([
+      db
+        .prepare(
+          "UPDATE start_sessions SET status = 'approved', approved_at = ?3, decision_id = ?2 WHERE id = ?1 AND status = 'pending' AND expires_at > ?3 " +
+            "AND EXISTS (SELECT 1 FROM owners WHERE id = ?4 AND tier = 'unclaimed')",
+        )
+        .bind(s.id, nonce, now, s.owner_id),
+      db
+        .prepare(
+          "UPDATE owners SET email = ?3, email_verified_at = ?4, owner_key_hash = ?5, tier = 'verified', unclaimed_expires_at = NULL, settings_json = NULL " +
+            `WHERE id = ?6 AND tier = 'unclaimed' AND ${DECIDED}`,
+        )
+        .bind(s.id, nonce, s.link_email, now, await sha256Hex(ownerKey), s.owner_id),
+      db.prepare(`DELETE FROM owner_codes WHERE purpose = 'link' AND session_id = ?1 AND ${DECIDED}`).bind(s.id, nonce),
+    ])) as [D1Result];
+  } catch (error) {
+    // The email got an owner between the check and here: the transaction is undone, and a retry adds the agent instead.
+    if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) {
+      throw new PageError(409, "Try again", "This email was just signed up. Open the link again to add the agent to that account.");
+    }
+    throw error;
+  }
+  if (!decided.meta.changes) throw notFound();
+  await audit(db, { ownerId: s.owner_id, action: "owner.signup", result: "ok", detail: { via: "start" } });
+  track(c.env, "owner_signup", { intended_use: "unset", client: clientOf(s.client ?? undefined) });
+  funnel(c.env, "approved", s.client);
+  return renderPage(
+    "You're signed up",
+    paragraph(`Your ShellMail account for ${s.link_email} is ready, and your agent can use it now. It picks up its token by itself.`) +
+      `<p>Your owner key, shown once. Store it in a password manager: it is not shown again.</p>` +
+      `<p class="key">${esc(ownerKey)}</p>` +
+      paragraph("The owner key manages your agents' tokens and settings. Never give it to an agent."),
+  );
+}

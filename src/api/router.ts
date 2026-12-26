@@ -4,7 +4,7 @@ import { withCodeMetrics } from "./code-metrics";
 import { createInbox, deleteInbox, listEmails, listInboxes, waitForCode } from "./inboxes";
 import { createToken, deleteOwnerInbox, listAudit, listOwnerInboxes, listTokens, rawEmail, revokeToken, updateSettings } from "./owner-admin";
 import { createOwner, recoverOwner, verifyOwner } from "./owners";
-import { sendLink, showStart } from "./go";
+import { decideLink, sendLink, showLink, showStart } from "./go";
 import { pollSession, startSession } from "./start";
 import { receiveTelemetry } from "./telemetry";
 
@@ -16,6 +16,8 @@ register(app, "POST /v2/start", startSession);
 register(app, "POST /v2/start/poll", pollSession);
 register(app, "GET /go/:code", showStart);
 register(app, "POST /go/:code", sendLink);
+register(app, "GET /go/link/:token", showLink);
+register(app, "POST /go/link/:token", decideLink);
 register(app, "POST /v2/owners", createOwner);
 register(app, "POST /v2/owners/verify", verifyOwner);
 register(app, "POST /v2/owners/recover", recoverOwner);
