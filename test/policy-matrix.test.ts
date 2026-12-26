@@ -138,6 +138,7 @@ async function world() {
     "/v2/inboxes/:id/code": inbox.inbox_id,
     "/v2/inboxes/:id/emails": inbox.inbox_id,
     "/api/mail/:id": email!.id,
+    "/api/mail/threads/:id": "th_aaaaaaaaaaaaaaaa",
   };
   return { tokens, ids, aIds: [inbox.inbox_id, inbox.address, email!.id, spare.id, revoked.id] };
 }
