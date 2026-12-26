@@ -139,3 +139,16 @@ describe("signature expiry", () => {
     expect(judge([AR(), SIG({ x }), ...MESSAGE])).toEqual({ verified: false });
   });
 });
+
+describe("DMARC without DKIM", () => {
+  const dmarc = (dkim: string) => H("authentication-results", `mx.test; ${dkim}spf=pass smtp.mailfrom=a@gmail.com; dmarc=pass header.from=gmail.com`);
+
+  it("verifies when no DKIM signature passed", () => {
+    expect(verified([dmarc("dkim=fail header.d=esp.example header.s=s1; "), ...MESSAGE])).toBe(true);
+  });
+
+  // Whoever's signature it is, a passing one means this may be a replay that DMARC is not the check for.
+  it.each(["header.d=esp.example header.s=s1", "header.d=co.uk header.s=s1", "header.i=@gmail.com"])("does not stand in when some DKIM signature passed (%s)", (properties) => {
+    expect(verified([dmarc(`dkim=pass ${properties}; `), ...MESSAGE])).toBe(false);
+  });
+});

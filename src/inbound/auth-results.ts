@@ -4,7 +4,7 @@ import { senderSite, signingDomain } from "../lib/domains";
 
 // One reported DKIM pass, with what names the signature it was for.
 export interface DkimPass {
-  d: string;
+  d: string; // empty when header.d is missing or cannot be a signer
   s: string | null; // selector
   b: string | null; // the first characters of the signature, when the server writes them
 }
@@ -142,12 +142,10 @@ export function readAuthResults(headers: { key: string; value: string }[], trust
     if (method === "dkim" && result === "pass") {
       const d = property(words, "header.d");
       const host = d ? signingDomain(d) : null;
-      if (host) {
-        out.dkimPass.push(host);
-        // Two header.b would leave the signature unnamed, so such a result names none at all.
-        const b = values(words, "header.b");
-        out.passes.push({ d: host, s: b.length > 1 ? null : property(words, "header.s"), b: b[0] || null });
-      }
+      if (host) out.dkimPass.push(host);
+      // Two header.b would leave the signature unnamed, so such a result names none at all.
+      const b = values(words, "header.b");
+      out.passes.push({ d: host ?? "", s: b.length > 1 ? null : property(words, "header.s"), b: b[0] || null });
     } else if (method === "spf") {
       out.spf = result;
     } else if (method === "dmarc") {
@@ -234,9 +232,9 @@ export function verifySender(a: AuthResults, m: Delivery): Verdict {
   if (m.headerMalformed) return { verified: false, reason: "header_malformed" };
   if (!a.trusted || !m.fromDomain || repeatsHeader(m.headers)) return UNVERIFIED;
   const from = m.fromDomain.toLowerCase();
-  // A DKIM pass from the sender's own site: that signature has to hold up, and DMARC, which may rest on it,
-  // does not stand in.
-  if (a.passes.some((p) => senderSite(p.d) === senderSite(from))) {
+  // With any DKIM pass, one such signature has to hold up. DMARC stands in only for mail no DKIM signature passed
+  // for, so that it rests on SPF.
+  if (a.passes.length) {
     const all = signatures(m.headers);
     const usable = a.passes
       .filter((p) => a.dkimPass.includes(p.d) && aligned(p.d, from))
