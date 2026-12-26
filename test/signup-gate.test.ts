@@ -247,3 +247,47 @@ describe("owner-mail budget", () => {
     expect(n!.n).toBe(5);
   });
 });
+
+describe("POST /v2/tokens limits", () => {
+  const mint = (owner_key: string) => call("POST", "/v2/tokens", { token: owner_key, body: {} });
+
+  it("refuses the 21st token in an hour with 429 rate_limited", async () => {
+    const { owner_key } = await signup();
+    for (let i = 0; i < 20; i++) expect((await mint(owner_key)).status).toBe(201);
+    const r = await mint(owner_key);
+    expect(r.status).toBe(429);
+    expect(r.json.error).toBe("rate_limited");
+    // Per owner: another owner is unaffected.
+    expect((await mint((await signup("other@example.com")).owner_key)).status).toBe(201);
+  });
+
+  it("refuses the 51st live token with 429 too_many_tokens, and counts only live ones", async () => {
+    const { owner_key } = await signup();
+    const owner = (await env.DB.prepare("SELECT id FROM owners").first<{ id: string }>())!.id;
+    // Signup made one; seed 49 more, so 50 are live.
+    for (let i = 0; i < 49; i++) {
+      await env.DB.prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, created_at) VALUES (?, ?, ?, 'sandbox', ?)")
+        .bind(`tok_seed${i}`, owner, `hash${i}`, new Date().toISOString()).run();
+    }
+    const r = await mint(owner_key);
+    expect(r.status).toBe(429);
+    expect(r.json).toMatchObject({ error: "too_many_tokens", message: "This owner already has 50 live agent tokens." });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens").first<{ n: number }>())!.n).toBe(50);
+
+    expect((await call("DELETE", "/v2/tokens/tok_seed0", { token: owner_key })).status).toBe(200);
+    expect((await mint(owner_key)).status).toBe(201);
+    expect((await mint(owner_key)).json.error).toBe("too_many_tokens");
+  });
+
+  it("holds the live-token cap under parallel requests", async () => {
+    const { owner_key } = await signup();
+    const owner = (await env.DB.prepare("SELECT id FROM owners").first<{ id: string }>())!.id;
+    for (let i = 0; i < 45; i++) {
+      await env.DB.prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, created_at) VALUES (?, ?, ?, 'sandbox', ?)")
+        .bind(`tok_seed${i}`, owner, `hash${i}`, new Date().toISOString()).run();
+    }
+    const results = await Promise.all(Array.from({ length: 10 }, () => mint(owner_key)));
+    expect(results.filter((r) => r.status === 201)).toHaveLength(4);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens WHERE revoked_at IS NULL").first<{ n: number }>())!.n).toBe(50);
+  });
+});
