@@ -8,7 +8,7 @@ import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
 import { purgeInbox, queuePurge } from "../purge";
 import { readSettings } from "../settings";
-import { isSenderVerified, readAuthResults } from "./auth-results";
+import { readAuthResults, verifySender } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
 import { scanFlags } from "./flags";
 import { cleanHtml, cleanText } from "./hidden-text";
@@ -101,7 +101,7 @@ const unparsed = (): Summary => ({
 async function summarize(parsed: ParsedEmail, forDomain: string | null, env: Env): Promise<Summary> {
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
   const senderDomain = domainOf(parsed.fromAddress);
-  const verified = isSenderVerified(auth, senderDomain);
+  const { verified } = verifySender(auth, { fromDomain: senderDomain, headers: parsed.headers });
   // HTML is what a reader sees; text/plain is used only when there is none.
   const clean = parsed.html ? await cleanHtml(parsed.html) : cleanText(parsed.text ?? "");
   const flags = scanFlags({ subject: parsed.subject, fromName: parsed.fromName, body: clean.text }, clean.hiddenRemoved, verified);
