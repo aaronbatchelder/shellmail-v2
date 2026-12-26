@@ -18,4 +18,16 @@ const handler = {
 } satisfies ExportedHandler<Env>;
 
 // Errors from every entry point go to Sentry when SENTRY_DSN is set; see src/sentry.ts for what may be sent.
-export default Sentry.withSentry(sentryOptions, handler);
+// Without a DSN the plain handlers run and Sentry is never initialised, so a deployment without it pays
+// nothing for it. withSentry rewrites the object it is given, so it gets its own copy.
+export const entries = {
+  plain: handler,
+  sentry: Sentry.withSentry(sentryOptions, { ...handler }),
+};
+const pick = (env: Env) => (env.SENTRY_DSN ? entries.sentry : entries.plain);
+
+export default {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => pick(env).fetch(request, env, ctx),
+  email: (message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) => pick(env).email(message, env, ctx),
+  scheduled: (controller: ScheduledController, env: Env, ctx: ExecutionContext) => pick(env).scheduled(controller, env, ctx),
+} satisfies ExportedHandler<Env>;
