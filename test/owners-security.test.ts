@@ -56,6 +56,28 @@ describe("codes", () => {
   });
 });
 
+describe("a resend that cannot be delivered", () => {
+  it.each(["/v2/owners", "/v2/owners/recover"])("leaves the delivered code working (%s)", async (path) => {
+    await signup("r@example.com");
+    await call("POST", path, { body: { email: "r@example.com" } });
+    const code = lastCode();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(memoryOutbox, "push").mockImplementationOnce(() => { throw new Error("mail down"); });
+    await call("POST", path, { body: { email: "r@example.com" } });
+    expect((await verify("r@example.com", code)).status).toBe(200);
+  });
+
+  it("keeps the guesses already spent on the delivered code", async () => {
+    await start("k@example.com");
+    const code = lastCode();
+    for (let i = 0; i < 5; i++) await verify("k@example.com", wrongFor(code));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(memoryOutbox, "push").mockImplementationOnce(() => { throw new Error("mail down"); });
+    await start("k@example.com");
+    expect((await verify("k@example.com", code)).status).toBe(400);
+  });
+});
+
 describe("input that cannot be a code", () => {
   it("is refused without spending an attempt", async () => {
     await start("m@example.com");
