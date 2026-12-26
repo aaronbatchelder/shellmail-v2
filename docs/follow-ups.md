@@ -35,3 +35,6 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - Site links: Features, API, CLI, Status (`/health`), Documentation (`llms.txt`), TypeScript SDK, MCP Server, ClawHub skill, GitHub (v1 repo). Each needs a v2 equivalent at cutover.
 - Privacy and Terms links on shellmail.ai currently point to `#`. Real pages are needed before launch (the LLC should own them).
 - npm packages are published by the `shellmail` npm account; publishing 2.0.0 needs the owner's access.
+
+## Owner signup gate (proposal 5.1)
+- Rate-limit identity folds Gmail dots and `+tag`s, but owners are still keyed by the address as written, so one mailbox can hold several owner accounts (`ab@gmail.com`, `a.b@gmail.com`). Decide whether signup should refuse a second owner with the same identity.

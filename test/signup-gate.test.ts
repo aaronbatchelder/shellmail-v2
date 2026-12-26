@@ -68,3 +68,31 @@ describe("reserved owner emails", () => {
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes").first<{ n: number }>()).toEqual({ n: 0 });
   });
 });
+
+describe("rate-limit identity", () => {
+  it("puts Gmail dot and +tag variants in one bucket: the 6th code request in an hour is refused", async () => {
+    const variants = ["a.b+x@gmail.com", "ab@gmail.com", "A.B@googlemail.com", "a.b.+y@gmail.com", "ab+z@googlemail.com"];
+    for (const email of variants) expect((await start(email)).status).toBe(202);
+    expect((await start("a.b@gmail.com")).status).toBe(429);
+    // Mail goes to the address as written.
+    expect(memoryOutbox.map((m) => m.to)).toEqual(variants.map((v) => v.toLowerCase()));
+  });
+
+  it("drops +tag on every domain, but keeps dots outside Gmail", async () => {
+    for (let i = 0; i < 5; i++) expect((await start(`a.b+t${i}@example.com`)).status).toBe(202);
+    expect((await start("a.b@example.com")).status).toBe(429);
+    expect((await start("ab@example.com")).status).toBe(202);
+  });
+
+  it("counts the daily cap per identity", async () => {
+    const earlier = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    for (let i = 0; i < 10; i++) await env.DB.prepare("INSERT INTO rate_events (key, ts) VALUES ('code-day:ab@gmail.com', ?)").bind(earlier).run();
+    expect((await start("a.b+new@googlemail.com")).status).toBe(429);
+  });
+
+  it("stores the owner email as written", async () => {
+    await signup("A.B+Shop@Gmail.com");
+    const row = await env.DB.prepare("SELECT email FROM owners").first<{ email: string }>();
+    expect(row!.email).toBe("a.b+shop@gmail.com");
+  });
+});

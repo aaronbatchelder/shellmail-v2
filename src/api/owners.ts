@@ -9,6 +9,7 @@ import { ApiError } from "../lib/errors";
 import { hostMatches } from "../lib/domains";
 import { readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
+import { rateIdentity } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 
 const EMAIL_RE = /^[^\s@,;<>"]{1,64}@[^\s@,;<>"']{1,253}\.[a-z]{2,63}$/; // apostrophes allowed in the local part (o'brien@)
@@ -39,8 +40,9 @@ const clientIp = (c: Context<AppEnv>) => c.req.header("CF-Connecting-IP") ?? "un
 async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
   // IP first, so a blocked IP cannot go on using up other people's per-email allowance.
   await checkRate(c.env.DB, `code-ip:${clientIp(c)}`, 20, HOUR);
-  await checkRate(c.env.DB, `code:${email}`, 5, HOUR);
-  await checkRate(c.env.DB, `code-day:${email}`, 10, 24 * HOUR);
+  const who = rateIdentity(email);
+  await checkRate(c.env.DB, `code:${who}`, 5, HOUR);
+  await checkRate(c.env.DB, `code-day:${who}`, 10, 24 * HOUR);
 }
 
 async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): Promise<void> {
