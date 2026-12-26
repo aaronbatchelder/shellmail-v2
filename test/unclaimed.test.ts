@@ -36,3 +36,100 @@ describe("claim_required", () => {
     }
   });
 });
+
+describe("retention of unclaimed owners and sessions", () => {
+  const HOUR = 3_600_000;
+  const count = async (sql: string, ...args: unknown[]) =>
+    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${sql}`).bind(...args).first<{ n: number }>())!.n;
+  // Moves every session and unclaimed owner's clock 73 hours back.
+  const age = async () => {
+    const past = new Date(Date.now() - HOUR).toISOString();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE start_sessions SET expires_at = ?").bind(past),
+      env.DB.prepare("UPDATE owners SET unclaimed_expires_at = ? WHERE tier = 'unclaimed'").bind(past),
+      env.DB.prepare("UPDATE inboxes SET expires_at = ? WHERE owner_id IN (SELECT id FROM owners WHERE tier = 'unclaimed')").bind(past),
+    ]);
+  };
+  const quiet = () => vi.spyOn(console, "log").mockImplementation(() => {});
+
+  it("72 h on, removes the unclaimed owner with its token, inbox, mail, audit rows, link and session; verified owners stay", async () => {
+    quiet();
+    const { signup, deliver, pass } = await import("./helpers");
+    const { page, goPath } = await import("./start-helpers");
+    const { runRetention } = await import("../src/retention");
+    const { owner_key, agent_token } = await signup("kept@example.com");
+    const keptInbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: {} })).json;
+    const s = (await start()).json;
+    await page("POST", goPath(s.verify_url), { email: "h@example.com" });
+    await deliver({ from: `demo@${env.DOMAIN}`, to: s.demo.address, subject: "Code", text: "Your verification code is 482913", auth: pass(env.DOMAIN) });
+    await call("POST", "/v2/inboxes", { token: s.demo.agent_token, body: {} }); // an audited refusal
+    expect(await count("audit_log WHERE owner_id = (SELECT id FROM owners WHERE tier = 'unclaimed')")).toBeGreaterThan(0);
+    await age();
+
+    const summary = await runRetention(env);
+    expect(summary).toMatchObject({ unclaimed_purged: 1, sessions_deleted: 1 });
+    expect(await count("owners WHERE tier = 'unclaimed'")).toBe(0);
+    expect(await count("tokens")).toBe(1);
+    expect(await count("inboxes")).toBe(1);
+    expect(await count("messages")).toBe(0);
+    expect(await count("start_sessions")).toBe(0);
+    expect(await count("owner_codes WHERE purpose = 'link'")).toBe(0);
+    expect(await count("audit_log WHERE owner_id NOT IN (SELECT id FROM owners)")).toBe(0);
+    // The verified owner is untouched.
+    expect((await call("GET", "/v2/owner/inboxes", { token: owner_key })).json.inboxes.map((i: any) => i.inbox_id)).toEqual([keptInbox.inbox_id]);
+    expect((await call("GET", "/v2/inboxes", { token: s.demo.agent_token })).status).toBe(401);
+    expect((await call("POST", "/v2/start/poll", { body: { session_secret: s.session_secret } })).json.error).toBe("session_expired");
+    expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 0, sessions_deleted: 0 });
+  });
+
+  it("leaves unexpired sessions and approved owners alone, and removes expired sessions of approved ones", async () => {
+    quiet();
+    const { runRetention } = await import("../src/retention");
+    const { approve, startAndLink } = await import("./start-helpers");
+    const fresh = (await start({}, { ip: "203.0.113.1" })).json;
+    const a = await startAndLink("approved@example.com");
+    await approve(a.link);
+    expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 0, sessions_deleted: 0 });
+    expect(await count("start_sessions")).toBe(2);
+    await env.DB.prepare("UPDATE start_sessions SET expires_at = ? WHERE status = 'approved'").bind(new Date(Date.now() - 1000).toISOString()).run();
+    expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 0, sessions_deleted: 1 });
+    expect(await count("owners WHERE email = 'approved@example.com' AND tier = 'verified'")).toBe(1);
+    expect((await call("GET", "/v2/inboxes", { token: a.session.demo.agent_token })).status).toBe(200);
+    expect((await call("GET", "/v2/inboxes", { token: fresh.demo.agent_token })).status).toBe(200);
+  });
+
+  it("purges a denied session's owner on the next run (test 11)", async () => {
+    quiet();
+    const { runRetention } = await import("../src/retention");
+    const { deny, startAndLink } = await import("./start-helpers");
+    const d = await startAndLink("h@example.com");
+    await deny(d.link);
+    expect((await call("GET", "/v2/inboxes", { token: d.session.demo.agent_token })).status).toBe(401);
+    expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 1 });
+    expect(await count("owners")).toBe(0);
+    expect(await count("inboxes")).toBe(0);
+  });
+
+  it("counts a session that expired unapproved once, whether poll or retention saw it first", async () => {
+    quiet();
+    const { runRetention } = await import("../src/retention");
+    const { captureMetrics } = await import("./metrics-helpers");
+    const m = captureMetrics();
+    const polled = (await start({}, { ip: "203.0.113.1" })).json;
+    await start({}, { ip: "203.0.113.2" });
+    await age();
+    await call("POST", "/v2/start/poll", { body: { session_secret: polled.session_secret } });
+    await runRetention(env);
+    await runRetention(env);
+    expect(m.of("start_funnel").filter(([step]) => step === "expired_unapproved")).toHaveLength(2);
+  });
+
+  it("purges at most RETENTION_MAX_INBOXES unclaimed owners a run", async () => {
+    quiet();
+    const { runRetention } = await import("../src/retention");
+    for (let i = 1; i <= 3; i++) await start({}, { ip: `203.0.113.${i}` });
+    await age();
+    expect(await runRetention({ ...env, RETENTION_MAX_INBOXES: "2" })).toMatchObject({ unclaimed_purged: 2 });
+    expect(await runRetention({ ...env, RETENTION_MAX_INBOXES: "2" })).toMatchObject({ unclaimed_purged: 1 });
+  });
+});

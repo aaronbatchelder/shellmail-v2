@@ -234,7 +234,7 @@ describe("retention failures", () => {
   const failStep = () => {
     const prepare = env.DB.prepare.bind(env.DB);
     vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
-      if (sql.startsWith("DELETE FROM owner_codes")) throw new Error("d1 down X_EVIL");
+      if (sql.startsWith("DELETE FROM owner_codes WHERE expires_at")) throw new Error("d1 down X_EVIL");
       return prepare(sql);
     });
   };
