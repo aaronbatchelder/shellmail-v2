@@ -389,3 +389,9 @@ describe("review findings: hidden text", () => {
     expect(Date.now() - start).toBeLessThan(3000);
   });
 });
+
+describe("cleanText paragraphs", () => {
+  it("keeps one blank line between paragraphs, so flags don't read across them", () => {
+    expect(cleanText("Please reply\r\n \r\n\r\nYour password is unchanged\r\nBye").text).toBe("Please reply\n\nYour password is unchanged\nBye");
+  });
+});

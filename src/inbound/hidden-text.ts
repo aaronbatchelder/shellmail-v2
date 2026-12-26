@@ -294,11 +294,12 @@ export function decodeEntities(s: string): string {
   });
 }
 
-function tidy(s: string): string {
+// `paragraphs` keeps one blank line where there were any. HTML text can't: every block edge adds a line.
+function tidy(s: string, paragraphs = false): string {
   return s
     .replace(INVISIBLE, "")
     .replace(/[^\S\n]+/g, " ") // includes non-breaking and other Unicode spaces
-    .replace(/ *\n\s*/g, "\n")
+    .replace(/ *\n\s*/g, (gap) => (paragraphs && gap.indexOf("\n") !== gap.lastIndexOf("\n") ? "\n\n" : "\n"))
     .trim();
 }
 
@@ -454,5 +455,5 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
 }
 
 export function cleanText(text: string): CleanResult {
-  return { text: tidy(text), links: [], hiddenRemoved: 0, styleRulesHide: false, status: "ok" };
+  return { text: tidy(text, true), links: [], hiddenRemoved: 0, styleRulesHide: false, status: "ok" };
 }

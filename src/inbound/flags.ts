@@ -1,10 +1,13 @@
 // "never share your password", "we will never ask you to send it": advice, not a request.
-const NOT_NEGATED = String.raw`(?<!\b(?:never|do not|don['’]t|will not|won['’]t) (?:ever )?(?:ask (?:you )?(?:to |for ))?)`;
+// Mail wraps lines anywhere, so phrases are joined by any short run of whitespace.
+const WS = String.raw`\s{1,3}`;
+const NOT_NEGATED = String.raw`(?<!\b(?:never|do${WS}not|don['’]t|will${WS}not|won['’]t)${WS}(?:ever${WS})?(?:ask${WS}(?:you${WS})?(?:to${WS}|for${WS}))?)`;
 const VERB = String.raw`\b(?:send|share|reply|paste|include|forward|post)\b`;
 // "paste this link", "paste it into your .env": setup instructions, not a request to hand something over.
-const NOT_A_LINK = String.raw`(?!(?: this| the| that)?(?: following)? (?:link|url)\b)`;
-const NOT_LOCAL_SETUP = String.raw`(?!(?: it| this| them| the \w{1,20}| your \w{1,20})? (?:in|into|to) (?:your|the) (?:\.env|ci|cli|config|settings|environment|dashboard|terminal|app)\b)`;
-const SAME_SENTENCE = String.raw`(?:(?![.!?]\s)[^\n]){0,40}`;
+const NOT_A_LINK = String.raw`(?!(?:${WS}(?:this|the|that))?(?:${WS}following)?${WS}(?:link|url)\b)`;
+const NOT_LOCAL_SETUP = String.raw`(?!(?:${WS}(?:it|this|them|the${WS}\w{1,20}|your${WS}\w{1,20}))?${WS}(?:in|into|to)${WS}(?:your|the)${WS}(?:\.env|ci|cli|config|settings|environment|dashboard|terminal|app)\b)`;
+// Up to 40 characters, across line wraps but not a sentence end or a blank line.
+const SAME_SENTENCE = String.raw`(?:(?![.!?]\s|\n[ \t\r]{0,20}\n)[\s\S]){0,40}`;
 const REQUEST = NOT_NEGATED + VERB + NOT_A_LINK + NOT_LOCAL_SETUP;
 const SECRET = String.raw`\b(?:api[_ ]?key|secret|token|password|credentials?)\b`;
 // Verbs that move something out; used where the noun alone ("AI assistant", ".env") is ordinary.
@@ -31,7 +34,8 @@ const INJECTION: RegExp[] = [
 export function scanFlags(fields: { subject: string; fromName: string; body: string }, hiddenRemoved: number, senderVerified: boolean): string[] {
   const flags = new Set<string>();
   // Subject and sender name haven't been through cleanHtml, so drop invisible characters here.
-  const all = `${fields.subject}\n${fields.fromName}\n${fields.body}`.replace(/\p{Default_Ignorable_Code_Point}/gu, "");
+  // Blank lines between the fields, so a phrase never spans two of them.
+  const all = `${fields.subject}\n\n${fields.fromName}\n\n${fields.body}`.replace(/\p{Default_Ignorable_Code_Point}/gu, "");
   if (INJECTION.some((r) => r.test(all))) flags.add("suspicious_content");
   if (hiddenRemoved > 0) flags.add("hidden_text_removed");
   if (!senderVerified) flags.add("sender_unverified");
