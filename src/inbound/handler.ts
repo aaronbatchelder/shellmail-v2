@@ -4,6 +4,7 @@ import { audit } from "../audit";
 import type { Env } from "../env";
 import { newId } from "../lib/crypto";
 import { domainOf, senderSite } from "../lib/domains";
+import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
 import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
@@ -14,6 +15,9 @@ import { cleanHtml, cleanText } from "./hidden-text";
 import { parseEmail, type ParsedEmail } from "./parse";
 
 export const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
+// Bounds on what one inbox can be made to hold. Soft: deliveries running at the same time may go slightly over.
+export const MAX_INBOX_MESSAGES = 500;
+export const MAX_INBOX_MESSAGES_PER_HOUR = 100;
 // Bounds on what one message can write to D1.
 const MAX_SUBJECT_CHARS = 300;
 const MAX_FROM_NAME_CHARS = 120;
@@ -162,7 +166,7 @@ async function purgeIfGone(env: Env, inboxId: string, messageId: string): Promis
 export async function handleEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
   const address = message.to.trim().toLowerCase();
   const recipientDomain = domainOf(address);
-  const reject = (reason: "unknown_address" | "too_large") => {
+  const reject = (reason: "unknown_address" | "too_large" | "inbox_full" | "inbox_rate") => {
     console.warn("email_rejected", JSON.stringify({ recipient_domain: recipientDomain, reason }));
     message.setReject(REJECT_MESSAGE);
   };
@@ -180,6 +184,13 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       .first<InboxRow>();
     if (!inbox) return reject("unknown_address");
     if (message.rawSize > MAX_MESSAGE_BYTES) return reject("too_large");
+    // Both counts from the (inbox_id, received_at) index.
+    const held = await env.DB
+      .prepare("SELECT COUNT(*) AS total, COUNT(CASE WHEN received_at > ? THEN 1 END) AS recent FROM messages WHERE inbox_id = ?")
+      .bind(new Date(Date.now() - HOUR).toISOString(), inbox.id)
+      .first<{ total: number; recent: number }>();
+    if (held!.total >= MAX_INBOX_MESSAGES) return reject("inbox_full");
+    if (held!.recent >= MAX_INBOX_MESSAGES_PER_HOUR) return reject("inbox_rate");
 
     const raw = await new Response(message.raw).arrayBuffer();
     // An owner who discards bodies never has one written; extraction works from memory.

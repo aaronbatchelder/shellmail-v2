@@ -305,6 +305,8 @@ describe("safety regressions", () => {
     // All newer than the real mail: verified lookalikes and spoofs of the real domain.
     for (let i = 0; i < 250; i++) {
       await deliver(i % 2 ? evil(inbox.address, ANCHOR) : evil(inbox.address, LOOKALIKE, pass(LOOKALIKE)));
+      // Spread over several hours to stay under the per-inbox hourly cap. All move together, so order is kept.
+      if (i % 90 === 89) await env.DB.prepare("UPDATE messages SET received_at = strftime('%Y-%m-%dT%H:%M:%fZ', received_at, '-2 hours')").run();
     }
     const r = await agentResponses(agent_token, inbox);
     expect(r.code.json).toMatchObject({ code: GENUINE_CODE, link: null });

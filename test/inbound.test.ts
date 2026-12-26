@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_MESSAGE_BYTES } from "../src/inbound/handler";
+import { MAX_INBOX_MESSAGES, MAX_INBOX_MESSAGES_PER_HOUR, MAX_MESSAGE_BYTES } from "../src/inbound/handler";
 import { deliver, deliverRaw, pass, rawEmail, unparsable } from "./helpers";
 
 async function makeInbox(opts: { forDomain?: string | null; expiresAt?: string | null; deletedAt?: string; settings?: object } = {}) {
@@ -254,5 +254,53 @@ describe("inbound storage failures", () => {
     await env.DB.prepare("ALTER TABLE owners RENAME COLUMN settings_json TO gone").run();
     await expect(send(inbox.address)).rejects.toThrow();
     expect(await stored()).toEqual([]);
+  });
+});
+
+describe("per-inbox cap", () => {
+  // Rows only: what the cap counts is messages held and when they arrived.
+  const fill = (inboxId: string, n: number, ageMs: number) =>
+    env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2) " +
+        "INSERT INTO messages (id, inbox_id, received_at) SELECT 'em_fill_' || ?1 || '_' || ?3 || '_' || i, ?1, ?3 FROM n",
+    ).bind(inboxId, n, new Date(Date.now() - ageMs).toISOString()).run();
+  const send = (to: string) => deliverRaw(to, rawEmail({ from: "a@acme.com", to, subject: "secret subject", text: "Your code is 482913" }));
+  const held = async (inboxId: string) =>
+    (await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE inbox_id = ?").bind(inboxId).first<{ n: number }>())!.n;
+  const HOURS = 3_600_000;
+
+  it.each([
+    ["full", MAX_INBOX_MESSAGES, 2 * HOURS],
+    ["receiving too fast", MAX_INBOX_MESSAGES_PER_HOUR, 60_000],
+  ])("rejects mail for an inbox that is %s, without reading it", async (_name, n, age) => {
+    const logs = captureLogs();
+    const inbox = await makeInbox();
+    await fill(inbox.id, n, age);
+    const r = await send(inbox.address);
+    expect(r).toEqual({ rejected: "Address not accepted", read: false });
+    expect(await held(inbox.id)).toBe(n);
+    expect(await stored()).toEqual([]);
+    expect(logs.join("\n")).toContain("email_rejected");
+    expect(logs.join("\n")).not.toContain(inbox.address.split("@")[0]);
+    expect(logs.join("\n")).not.toContain("secret");
+  });
+
+  it("accepts the last message under each limit, and other inboxes are unaffected", async () => {
+    expect([MAX_INBOX_MESSAGES, MAX_INBOX_MESSAGES_PER_HOUR]).toEqual([500, 100]);
+    const nearlyFull = await makeInbox();
+    await fill(nearlyFull.id, MAX_INBOX_MESSAGES - 1, 2 * HOURS);
+    expect((await send(nearlyFull.address)).rejected).toBeNull();
+    expect((await send(nearlyFull.address)).rejected).toBe("Address not accepted");
+
+    const busy = await makeInbox();
+    await fill(busy.id, MAX_INBOX_MESSAGES_PER_HOUR - 1, 60_000);
+    // Older than an hour: not part of the hourly count.
+    await fill(busy.id, MAX_INBOX_MESSAGES_PER_HOUR, 2 * HOURS);
+    expect((await send(busy.address)).rejected).toBeNull();
+    expect((await send(busy.address)).rejected).toBe("Address not accepted");
+
+    const normal = await makeInbox();
+    expect((await send(normal.address)).rejected).toBeNull();
+    expect(await held(normal.id)).toBe(1);
   });
 });
