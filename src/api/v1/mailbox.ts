@@ -102,9 +102,12 @@ export interface Body {
 
 // The message as its sender wrote it: from R2 for mail v2 received, from v1_bodies for mail copied from v1.
 // null when the owner discards bodies or the object is gone.
-export async function loadBody(c: Context<AppEnv>, m: { id: string; r2_key: string | null; body_retained: number }): Promise<Body | null> {
-  const copied = await c.env.DB.prepare("SELECT body_text, body_html FROM v1_bodies WHERE message_id = ?").bind(m.id).first<{ body_text: string | null; body_html: string | null }>();
-  if (copied) return { text: copied.body_text, html: copied.body_html };
+// o.v1Copy false: the caller has already looked in v1_bodies.
+export async function loadBody(c: Context<AppEnv>, m: { id: string; r2_key: string | null; body_retained: number }, o: { v1Copy?: boolean } = {}): Promise<Body | null> {
+  if (o.v1Copy !== false) {
+    const copied = await c.env.DB.prepare("SELECT body_text, body_html FROM v1_bodies WHERE message_id = ?").bind(m.id).first<{ body_text: string | null; body_html: string | null }>();
+    if (copied) return { text: copied.body_text, html: copied.body_html };
+  }
   if (!m.body_retained || !m.r2_key) return null;
   const obj = await c.env.MAIL.get(m.r2_key);
   if (!obj) return null;
