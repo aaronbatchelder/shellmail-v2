@@ -88,3 +88,14 @@ describe("replay binding", () => {
     expect(judge([AR(), SIG({ s: "other" }), ...to("<other@shellmail.test>")]).reason).toBeUndefined();
   });
 });
+
+describe("body length limit", () => {
+  it.each(["0", "120"])("is unverified with l=%s, which leaves body unsigned", (l) => {
+    expect(judge([AR(), SIG({ l }), ...MESSAGE])).toEqual({ verified: false });
+  });
+
+  it("takes another signature that signs the whole body", () => {
+    const second = "dkim=pass header.d=gmail.com header.s=20260707 header.b=HvX5bzy6; dkim=pass header.d=gmail.com header.s=full header.b=ZZZZZZZZ";
+    expect(verified([AR(second), SIG({ l: "10" }), SIG({ s: "full", b: "ZZZZZZZZzz" }), ...MESSAGE])).toBe(true);
+  });
+});

@@ -225,7 +225,9 @@ export function verifySender(a: AuthResults, m: Delivery): Verdict {
     const usable = a.passes
       .filter((p) => a.dkimPass.includes(p.d) && covers(p.d, from))
       .map((p) => pinned(p, all))
-      .filter((t) => t !== null);
+      .filter((t) => t !== null)
+      // With l=, anything may have been added below the signed part of the body.
+      .filter((t) => !t.has("l"));
     if (!usable.length) return UNVERIFIED;
     return addressedTo(m) && usable.some((t) => signs(t, "to")) ? BOUND : UNBOUND;
   }

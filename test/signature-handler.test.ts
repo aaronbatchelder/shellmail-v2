@@ -24,6 +24,15 @@ async function expectWithheld(token: string, inbox: { inbox_id: string }) {
   expect(listed.text + code.text).not.toMatch(/482913|recipient_unbound/);
 }
 
+describe("partly signed mail", () => {
+  it("is withheld when the signature has l=", async () => {
+    const { token, create } = await setup();
+    const inbox = await create();
+    await deliverRaw(inbox.address, genuine(inbox.address).replace("h=from:to:subject:date;", "h=from:to:subject:date; l=5;"));
+    await expectWithheld(token, inbox);
+  });
+});
+
 describe("replayed mail", () => {
   it("is withheld from another inbox than the one it was addressed to", async () => {
     const { token, create } = await setup();
