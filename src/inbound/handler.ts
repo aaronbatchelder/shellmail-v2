@@ -69,6 +69,9 @@ interface Summary {
   messageId: string | null;
   inReplyTo: string | null;
   references: string | null;
+  // What a reader sees of the body, lower-cased and capped: kept only for persistent Full-token inboxes,
+  // whose v1 search matches bodies.
+  searchText: string;
   senderDomain: string | null;
   verified: boolean;
   auth: object | null;
@@ -100,6 +103,7 @@ const unparsed = (): Summary => ({
   messageId: null,
   inReplyTo: null,
   references: null,
+  searchText: "",
   senderDomain: null,
   verified: false,
   auth: null,
@@ -107,6 +111,8 @@ const unparsed = (): Summary => ({
   codes: [],
   links: { kept: [], ignored: [] },
 });
+
+const SEARCH_TEXT_CHARS = 20_000;
 
 async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, forDomain: string | null, env: Env): Promise<Summary> {
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
@@ -127,6 +133,7 @@ async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Dat
     messageId: truncate(parsed.messageId, MAX_HEADER_CHARS),
     inReplyTo: truncate(parsed.inReplyTo, MAX_HEADER_CHARS),
     references: truncate(parsed.references, MAX_HEADER_CHARS),
+    searchText: failed ? "" : clean.text.slice(0, SEARCH_TEXT_CHARS).toLowerCase(),
     senderDomain,
     verified,
     // <style> rules trip on ordinary preheaders, so this is recorded but is not a flag.
@@ -165,6 +172,10 @@ async function store(
         .prepare("INSERT INTO extractions (id, message_id, kind, value, host, ignored_reason, rank) VALUES (?, ?, 'link', ?, ?, ?, ?)")
         .bind(newId("ex"), m.id, l.url, l.host, l.reason, l.rank),
     ),
+    // Only a persistent Full-token inbox (a v1 mailbox) keeps searchable text.
+    db
+      .prepare("INSERT INTO search_text (message_id, body) SELECT ?1, ?2 FROM inboxes WHERE id = ?3 AND keep = 1 AND assigned_token IS NOT NULL AND ?2 != ''")
+      .bind(m.id, s.searchText, m.inboxId),
     // Deleted or expired while this message was processed: queued in the same write, in case the handler is
     // killed before it can purge.
     db
@@ -192,6 +203,8 @@ export async function writeDemoMessage(env: Env, inbox: { id: string; ownerId: s
     messageId: `<${newId("em")}@shellmail-demo>`,
     inReplyTo: null,
     references: null,
+    // A demo inbox is never a v1 mailbox: store() keeps no search text for it.
+    searchText: "",
     senderDomain: domainOf(from),
     verified: true,
     auth: { source: "verified-demo" },

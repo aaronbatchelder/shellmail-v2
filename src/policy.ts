@@ -52,6 +52,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "POST /v2/demo/send": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   // v1-compatible paths (spec section 9): Full tokens only.
   "GET /api/mail": FULL,
+  "GET /api/mail/otp": FULL,
+  "GET /api/mail/search": FULL,
   "GET /api/mail/:id": FULL,
   "PATCH /api/mail/:id": FULL,
   "DELETE /api/mail/:id": FULL,
