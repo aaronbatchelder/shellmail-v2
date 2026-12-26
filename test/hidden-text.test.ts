@@ -395,3 +395,13 @@ describe("cleanText paragraphs", () => {
     expect(cleanText("Please reply\r\n \r\n\r\nYour password is unchanged\r\nBye").text).toBe("Please reply\n\nYour password is unchanged\nBye");
   });
 });
+
+// Held-out class D did not reproduce; these pin the behaviour.
+describe("white text on a dark background set on the same element", () => {
+  it.each(["div", "span", "td", "a", "p", "h1", "button", "body"])("is visible on a %s", async (tag) => {
+    for (const style of ["color:#fff;background:#000", "background:black;color:white", "color:#FFF !important;background:#000000 none !important"]) {
+      const r = await cleanHtml(`<${tag} style="${style}">Code 482913</${tag}>`);
+      expect(r).toMatchObject({ text: "Code 482913", hiddenRemoved: 0 });
+    }
+  });
+});
