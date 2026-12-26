@@ -139,17 +139,20 @@ describe("IP buckets", () => {
     await noIpIn([...ips, "2001:db8:aaaa:bbbb:1234::3", "2001:db8:aaaa:cccc::1"]);
   });
 
+  // These send more than the daily owner-mail budget, which is tested on its own below.
+  const roomy = { OWNER_MAIL_DAILY_CAP: "1000" };
+
   it("share a wide code bucket across an IPv6 /48 (80 an hour)", async () => {
     const ips: string[] = [];
     for (let i = 0; i < 80; i++) {
       const ip = `2001:db8:cafe:${(i + 1).toString(16)}::1`;
       ips.push(ip);
-      expect((await start(`w${i}@example.com`, { ip })).status).toBe(202);
+      expect((await start(`w${i}@example.com`, { ip, env: roomy })).status).toBe(202);
     }
-    const blocked = await start("w-last@example.com", { ip: "2001:db8:cafe:ffff::1" });
+    const blocked = await start("w-last@example.com", { ip: "2001:db8:cafe:ffff::1", env: roomy });
     expect(blocked.status).toBe(429);
     expect(blocked.json.error).toBe("rate_limited");
-    expect((await start("w-other@example.com", { ip: "2001:db8:beef::1" })).status).toBe(202);
+    expect((await start("w-other@example.com", { ip: "2001:db8:beef::1", env: roomy })).status).toBe(202);
     await noIpIn([...ips, "2001:db8:cafe:ffff::1", "2001:db8:beef::1"]);
   });
 
@@ -158,8 +161,8 @@ describe("IP buckets", () => {
     expect((await start("a-last@example.com", { ip: "198.51.100.7" })).status).toBe(429);
     expect((await start("b@example.com", { ip: "198.51.100.8" })).status).toBe(202);
     for (let i = 2; i < 61; i++) await start(`c${i}@example.com`, { ip: `198.51.100.${i + 10}` });
-    expect((await start("c-last@example.com", { ip: "198.51.100.250" })).status).toBe(429);
-    expect((await start("d@example.com", { ip: "198.51.101.1" })).status).toBe(202);
+    expect((await start("c-last@example.com", { ip: "198.51.100.250", env: roomy })).status).toBe(429);
+    expect((await start("d@example.com", { ip: "198.51.101.1", env: roomy })).status).toBe(202);
     await noIpIn(["198.51.100.7", "198.51.100.250", "198.51.101.1"]);
   });
 
@@ -189,5 +192,58 @@ describe("IP buckets", () => {
     expect(new Set(ipKeys).size).toBe(1);
     expect(JSON.stringify(warn.mock.calls)).not.toContain("203.0.113");
     await noIpIn(["203.0.113.10"]);
+  });
+});
+
+describe("owner-mail budget", () => {
+  const ipFor = (i: number) => `10.${i}.0.1`;
+  const seed = (n: number, ts: string) =>
+    env.DB.prepare("WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < ?) INSERT INTO rate_events (key, ts) SELECT 'owner-mail', ? FROM s").bind(n, ts).run();
+
+  it("refuses the 81st code mail in a day with 503 mailer_busy; the mailer saw exactly 80", async () => {
+    for (let i = 0; i < 80; i++) expect((await start(`m${i}@example.com`, { ip: ipFor(i) })).status).toBe(202);
+    const r = await start("m80@example.com", { ip: ipFor(80) });
+    expect(r.status).toBe(503);
+    expect(r.json).toMatchObject({ error: "mailer_busy", retry_after_hours: 24 });
+    expect(r.json.next_step).toBe("Try again in 24 hours.");
+    expect(memoryOutbox).toHaveLength(80);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes WHERE email = 'm80@example.com'").first<{ n: number }>()).toEqual({ n: 0 });
+  });
+
+  it("says when the oldest mail in the window ages out, and forgets mail older than a day", async () => {
+    await seed(1, new Date(Date.now() - 24 * 3_600_000 - 60_000).toISOString());
+    await seed(80, new Date(Date.now() - 21.5 * 3_600_000).toISOString());
+    const r = await start("late@example.com");
+    expect(r.status).toBe(503);
+    expect(r.json.next_step).toBe("Try again in 3 hours.");
+  });
+
+  it("follows OWNER_MAIL_DAILY_CAP", async () => {
+    const cap = { OWNER_MAIL_DAILY_CAP: "2" };
+    expect((await start("c1@example.com", { env: cap })).status).toBe(202);
+    expect((await start("c2@example.com", { env: cap })).status).toBe(202);
+    expect((await start("c3@example.com", { env: cap })).json.error).toBe("mailer_busy");
+    expect(memoryOutbox).toHaveLength(2);
+    // Invalid values fall back to the default of 80.
+    for (const bad of ["", "lots", "-1", "2.5"]) expect((await start(`c-${bad}@example.com`, { env: { OWNER_MAIL_DAILY_CAP: bad } })).status).toBe(202);
+  });
+
+  it("answers recover at the cap the same for known and unknown emails, without sending", async () => {
+    await signup("known@example.com");
+    memoryOutbox.length = 0;
+    await seed(80, new Date().toISOString());
+    const known = await call("POST", "/v2/owners/recover", { body: { email: "known@example.com" } });
+    const unknown = await call("POST", "/v2/owners/recover", { body: { email: "ghost@example.com" } });
+    expect(known.status).toBe(503);
+    expect(known.json.error).toBe("mailer_busy");
+    expect([known.status, known.text]).toEqual([unknown.status, unknown.text]);
+    expect(memoryOutbox).toHaveLength(0);
+  });
+
+  it("is not spent by requests refused for other reasons", async () => {
+    await start(`x@${env.DOMAIN}`);
+    for (let i = 0; i < 6; i++) await start("same@example.com");
+    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = 'owner-mail'").first<{ n: number }>();
+    expect(n!.n).toBe(5);
   });
 });

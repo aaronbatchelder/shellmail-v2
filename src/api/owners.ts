@@ -8,7 +8,7 @@ import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/cryp
 import { ApiError } from "../lib/errors";
 import { hostMatches } from "../lib/domains";
 import { readBody } from "../lib/http";
-import { HOUR, checkRate } from "../lib/ratelimit";
+import { DAY, HOUR, checkRate, rateFreesAt, rateHasRoom, takeRate } from "../lib/ratelimit";
 import { ipBuckets, rateIdentity } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 
@@ -57,8 +57,33 @@ async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> 
   await checkRate(c.env.DB, `code-day:${who}`, 10, 24 * HOUR);
 }
 
+// All code mail, across every owner, in any 24 hours. The default stays under Resend Free's 100 a day.
+const OWNER_MAIL_KEY = "owner-mail";
+const DEFAULT_OWNER_MAIL_DAILY_CAP = 80;
+
+function ownerMailCap(env: Env): number {
+  const raw = env.OWNER_MAIL_DAILY_CAP?.trim();
+  const n = raw ? Number(raw) : NaN;
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_OWNER_MAIL_DAILY_CAP;
+}
+
+async function mailerBusy(db: D1Database): Promise<ApiError> {
+  const freesAt = await rateFreesAt(db, OWNER_MAIL_KEY, DAY);
+  const hours = Math.max(1, Math.ceil(((freesAt ?? Date.now() + DAY) - Date.now()) / HOUR));
+  return new ApiError(503, "mailer_busy", "We have sent as many code emails today as we can.", `Try again in ${hours} hour${hours === 1 ? "" : "s"}.`, {
+    retry_after_hours: hours,
+  });
+}
+
+// Checked before anything that may send, so a refused request costs no mail.
+async function assertMailBudget(c: Context<AppEnv>): Promise<void> {
+  if (!(await rateHasRoom(c.env.DB, OWNER_MAIL_KEY, ownerMailCap(c.env), DAY))) throw await mailerBusy(c.env.DB);
+}
+
 async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): Promise<void> {
   const mailer = getMailer(c.env);
+  // Spent just before the send, in one statement, so parallel requests cannot pass the cap.
+  if (!(await takeRate(c.env.DB, OWNER_MAIL_KEY, ownerMailCap(c.env), DAY))) throw await mailerBusy(c.env.DB);
   const code = randomCode6();
   const what = purpose === "signup" ? "setup" : "recovery";
   await mailer.send({
@@ -97,6 +122,8 @@ export async function recoverOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
   const email = normEmail(body.email, c.env);
   await rateLimitCodes(c, email);
+  // Before answering, so a full budget gives the same 503 whether or not the account exists.
+  await assertMailBudget(c);
   // Runs after the response, so neither timing nor a mail failure shows whether the account exists.
   c.executionCtx.waitUntil(
     (async () => {
