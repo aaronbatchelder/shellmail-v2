@@ -6,13 +6,17 @@ import { audit } from "../audit";
 import { getMailer } from "../mailer";
 import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
-import { hostMatches } from "../lib/domains";
+import { hostMatches, isValidHost } from "../lib/domains";
 import { readBody } from "../lib/http";
 import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
 import { ipBuckets, rateIdentity } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 
-const EMAIL_RE = /^[^\s@,;<>"]{1,64}@[^\s@,;<>"']{1,253}\.[a-z]{2,63}$/; // apostrophes allowed in the local part (o'brien@)
+// ASCII only: a mail system may fold Unicode look-alikes (fullwidth letters, long s, soft hyphen, zero-width
+// space, the ideographic full stop) into another domain, ours included, after this check has passed.
+// The local part is RFC 5322 atext and dots, apostrophes allowed (o'brien@), without '%' (old source routing).
+// No comments, quotes, brackets or address literals anywhere.
+const LOCAL_RE = /^[a-z0-9!#$&'*+\-./=?^_`{|}~]{1,64}$/;
 const INTENDED_USES = ["codes", "reading", "sending"] as const;
 type Purpose = "signup" | "recover";
 
@@ -28,8 +32,12 @@ function reservedEmailDomain(domain: string, env: Env): boolean {
 
 function normEmail(v: unknown, env: Env): string {
   const email = typeof v === "string" ? v.trim().toLowerCase() : "";
-  if (!EMAIL_RE.test(email)) throw new ApiError(400, "invalid_email", "That is not a valid email address.", "Send {\"email\": \"you@example.com\"}.");
-  if (reservedEmailDomain(email.slice(email.lastIndexOf("@") + 1), env)) {
+  const at = email.lastIndexOf("@");
+  const domain = email.slice(at + 1);
+  if (at < 1 || !LOCAL_RE.test(email.slice(0, at)) || !isValidHost(domain)) {
+    throw new ApiError(400, "invalid_email", "That is not a valid email address.", "Send {\"email\": \"you@example.com\"}.");
+  }
+  if (reservedEmailDomain(domain, env)) {
     throw new ApiError(400, "invalid_email", "Use your own email, not a ShellMail address.", "Sign up with an address a person reads, like you@yourcompany.com.");
   }
   return email;

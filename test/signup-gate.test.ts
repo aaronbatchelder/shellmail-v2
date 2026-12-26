@@ -325,3 +325,40 @@ describe("recover and the owner-mail budget", () => {
     expect(known).toEqual(unknown);
   });
 });
+
+describe("owner emails that only look different", () => {
+  const live = { DOMAIN: "shellmail.ai" };
+  it.each([
+    "x@ｓｈｅｌｌｍａｉｌ.ai", // fullwidth
+    "x@ſhellmail.ai", // long s
+    "x@shell\u00admail.ai", // soft hyphen
+    "x@a。shellmail.ai", // ideographic full stop
+    "x@shellmail\u200b.ai", // zero-width space
+    "x@shellmaіl.ai", // Cyrillic i
+    "x@[1.2.3.4]",
+    "x@[IPv6:::1]",
+    "x@(c)shellmail.ai",
+    "x(c)@shellmail.ai",
+    "x@shellmail.ai(c)",
+    "x@shellmail.ai%gmail.com",
+    "x%gmail.com@shellmail.ai",
+    "x@xn--shellmail-.ai",
+    "x@-shellmail.ai",
+    "x@shellmail..ai",
+    "x@shellmail.ai.",
+    "ab@ｇｍａｉｌ.com", // fullwidth Gmail: would dodge the rate identity
+    "ａb@gmail.com",
+    "x\u200b@gmail.com",
+    "example.com",
+    "@example.com",
+  ])("refuses %j and sends nothing", async (email) => {
+    const r = await start(email, { env: live });
+    expect(r.status).toBe(400);
+    expect(r.json.error).toBe("invalid_email");
+    expect(memoryOutbox).toHaveLength(0);
+  });
+
+  it.each(["o'brien@example.com", "a.b-c_d+e@sub-1.example.co.uk", "x{y}|z~@example.org", "x@xn--bcher-kva.de"])("still accepts %j", async (email) => {
+    expect((await start(email, { env: live })).status).toBe(202);
+  });
+});
