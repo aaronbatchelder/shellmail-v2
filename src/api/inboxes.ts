@@ -149,10 +149,9 @@ export async function deleteInbox(c: Context<AppEnv>) {
 const MESSAGE_LIMIT = 200;
 const MAX_IGNORED_LISTED = 20;
 
-// Verified, and on the site's domain when there is one. ?5 is that domain or null. Coarser than the check in
-// waitForCode (public suffixes), which decides. (Not LIKE: D1 limits a LIKE pattern to 50 bytes.)
-const TRUSTED =
-  "(m.sender_verified = 1 AND (?5 IS NULL OR (m.sender_domain IS NOT NULL AND (m.sender_domain = ?5 OR substr(m.sender_domain, -length(?5) - 1) = '.' || ?5))))";
+// The trust rule of senderProblem, in SQL: verified, and from the anchor's site when there is one (?5, or
+// null). The two must agree exactly, or rows that only SQL admits could fill a LIMIT window.
+const TRUSTED = "(m.sender_verified = 1 AND (?5 IS NULL OR m.sender_site IS ?5))";
 
 // Everything one poll needs, as one statement, so a long wait stays within D1's per-request query limit.
 // No rows: the inbox is gone or out of scope. An inbox with no mail is one row with a null id.
@@ -160,7 +159,7 @@ const TRUSTED =
 // null), trustedOnly (0 or 1). Without an anchor (no site) any verified sender counts as trusted.
 const pollSql = (order: string) =>
   "SELECT i.expires_at, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
-  "m.id, m.rowid AS arrival, m.received_at, m.from_address, m.sender_domain, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
+  "m.id, m.rowid AS arrival, m.received_at, m.from_address, m.sender_domain, m.sender_site, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
   "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) AS has_extraction, " +
   `CASE WHEN ${TRUSTED} THEN (SELECT json_group_array(json_object('kind', e.kind, 'value', e.value, 'rank', e.rank, 'seq', e.rowid)) ` +
   "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
@@ -232,8 +231,8 @@ function anchorOf(c: Context<AppEnv>, inbox: InboxRow) {
 // The core safety rule: a sender's content (subject, address, codes, links) is shown only for a readable
 // message from a verified sender and, when there is an anchor, from that site.
 function senderProblem(m: PolledMessage, site: string | null): "other_domain" | "sender_unverified" | null {
-  // Comparing registrable domains keeps other tenants of a shared suffix out.
-  if (site !== null && (m.sender_domain === null || baseDomain(m.sender_domain) !== site)) return "other_domain";
+  // Comparing registrable domains (stored at ingest) keeps other tenants of a shared suffix out.
+  if (site !== null && m.sender_site !== site) return "other_domain";
   return m.sender_verified === 1 ? null : "sender_unverified";
 }
 
@@ -327,7 +326,7 @@ const LIST_LIMIT = 50;
 // message. Listed newest first. Without `after`, the newest page; with it, the next page of later arrivals
 // (`after=start`: from the beginning of the inbox). `trusted_only=true` leaves out mail that fails the rule
 // (without an anchor, any verified sender passes it). `latest_email_id` is the latest arrival on the page
-// read, which need not sort first or even be listed: it is what to pass as the next `after`.
+// read, which need not sort first: it is what to pass as the next `after`.
 export async function listEmails(c: Context<AppEnv>) {
   const inbox = await loadInbox(c, c.req.param("id")!);
   const { site } = anchorOf(c, inbox);
@@ -349,18 +348,15 @@ export async function listEmails(c: Context<AppEnv>) {
     const sql = afterRow === null ? POLL_NEWEST : POLL_NEXT;
     const found = await poll(c, inbox.id, site, { sql, limit: LIST_LIMIT + 1, afterRow, trustedOnly });
     const page = found.slice(0, LIST_LIMIT);
-    // Taken before rows are dropped or re-ordered, so the cursor always gets past the whole page.
+    // Taken before rows are re-ordered.
     const latest = page.reduce<PolledMessage | null>((max, m) => (max && max.arrival > m.arrival ? max : m), null);
     const listed = page
       // POLL_NEXT picks its page by arrival; this puts it in listing order, ties going to the later arrival.
       .sort((a, b) => b.received_at.localeCompare(a.received_at) || b.arrival - a.arrival)
-      .map((m) => ({ m, reason: isUnreadable(m) ? ("unparsed" as const) : senderProblem(m, site) }))
-      // The query's check is coarser than senderProblem, which decides.
-      .filter(({ reason }) => !trustedOnly || !reason);
+      .map((m) => ({ m, reason: isUnreadable(m) ? ("unparsed" as const) : senderProblem(m, site) }));
     const now = clock.now();
     const hasMore = found.length > LIST_LIMIT;
-    // A full page past the cursor won't change by waiting, even if none of it is listed.
-    if (listed.length || now >= deadline || (afterRow !== null && hasMore)) {
+    if (listed.length || now >= deadline) {
       return c.json({
         emails: listed.map(({ m, reason }) => (reason ? withheldView(m, reason) : sandboxView(m, extractionsOf(m)))),
         has_more: hasMore,

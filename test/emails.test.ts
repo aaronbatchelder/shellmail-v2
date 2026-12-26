@@ -258,33 +258,30 @@ describe("walking forward with after", () => {
   });
 });
 
-describe("cursor over rows the trust check drops, and after=start", () => {
-  // The query's suffix match lets x.s3.amazonaws.com through for amazonaws.com; the trust check does not.
-  async function stuck() {
-    const s = await setup({ for: "amazonaws.com" });
-    await flood(s.inbox.inbox_id, 60);
-    await env.DB.prepare("UPDATE messages SET sender_domain = 'x.s3.amazonaws.com'").run();
-    await mail(s.inbox.address, "Real", "amazonaws.com");
-    return s;
-  }
+describe("trusted_only over another tenant's mail, and after=start", () => {
+  // x.s3.amazonaws.com ends in .amazonaws.com but is another site: the query leaves it out, so it takes no page room.
+  const otherTenant = () =>
+    env.DB.prepare("UPDATE messages SET sender_domain = 'x.s3.amazonaws.com', sender_site = 'x.s3.amazonaws.com'").run();
 
-  it("moves past a whole page of dropped rows, without waiting", async () => {
-    const { token, inbox } = await stuck();
+  it("goes straight to the real mail, without waiting", async () => {
+    const { token, inbox } = await setup({ for: "amazonaws.com" });
+    await flood(inbox.inbox_id, 60);
+    await otherTenant();
+    await mail(inbox.address, "Real", "amazonaws.com");
     const started = Date.now();
     const first = (await list(token, inbox, "after=start&trusted_only=true&wait=30")).json;
     expect(Date.now() - started).toBeLessThan(1000);
-    expect(first).toEqual({ emails: [], has_more: true, latest_email_id: "em_junk50" });
-    const next = await list(token, inbox, `after=${first.latest_email_id}&trusted_only=true`);
-    expect(subjects(next)).toEqual(["Real"]);
-    expect(next.json.has_more).toBe(false);
+    expect(subjects({ json: first })).toEqual(["Real"]);
+    expect(first.has_more).toBe(false);
+    expect(first.latest_email_id).toBe(first.emails[0].email_id);
   });
 
-  it("moves the cursor over dropped rows when a wait ends with nothing to list", async () => {
+  it("leaves the cursor where it was when there is only untrusted mail", async () => {
     const { token, inbox } = await setup({ for: "amazonaws.com" });
     await flood(inbox.inbox_id, 3);
-    await env.DB.prepare("UPDATE messages SET sender_domain = 'x.s3.amazonaws.com'").run();
+    await otherTenant();
     const r = await list(token, inbox, "after=start&trusted_only=true");
-    expect(r.json).toEqual({ emails: [], has_more: false, latest_email_id: "em_junk3" });
+    expect(r.json).toEqual({ emails: [], has_more: false, latest_email_id: "start" });
   });
 
   it("walks the whole inbox from after=start", async () => {

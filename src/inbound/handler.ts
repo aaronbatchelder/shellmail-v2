@@ -127,11 +127,11 @@ async function store(
     db
       .prepare(
         "INSERT INTO messages (id, inbox_id, received_at, from_address, from_name, subject, message_id_header, in_reply_to, thread_id, " +
-          "sender_domain, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sender_domain, sender_site, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .bind(
         m.id, m.inboxId, m.receivedAt, s.fromAddress, s.fromName, s.subject, s.messageId, s.inReplyTo, s.inReplyTo ?? s.messageId,
-        s.senderDomain, s.verified ? 1 : 0, s.auth && JSON.stringify(s.auth), m.size, m.r2Key, JSON.stringify(s.flags), m.r2Key ? 1 : 0,
+        s.senderDomain, senderSite(s.senderDomain), s.verified ? 1 : 0, s.auth && JSON.stringify(s.auth), m.size, m.r2Key, JSON.stringify(s.flags), m.r2Key ? 1 : 0,
       ),
     ...s.codes.map((value, i) =>
       db.prepare("INSERT INTO extractions (id, message_id, kind, value, rank) VALUES (?, ?, 'code', ?, ?)").bind(newId("ex"), m.id, value, s.codes.length - i),

@@ -5,6 +5,7 @@ export interface MessageRow {
   received_at: string;
   from_address: string | null;
   sender_domain: string | null;
+  sender_site: string | null;
   sender_verified: number;
   subject: string | null;
   flags_json: string;
