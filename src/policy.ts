@@ -54,6 +54,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "GET /api/mail": FULL,
   "GET /api/mail/otp": FULL,
   "GET /api/mail/search": FULL,
+  "GET /api/mail/sent": FULL,
+  "POST /api/mail/send": FULL,
   "GET /api/mail/:id": FULL,
   "PATCH /api/mail/:id": FULL,
   "DELETE /api/mail/:id": FULL,

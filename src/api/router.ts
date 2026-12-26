@@ -9,6 +9,7 @@ import { pollSession, sendDemo, startSession } from "./start";
 import { me } from "./me";
 import { deleteMail, listMail, readMail, searchMail, updateMail } from "./v1/mail";
 import { getOtp } from "./v1/otp";
+import { listSent, sendMail } from "./v1/send";
 import { receiveTelemetry } from "./telemetry";
 
 export const app = createApp();
@@ -48,6 +49,8 @@ register(app, "POST /v2/demo/send", sendDemo);
 register(app, "GET /api/mail", listMail);
 register(app, "GET /api/mail/otp", getOtp);
 register(app, "GET /api/mail/search", searchMail);
+register(app, "GET /api/mail/sent", listSent);
+register(app, "POST /api/mail/send", sendMail);
 register(app, "GET /api/mail/:id", readMail);
 register(app, "PATCH /api/mail/:id", updateMail);
 register(app, "DELETE /api/mail/:id", deleteMail);
