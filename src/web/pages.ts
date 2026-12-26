@@ -14,7 +14,7 @@ const STYLE =
   ".key{font:1rem ui-monospace,monospace;word-break:break-all;padding:.6rem;background:#f3f3f3}" +
   "@media (prefers-color-scheme:dark){body{color:#eee;background:#111}.key{background:#222}.error{background:#3a0d14}}";
 
-export function renderPage(title: string, body: string, opts: { status?: number; turnstile?: boolean } = {}): Response {
+export function renderPage(title: string, body: string, opts: { status?: number; turnstile?: boolean; headers?: Record<string, string> } = {}): Response {
   const script = opts.turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>` : "";
   const html =
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
@@ -38,6 +38,7 @@ export function renderPage(title: string, body: string, opts: { status?: number;
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
+      ...opts.headers,
     },
   });
 }

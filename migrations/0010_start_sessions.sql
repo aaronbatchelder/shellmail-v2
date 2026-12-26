@@ -10,7 +10,7 @@ CREATE TABLE start_sessions (
   id TEXT PRIMARY KEY,                 -- ses_...
   secret_hash TEXT NOT NULL UNIQUE,    -- sha256 of the session secret the agent polls with
   user_code TEXT NOT NULL UNIQUE,      -- 8 chars of BCDFGHJKLMNPQRSTVWXZ, stored without the dash
-  email TEXT,                          -- supplied by the agent, or the address the last magic link went to
+  email TEXT,                          -- the address the sign-in link went to (typed by the human; never the agent's)
   status TEXT NOT NULL,                -- 'pending' | 'approved' | 'denied' | 'expired'
   owner_id TEXT REFERENCES owners(id), -- the unclaimed owner, then whichever owner approved
   token_id TEXT REFERENCES tokens(id), -- the session's agent token (derived from the session secret)
@@ -22,7 +22,8 @@ CREATE TABLE start_sessions (
   approved_at TEXT,
   decision_id TEXT,                    -- nonce of the approve or deny that won, guarding its batch
   demo_sent_at TEXT,                   -- POST /v2/demo/send, once per session
-  link_sent_at TEXT                    -- the first sign-in link; later ones may go only to the same email
+  link_sent_at TEXT,                   -- the first sign-in link; later ones may go only to the same email
+  browser_hash TEXT                    -- sha256 of the cookie set in the browser that asked for the link
 );
 CREATE INDEX idx_start_sessions_expiry ON start_sessions(expires_at);
 CREATE INDEX idx_start_sessions_token ON start_sessions(token_id);

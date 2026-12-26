@@ -20,14 +20,16 @@ async function session(body: Record<string, unknown> = {}, opts: Parameters<type
 }
 
 describe("GET /go/:code", () => {
-  it("shows the code, the client, the prefilled email and the Turnstile widget", async () => {
+  it("shows the code, the client, an empty email field and the Turnstile widget", async () => {
     const s = await session({ email: "human@example.com", client: "mcp/2.0.1" });
     const r = await page("GET", s.go, {}, { env: TURNSTILE_ON });
     expect(r.status).toBe(200);
     expect(r.headers.get("Content-Type")).toMatch(/^text\/html/);
     expect(r.text).toContain(s.user_code);
     expect(r.text).toContain("mcp/2.0.1");
-    expect(r.text).toContain('value="human@example.com"');
+    expect(r.text).not.toContain("human@example.com");
+    expect(r.text).toContain('value=""');
+    expect(r.text).toContain('data-action="go-link"');
     expect(r.text).toContain('<form method="post"');
     expect(r.text).toContain('class="cf-turnstile" data-sitekey="0x4AAAAAAA-site"');
     // The only script is Turnstile's.
@@ -63,10 +65,12 @@ describe("GET /go/:code", () => {
     expect(r.text).not.toContain(s.user_code);
   });
 
-  it("escapes what the agent supplied", async () => {
-    const s = await session({ email: "o'brien@example.com" });
-    const r = await page("GET", s.go);
-    expect(r.text).toContain('value="o&#39;brien@example.com"');
+  it("escapes what was typed when showing the form again", async () => {
+    const s = await session();
+    const r = await page("POST", s.go, { email: `o'brien"<b>@${env.DOMAIN}` });
+    expect(r.status).toBe(400);
+    expect(r.text).toContain("value=\"o&#39;brien&quot;&lt;b&gt;@");
+    expect(r.text).not.toContain("<b>@");
   });
 
   it("limits misses per network: the 31st unknown code in an hour is refused", async () => {

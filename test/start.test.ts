@@ -69,16 +69,13 @@ describe("POST /v2/start", () => {
     }
   });
 
-  it("refuses a reserved email, TRY_DOMAIN's included, and sends no mail for a good one", async () => {
+  it("ignores an email from the agent, and TRY_DOMAIN is reserved as an owner email", async () => {
     const live = { TRY_DOMAIN: "shellmail-try.io" };
-    for (const email of ["x@shellmail.test", "x@shellmail-try.io", "x@a.shellmail-try.io", "unclaimed+own_x@unclaimed.invalid"]) {
-      const r = await start({ email }, { env: live });
-      expect(r.status, email).toBe(400);
-      expect(r.json.error).toBe("invalid_email");
+    for (const email of ["x@shellmail-try.io", "x@a.shellmail-try.io"]) {
+      expect((await call("POST", "/v2/owners", { body: { email }, env: live })).json.error, email).toBe("invalid_email");
     }
-    expect((await call("POST", "/v2/owners", { body: { email: "x@shellmail-try.io" }, env: live })).json.error).toBe("invalid_email");
     expect((await start({ email: "Human@Example.com" }, { ip: "203.0.113.1" })).status).toBe(201);
-    expect(await env.DB.prepare("SELECT email FROM start_sessions").first<string>("email")).toBe("human@example.com");
+    expect(await env.DB.prepare("SELECT email FROM start_sessions").first<string | null>("email")).toBeNull();
     expect(memoryOutbox).toHaveLength(0);
   });
 

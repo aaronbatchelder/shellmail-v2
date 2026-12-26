@@ -42,3 +42,63 @@ describe("I-1: approval can't be redirected to another account unseen", () => {
     expect(m.of("go_abuse")).toEqual([["miss_flood"], ["miss_flood"]]);
   });
 });
+
+describe("I-2: the agent can't approve itself", () => {
+  const TURNSTILE_ON = { TURNSTILE_SITE_KEY: "0x4AAAAAAA-site", TURNSTILE_SECRET: "0x4AAAAAAA-secret" };
+  const cookieOf = (headers: Headers) => /__Host-shellmail_go=([a-z2-7]+)/.exec(headers.get("Set-Cookie") ?? "")?.[1];
+
+  it("P2: the agent's email is never prefilled, and a link approved from another client needs Turnstile", async () => {
+    const { turnstile } = await import("../src/turnstile");
+    const verify = vi.spyOn(turnstile, "verify").mockResolvedValue(true);
+    const s = (await start({ email: "bot-mailbox@agentmail.to" })).json;
+    const go = goPath(s.verify_url);
+    const form = await page("GET", go, {}, { env: TURNSTILE_ON });
+    expect(form.text).not.toContain("bot-mailbox@agentmail.to");
+    expect(form.text).toContain('value=""');
+    expect(await env.DB.prepare("SELECT email FROM start_sessions").first<string | null>("email")).toBeNull();
+    // Suppose the human typed the agent's mailbox anyway.
+    expect((await page("POST", go, { email: "bot-mailbox@agentmail.to", "cf-turnstile-response": "t" }, { env: TURNSTILE_ON })).status).toBe(200);
+    // The agent reads that mailbox and posts approve with curl: no cookie, and it can't pass Turnstile.
+    verify.mockResolvedValue(false);
+    const link = linkPath("bot-mailbox@agentmail.to");
+    const shown = await page("GET", link, {}, { env: TURNSTILE_ON });
+    expect(shown.text).toContain('data-action="go-approve"');
+    const r = await page("POST", link, { action: "approve" }, { env: TURNSTILE_ON });
+    expect(r.status).toBe(403);
+    expect(r.text).not.toMatch(/smo_/);
+    expect((await poll(s.session_secret)).json.status).toBe("pending");
+  });
+
+  it("the browser that asked for the link approves without another check", async () => {
+    const { turnstile } = await import("../src/turnstile");
+    const verify = vi.spyOn(turnstile, "verify").mockResolvedValue(true);
+    const s = (await start()).json;
+    const sent = await page("POST", goPath(s.verify_url), { email: "h@example.com", "cf-turnstile-response": "t" }, { env: TURNSTILE_ON });
+    const setCookie = sent.headers.get("Set-Cookie")!;
+    expect(setCookie).toMatch(/^__Host-shellmail_go=[a-z2-7]{32};/);
+    for (const attr of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) expect(setCookie).toContain(attr);
+    const cookie = `__Host-shellmail_go=${cookieOf(sent.headers)}`;
+    verify.mockClear();
+    const link = linkPath("h@example.com");
+    expect((await page("GET", link, {}, { env: TURNSTILE_ON, headers: { Cookie: cookie } })).text).not.toContain("cf-turnstile");
+    const r = await page("POST", link, { action: "approve" }, { env: TURNSTILE_ON, headers: { Cookie: cookie } });
+    expect(r.status).toBe(200);
+    expect(verify).not.toHaveBeenCalled();
+    // The session stores only a hash of the cookie.
+    expect(JSON.stringify(await env.DB.prepare("SELECT * FROM start_sessions").first())).not.toContain(cookieOf(sent.headers));
+  });
+
+  it("another device approves after passing Turnstile on the approve page (M-3: a scanner can't)", async () => {
+    const { turnstile } = await import("../src/turnstile");
+    const verify = vi.spyOn(turnstile, "verify").mockResolvedValue(true);
+    const s = (await start()).json;
+    await page("POST", goPath(s.verify_url), { email: "h@example.com", "cf-turnstile-response": "t" }, { env: TURNSTILE_ON });
+    const link = linkPath("h@example.com");
+    const wrong = { Cookie: "__Host-shellmail_go=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
+    verify.mockResolvedValueOnce(false);
+    expect((await page("POST", link, { action: "deny" }, { env: TURNSTILE_ON, headers: wrong })).status).toBe(403);
+    const r = await page("POST", link, { action: "approve", "cf-turnstile-response": "phone" }, { env: TURNSTILE_ON, headers: wrong });
+    expect(r.status).toBe(200);
+    expect(verify.mock.calls.at(-1)![1]).toBe("phone");
+  });
+});

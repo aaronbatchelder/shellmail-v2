@@ -2,6 +2,7 @@
 // change is a POST, so a mail scanner that fetches the link approves nothing. The signup gate applies here
 // as on POST /v2/owners: reserved domains, per-email and per-network limits (HMAC keys), the owner-mail budget.
 import type { Context, Handler } from "hono";
+import { getCookie } from "hono/cookie";
 import type { AppEnv } from "./app";
 import { audit } from "../audit";
 import { clientOf } from "../client";
@@ -36,8 +37,9 @@ interface Session {
   token_id: string;
   expires_at: string;
   link_sent_at: string | null;
+  browser_hash: string | null;
 }
-const SESSION_COLUMNS = "s.id, s.user_code, s.email, s.client, s.country, s.owner_id, s.token_id, s.expires_at, s.link_sent_at";
+const SESSION_COLUMNS = "s.id, s.user_code, s.email, s.client, s.country, s.owner_id, s.token_id, s.expires_at, s.link_sent_at, s.browser_hash";
 
 const ipOf = (c: Context<AppEnv>) => c.req.header("CF-Connecting-IP") ?? "unknown";
 
@@ -108,16 +110,31 @@ const describeAgent = (s: Session) =>
   `<p class="code">${esc(formatUserCode(s.user_code))}</p>` +
   (s.country ? paragraph(`The request came from country ${s.country}.`) : "");
 
+const widget = (c: Context<AppEnv>, action: string) =>
+  `<div class="cf-turnstile" data-sitekey="${esc(c.env.TURNSTILE_SITE_KEY!)}" data-action="${action}"></div>`;
+
+// The browser that asked for the link gets a random cookie; the session keeps its hash. Approving from that
+// browser needs nothing more. From anywhere else (another device, a mail scanner, the agent with curl) the
+// approve page asks for Turnstile again.
+const BROWSER_COOKIE = "__Host-shellmail_go";
+const browserCookie = (value: string) => `${BROWSER_COOKIE}=${value}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=Lax`;
+
+async function sameBrowser(c: Context<AppEnv>, s: Session): Promise<boolean> {
+  const value = getCookie(c, BROWSER_COOKIE);
+  return Boolean(value && s.browser_hash && /^[a-z2-7]{32}$/.test(value) && (await sha256Hex(value)) === s.browser_hash);
+}
+
 function startForm(c: Context<AppEnv>, s: Session, opts: { email?: string; error?: string; status?: number } = {}): Response {
   const mode = turnstileMode(c.env);
-  const email = opts.email ?? s.email ?? "";
+  // Only what the human typed: never an address from the agent.
+  const email = opts.email ?? "";
   const body =
     describeAgent(s) +
     (opts.error ? errorBox(opts.error) : "") +
     `<form method="post" action="/go/${esc(formatUserCode(s.user_code))}">` +
     `<label for="email">Your email</label>` +
     `<input id="email" name="email" type="email" autocomplete="email" required maxlength="254" value="${esc(email)}">` +
-    (mode === "on" ? `<div class="cf-turnstile" data-sitekey="${esc(c.env.TURNSTILE_SITE_KEY!)}"></div>` : "") +
+    (mode === "on" ? widget(c, "go-link") : "") +
     `<button type="submit">Send me a sign-in link</button></form>` +
     paragraph("We email you a link. Nothing is approved until you open it and press Approve. If you did not expect this, close this page.");
   return renderPage("Approve an agent", body, { status: opts.status, turnstile: mode === "on" });
@@ -181,6 +198,7 @@ export const sendLink = pageRoute(async (c) => {
   }
   await takeMailBudget(c);
   const token = randomString(32);
+  const browser = randomString(32);
   try {
     await mailer.send({ to: email, ...linkMail(c, s, token) });
   } catch (error) {
@@ -196,10 +214,16 @@ export const sendLink = pageRoute(async (c) => {
           "ON CONFLICT(email, purpose) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0, session_id = excluded.session_id",
       )
       .bind(email, await sha256Hex(token), isoIn(LINK_TTL_MS), s.id),
-    c.env.DB.prepare("UPDATE start_sessions SET email = ?, link_sent_at = COALESCE(link_sent_at, ?) WHERE id = ?").bind(email, nowIso(), s.id),
+    c.env.DB
+      .prepare("UPDATE start_sessions SET email = ?, link_sent_at = COALESCE(link_sent_at, ?), browser_hash = ? WHERE id = ?")
+      .bind(email, nowIso(), await sha256Hex(browser), s.id),
   ]);
   funnel(c.env, "link_sent", s.client);
-  return renderPage("Check your email", paragraph(`We sent a sign-in link to ${email}. Open it to approve or deny the agent. It expires in 24 hours.`));
+  return renderPage(
+    "Check your email",
+    paragraph(`We sent a sign-in link to ${email}. Open it in this browser to approve or deny the agent. It expires in 24 hours.`),
+    { headers: { "Set-Cookie": browserCookie(browser) } },
+  );
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -237,7 +261,12 @@ export const showLink = pageRoute(async (c) => {
     : null;
   const s = code && (await linkedSession(c, code.email, code.session_id));
   if (!s) return countMiss(c);
+  return linkForm(c, s);
+});
+
+async function linkForm(c: Context<AppEnv>, s: LinkedSession, opts: { error?: string; status?: number } = {}): Promise<Response> {
   const existing = await c.env.DB.prepare("SELECT 1 FROM owners WHERE email = ? AND tier = 'verified'").bind(s.link_email).first();
+  const check = turnstileMode(c.env) === "on" && !(await sameBrowser(c, s));
   const body =
     describeAgent(s) +
     paragraph(
@@ -245,11 +274,14 @@ export const showLink = pageRoute(async (c) => {
         ? `Approve adds this agent to your ShellMail account (${s.link_email}).`
         : `Approve creates your ShellMail account for ${s.link_email}, with this agent on it.`,
     ) +
-    `<form method="post"><button type="submit" name="action" value="approve">Approve</button>` +
+    (opts.error ? errorBox(opts.error) : "") +
+    `<form method="post">` +
+    (check ? paragraph("This is not the browser that asked for the link, so please confirm you are a person.") + widget(c, "go-approve") : "") +
+    `<button type="submit" name="action" value="approve">Approve</button>` +
     `<button type="submit" name="action" value="deny">Deny</button></form>` +
     paragraph("Deny if you don't recognise the agent or the code: its token stops working at once.");
-  return renderPage("Approve this agent?", body);
-});
+  return renderPage("Approve this agent?", body, { status: opts.status, turnstile: check });
+}
 
 export const decideLink = pageRoute(async (c) => {
   const hash = await linkHash(c);
@@ -264,7 +296,13 @@ export const decideLink = pageRoute(async (c) => {
   const s = await linkedSession(c, code.email, code.session_id);
   if (!s) throw notFound();
   await spendAttempt(c, s);
-  const action = (await formOf(c))("action");
+  const field = await formOf(c);
+  const action = field("action");
+  const mode = turnstileMode(c.env);
+  if (mode === "unavailable") throw unavailable();
+  if (mode === "on" && !(await sameBrowser(c, s)) && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c)))) {
+    return linkForm(c, s, { error: "The check that you are a person did not pass. Try again.", status: 403 });
+  }
   if (action === "deny") return denySession(c, s);
   if (action === "approve") return approveSession(c, s);
   throw new PageError(400, "Choose Approve or Deny", "Go back and press Approve or Deny.");

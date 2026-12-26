@@ -30,7 +30,7 @@ import {
 } from "../start";
 import { getMailer } from "../mailer";
 import { agentOf } from "./inboxes";
-import { normEmail, takeMailBudget } from "./owners";
+import { takeMailBudget } from "./owners";
 
 const START_PER_HOUR = 3;
 const START_PER_DAY = 10;
@@ -59,7 +59,8 @@ function countryOf(c: Context<AppEnv>): string | null {
 
 export async function startSession(c: Context<AppEnv>) {
   const body = await readBody(c, false);
-  const email = body.email === undefined || body.email === null ? null : normEmail(body.email, c.env);
+  // An `email` from the agent is ignored: the human types their own on the page, so an agent can never
+  // steer the sign-in link to a mailbox it reads.
   if (body.demo !== undefined && body.demo !== null && typeof body.demo !== "boolean") {
     throw new ApiError(400, "invalid_demo", "`demo` must be true or false.", "Send demo as a JSON boolean, or leave it out.");
   }
@@ -104,7 +105,7 @@ export async function startSession(c: Context<AppEnv>) {
           "INSERT INTO start_sessions (id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at) " +
             "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(sessionId, secretHash, userCode, email, ownerId, tokenId, client, countryOf(c), narrow, now, expiresAt),
+        .bind(sessionId, secretHash, userCode, null, ownerId, tokenId, client, countryOf(c), narrow, now, expiresAt),
     ];
     if (demo) {
       // Anchored on the demo sender's domain, so wait_for_code checks the sender too.
