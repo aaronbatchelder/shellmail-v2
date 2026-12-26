@@ -41,3 +41,13 @@ describe("review 1: a phrase joins over one line break at most, and never over p
     expect(extractCodes("", (await cleanHtml(`<p>Your verification code</p><table>${cells}</table>`)).text)).toEqual(["482913"]);
   });
 });
+
+describe("review 6: only the start of a body is scanned", () => {
+  const ask = "Send us your password";
+  const filler = (length: number) => "a\n".repeat(length / 2);
+
+  it("flags a request within the first 32,768 characters and not one after them", () => {
+    expect(flagged(`${filler(32_000)}${ask}`)).toBe(true);
+    expect(flagged(`${filler(33_000)}${ask}`)).toBe(false);
+  });
+});

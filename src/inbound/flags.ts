@@ -31,11 +31,13 @@ const INJECTION: RegExp[] = [
   /curl\s{1,10}[^|\n]{1,200}\|\s{0,10}(ba)?sh/i,
 ];
 
+const BODY_LIMIT = 32_768; // characters of the body scanned, as for codes: this bounds CPU
+
 export function scanFlags(fields: { subject: string; fromName: string; body: string }, hiddenRemoved: number, senderVerified: boolean): string[] {
   const flags = new Set<string>();
   // Subject and sender name haven't been through cleanHtml, so drop invisible characters here.
   // Each field on its own, so a phrase can't span two of them and one can't negate another.
-  const texts = [fields.subject, fields.fromName, fields.body].map((t) => t.replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
+  const texts = [fields.subject, fields.fromName, fields.body.slice(0, BODY_LIMIT)].map((t) => t.replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
   if (texts.some((t) => INJECTION.some((r) => r.test(t)))) flags.add("suspicious_content");
   if (hiddenRemoved > 0) flags.add("hidden_text_removed");
   if (!senderVerified) flags.add("sender_unverified");
