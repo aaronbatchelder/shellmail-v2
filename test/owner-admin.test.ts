@@ -206,10 +206,25 @@ describe("owner inboxes", () => {
     expect(r.status).toBe(200);
     const tokenId = (await call("GET", "/v2/tokens", { token: a.owner_key })).json.tokens[0].id;
     expect(r.json.inboxes).toEqual([
-      { inbox_id: second.inbox_id, address: second.address, created_at: second.created_at, expires_at: null, keep: true, created_by_token: tokenId, assigned_token: null, message_count: 0 },
-      { inbox_id: first.inbox_id, address: first.address, created_at: "2026-01-01", expires_at: first.expires_at, keep: false, created_by_token: tokenId, assigned_token: null, message_count: 2 },
+      { inbox_id: second.inbox_id, address: second.address, created_at: second.created_at, expires_at: null, keep: true, created_by_token: tokenId, assigned_token: null, message_count: 0, message_count_capped: false },
+      { inbox_id: first.inbox_id, address: first.address, created_at: "2026-01-01", expires_at: first.expires_at, keep: false, created_by_token: tokenId, assigned_token: null, message_count: 2, message_count_capped: false },
     ]);
     expect(r.text).not.toContain("secret subject");
+  });
+
+  it.each([
+    [2000, 2000, false],
+    [2001, 2001, true],
+    [2500, 2001, true],
+  ])("counts at most 2,001 messages per inbox (%i held)", async (held, count, capped) => {
+    const { owner_key, agent_token } = await signup();
+    const inbox = await newInbox(agent_token);
+    await env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${held}) ` +
+        "INSERT INTO messages (id, inbox_id, received_at) SELECT 'em_' || i, ?, '2026-01-01' FROM n",
+    ).bind(inbox.inbox_id).run();
+    const [listed] = (await call("GET", "/v2/owner/inboxes", { token: owner_key })).json.inboxes;
+    expect(listed).toMatchObject({ message_count: count, message_count_capped: capped });
   });
 
   it("returns at most 500", async () => {

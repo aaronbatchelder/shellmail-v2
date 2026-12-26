@@ -72,6 +72,9 @@ export async function revokeToken(c: Context<AppEnv>) {
 }
 
 const OWNER_INBOX_LIMIT = 500;
+// Messages counted per inbox, so a list reads about a million index rows at most. A message_count of 2001
+// means "2,000+", and message_count_capped is then true.
+const MESSAGE_COUNT_CAP = 2001;
 
 interface OwnerInboxRow {
   inbox_id: string;
@@ -88,12 +91,12 @@ export async function listOwnerInboxes(c: Context<AppEnv>) {
   const rows = await c.env.DB
     .prepare(
       "SELECT id AS inbox_id, address, created_at, expires_at, keep, created_by_token, assigned_token, " +
-        "(SELECT COUNT(*) FROM messages m WHERE m.inbox_id = inboxes.id) AS message_count " +
+        `(SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.inbox_id = inboxes.id LIMIT ${MESSAGE_COUNT_CAP})) AS message_count ` +
         "FROM inboxes WHERE owner_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
     )
     .bind(ownerId(c), nowIso(), OWNER_INBOX_LIMIT)
     .all<OwnerInboxRow>();
-  return c.json({ inboxes: rows.results.map((r) => ({ ...r, keep: r.keep === 1 })) });
+  return c.json({ inboxes: rows.results.map((r) => ({ ...r, keep: r.keep === 1, message_count_capped: r.message_count >= MESSAGE_COUNT_CAP })) });
 }
 
 // Expired inboxes that are not yet purged can be deleted too.
