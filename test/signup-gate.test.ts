@@ -291,3 +291,37 @@ describe("POST /v2/tokens limits", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens WHERE revoked_at IS NULL").first<{ n: number }>())!.n).toBe(50);
   });
 });
+
+describe("recover and the owner-mail budget", () => {
+  const mailCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = 'owner-mail'").first<{ n: number }>())!.n;
+  const recover = (email: string, opts: Parameters<typeof call>[2] = {}) => call("POST", "/v2/owners/recover", { ...opts, body: { email } });
+
+  it("spends one slot whether or not the account exists", async () => {
+    await signup("known@example.com");
+    await env.DB.prepare("DELETE FROM rate_events").run();
+    memoryOutbox.length = 0;
+    expect((await recover("ghost@example.com")).status).toBe(202);
+    expect(await mailCount()).toBe(1);
+    expect((await recover("known@example.com")).status).toBe(202);
+    expect(await mailCount()).toBe(2);
+    // The known account got exactly one mail: the slot is not spent twice.
+    expect(memoryOutbox.map((m) => m.to)).toEqual(["known@example.com"]);
+  });
+
+  it("does not reveal existence through the next signup's answer", async () => {
+    const cap = { OWNER_MAIL_DAILY_CAP: "3" };
+    await signup("victim@example.com");
+    const probe = async (email: string) => {
+      await env.DB.prepare("DELETE FROM rate_events").run();
+      await start("att1@example.com", { env: cap, ip: "10.1.1.1" });
+      await start("att2@example.com", { env: cap, ip: "10.1.1.2" });
+      const r = await recover(email, { env: cap, ip: "10.1.1.3" });
+      const next = await start("att3@example.com", { env: cap, ip: "10.1.1.4" });
+      return [r.status, next.status];
+    };
+    const unknown = await probe("ghost@example.com");
+    const known = await probe("victim@example.com");
+    expect(unknown).toEqual([202, 503]);
+    expect(known).toEqual(unknown);
+  });
+});

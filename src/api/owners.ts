@@ -8,7 +8,7 @@ import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/cryp
 import { ApiError } from "../lib/errors";
 import { hostMatches } from "../lib/domains";
 import { readBody } from "../lib/http";
-import { DAY, HOUR, checkRate, rateFreesAt, rateHasRoom, takeRate } from "../lib/ratelimit";
+import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
 import { ipBuckets, rateIdentity } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 
@@ -75,15 +75,15 @@ async function mailerBusy(db: D1Database): Promise<ApiError> {
   });
 }
 
-// Checked before anything that may send, so a refused request costs no mail.
-async function assertMailBudget(c: Context<AppEnv>): Promise<void> {
-  if (!(await rateHasRoom(c.env.DB, OWNER_MAIL_KEY, ownerMailCap(c.env), DAY))) throw await mailerBusy(c.env.DB);
+// Spent in one statement, so parallel requests cannot pass the cap.
+async function takeMailBudget(c: Context<AppEnv>): Promise<void> {
+  if (!(await takeRate(c.env.DB, OWNER_MAIL_KEY, ownerMailCap(c.env), DAY))) throw await mailerBusy(c.env.DB);
 }
 
-async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): Promise<void> {
+// `budgetTaken`: the caller already spent this mail's budget slot.
+async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose, budgetTaken = false): Promise<void> {
   const mailer = getMailer(c.env);
-  // Spent just before the send, in one statement, so parallel requests cannot pass the cap.
-  if (!(await takeRate(c.env.DB, OWNER_MAIL_KEY, ownerMailCap(c.env), DAY))) throw await mailerBusy(c.env.DB);
+  if (!budgetTaken) await takeMailBudget(c);
   const code = randomCode6();
   const what = purpose === "signup" ? "setup" : "recovery";
   await mailer.send({
@@ -122,12 +122,13 @@ export async function recoverOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
   const email = normEmail(body.email, c.env);
   await rateLimitCodes(c, email);
-  // Before answering, so a full budget gives the same 503 whether or not the account exists.
-  await assertMailBudget(c);
+  // Spent before answering and whether or not the account exists, so neither the answer nor the budget
+  // left for the next request shows which emails have accounts.
+  await takeMailBudget(c);
   // Runs after the response, so neither timing nor a mail failure shows whether the account exists.
   c.executionCtx.waitUntil(
     (async () => {
-      if (await ownerIdFor(c.env.DB, email)) await issueCode(c, email, "recover");
+      if (await ownerIdFor(c.env.DB, email)) await issueCode(c, email, "recover", true);
     })().catch((err) => console.error("recover_code_failed", err)),
   );
   return c.json({ status: "code_sent_if_account_exists", next_step: "POST /v2/owners/verify with the email and the code." }, 202);

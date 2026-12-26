@@ -13,13 +13,6 @@ export async function takeRate(db: D1Database, key: string, limit: number, windo
   return res.meta.changes > 0;
 }
 
-// Whether an event would be allowed now, without recording one.
-export async function rateHasRoom(db: D1Database, key: string, limit: number, windowMs: number): Promise<boolean> {
-  const since = new Date(Date.now() - windowMs).toISOString();
-  const row = await db.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = ? AND ts >= ?").bind(key, since).first<{ n: number }>();
-  return row!.n < limit;
-}
-
 // When the oldest event in the window leaves it, freeing a slot (null if the window is empty).
 export async function rateFreesAt(db: D1Database, key: string, windowMs: number): Promise<number | null> {
   const since = new Date(Date.now() - windowMs).toISOString();
