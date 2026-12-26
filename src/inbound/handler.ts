@@ -65,7 +65,7 @@ interface Summary {
   auth: object | null;
   flags: string[];
   codes: string[];
-  links: LinkResult;
+  links: { kept: LinkResult["kept"]; ignored: ReturnType<typeof rankIgnored> };
 }
 
 // Cuts without splitting a surrogate pair.
@@ -74,6 +74,14 @@ const truncate = (s: string | null, max: number) => (s === null ? null : s.slice
 const errorName = (error: unknown) => (error instanceof Error ? error.name : typeof error);
 
 const storable = <T extends { url: string }>(links: T[]) => links.filter((l) => l.url.length <= MAX_URL_CHARS).slice(0, MAX_LINKS);
+
+// The rank a link set aside as another domain's would have had on its own domain's mail, asked of the extractor
+// itself: above 0 only for a verification-like link that is not boilerplate. Ranked first, so that footer links
+// cannot push it past the storage limit.
+const rankIgnored = (links: LinkResult["ignored"]) =>
+  links
+    .map((l) => ({ ...l, rank: l.reason === "other_domain" ? (extractLinks([l.url], "", l.host).kept[0]?.rank ?? 0) : 0 }))
+    .sort((a, b) => b.rank - a.rank);
 
 // What we store when the message can't be processed: nothing taken from it.
 const unparsed = (): Summary => ({
@@ -113,7 +121,7 @@ async function summarize(parsed: ParsedEmail, forDomain: string | null, env: Env
     auth: clean.styleRulesHide ? { ...auth, style_rules_hide: true } : auth,
     flags,
     codes: failed ? [] : extractCodes(parsed.subject, clean.text),
-    links: failed ? { kept: [], ignored: [] } : { kept: storable(links.kept), ignored: storable(links.ignored) },
+    links: failed ? { kept: [], ignored: [] } : { kept: storable(links.kept), ignored: storable(rankIgnored(links.ignored)) },
   };
 }
 
@@ -141,8 +149,8 @@ async function store(
     ),
     ...s.links.ignored.map((l) =>
       db
-        .prepare("INSERT INTO extractions (id, message_id, kind, value, host, ignored_reason) VALUES (?, ?, 'link', ?, ?, ?)")
-        .bind(newId("ex"), m.id, l.url, l.host, l.reason),
+        .prepare("INSERT INTO extractions (id, message_id, kind, value, host, ignored_reason, rank) VALUES (?, ?, 'link', ?, ?, ?, ?)")
+        .bind(newId("ex"), m.id, l.url, l.host, l.reason, l.rank),
     ),
     // Deleted or expired while this message was processed: queued in the same write, in case the handler is
     // killed before it can purge.

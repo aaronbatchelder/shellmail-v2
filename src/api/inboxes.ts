@@ -156,12 +156,12 @@ const TRUSTED = "(m.sender_verified = 1 AND (?5 IS NULL OR m.sender_site IS ?5))
 // Everything one poll needs, as one statement, so a long wait stays within D1's per-request query limit.
 // No rows: the inbox is gone or out of scope. An inbox with no mail is one row with a null id.
 // Codes and links are loaded only for trusted mail. has_extraction (whether to report an ignored message) also
-// counts links set aside as another domain's; their URLs are never loaded. Binds: inbox, owner, token, limit, site, after (a rowid or
+// counts verification-like links set aside as another domain's (rank above 0); their URLs are never loaded. Binds: inbox, owner, token, limit, site, after (a rowid or
 // null), trustedOnly (0 or 1). Without an anchor (no site) any verified sender counts as trusted.
 const pollSql = (order: string) =>
   "SELECT i.expires_at, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
   "m.id, m.rowid AS arrival, m.received_at, m.from_address, m.sender_domain, m.sender_site, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
-  "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND (e.ignored_reason IS NULL OR e.ignored_reason = 'other_domain')) AS has_extraction, " +
+  "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND (e.ignored_reason IS NULL OR (e.ignored_reason = 'other_domain' AND e.rank > 0))) AS has_extraction, " +
   `CASE WHEN ${TRUSTED} THEN (SELECT json_group_array(json_object('kind', e.kind, 'value', e.value, 'rank', e.rank, 'seq', e.rowid)) ` +
   "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
   // Rowids follow arrival order, which received_at (stamped before the message is stored) may not.
