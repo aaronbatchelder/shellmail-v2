@@ -104,8 +104,9 @@ describe("extractCodes evidence", () => {
     expect(extractCodes("", body)).toEqual([expected]);
   });
 
-  it("reads lowercase codes only when stated or in the subject", () => {
-    expect(extractCodes("", "Enter the code below\n\nk7xq92")).toEqual([]);
+  it("reads lowercase codes only when stated, alone on a line, or in the subject", () => {
+    expect(extractCodes("", "Enter the code below\n\nk7xq92")).toEqual(["k7xq92"]);
+    expect(extractCodes("", "Enter the code below, k7xq92")).toEqual([]);
     expect(extractCodes("k7xq92 is your code", "")).toEqual(["k7xq92"]);
   });
 
@@ -496,6 +497,47 @@ describe("review findings: flags", () => {
   ])("18: scans 2 MB quickly: %s", (_name, body) => {
     const start = Date.now();
     flagged(body);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
+describe("held-out class B: code formats", () => {
+  it.each([
+    "Enter this code to sign in:\n\nw4n8rt\n\nIt expires soon.",
+    "Use the code below\nw4n8rt",
+    "Your sign-in code\n\nw4n8rt",
+  ])("reads a lowercase code alone on the line after its keyword: %j", (body) => {
+    expect(extractCodes("", body)).toEqual(["w4n8rt"]);
+  });
+
+  it("reads a lowercase code in a styled block", async () => {
+    const html = `<p>Enter this code:</p><div style="font-size:28px">w4n8rt</div><p>Thanks</p>`;
+    expect(extractCodes("", (await cleanHtml(html)).text)).toEqual(["w4n8rt"]);
+  });
+
+  it.each(["w4n8rt is mentioned near the code", "Your code\n\nwelcome", "Your code\n\nwin10", "See the code\nin w4n8rt today"])(
+    "takes nothing from %j",
+    (body) => {
+      expect(extractCodes("", body)).toEqual([]);
+    },
+  );
+
+  it.each(["MV-73QF", "ZR-9KD21"])("reads the dashed code %s", (code) => {
+    expect(extractCodes("", `Your verification code is ${code}`)).toEqual([code]);
+    expect(extractCodes("", `Enter this code:\n\n${code}`)).toEqual([code]);
+  });
+
+  it.each(["BA-2490", "INV-20931"])("does not read %s as a dashed code", (value) => {
+    expect(extractCodes("", `Your code ${value}`)).toEqual([]);
+  });
+
+  it.each([
+    ["letter pairs", "AB-".repeat(699_050)],
+    ["dashes", "A1-".repeat(699_050)],
+    ["own lines", "code\nw4n8rt\n".repeat(161_320)],
+  ])("handles 2 MB quickly: %s", (_name, text) => {
+    const start = Date.now();
+    extractCodes(text, text);
     expect(Date.now() - start).toBeLessThan(3000);
   });
 });

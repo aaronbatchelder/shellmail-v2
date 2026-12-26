@@ -43,7 +43,7 @@ const CJK =
 export const LOCAL_KEYWORDS = [PHRASES, BARE_AND_COLON, CJK];
 
 // "123456 ist Ihr ...", "123456是您的...": the code first, then a keyword in the same sentence.
-export const LOCAL_COPULA = /^[ \t]{0,3}(?:(?:ist|est|es|é|è|is)(?![\p{L}\p{N}])|是|为|為|—|–)/iu;
+export const LOCAL_COPULA = /^[ \t]{0,3}(?:(?:ist|est|es|é|è|is(?=[ \t]{1,3}(?:je|uw)[ \t]))(?![\p{L}\p{N}])|是|为|為|—|–)/iu;
 
 const FULL_WIDTH: Record<string, string> = { "：": ":", "。": "!", "！": "!", "？": "?" };
 
