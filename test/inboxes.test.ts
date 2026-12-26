@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/lib/crypto";
 import { purgeInbox } from "../src/purge";
+import { runRetention } from "../src/retention";
 import { call, deliver, pass, signup } from "./helpers";
 
 afterEach(() => {
@@ -232,6 +233,7 @@ describe("list and delete", () => {
 });
 
 describe("a failing late-purge check never fails delivery", () => {
+  const queued = async () => (await env.DB.prepare("SELECT inbox_id FROM purge_queue").all<{ inbox_id: string }>()).results.map((r) => r.inbox_id);
   const events = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter((c) => c[0] === "email_late_purge_failed");
 
   it("keeps the committed message and its .eml when the recheck fails on a live inbox", async () => {
@@ -254,7 +256,7 @@ describe("a failing late-purge check never fails delivery", () => {
     expect(detail).toMatchObject({ inbox_id: inbox.inbox_id, error: "Error" });
   });
 
-  it("leaves rows for retention when the late purge fails on a deleted inbox", async () => {
+  it("queues a failed late purge, and the next retention run removes the row and the object", async () => {
     const { agent_token } = await signup();
     const inbox = await create(agent_token);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -270,6 +272,66 @@ describe("a failing late-purge check never fails delivery", () => {
     expect(await count("messages")).toBe(1);
     expect(await stored(`${inbox.inbox_id}/`)).toHaveLength(1);
     expect(events(log)).toHaveLength(1);
+    expect(await queued()).toEqual([inbox.inbox_id]);
+
+    expect(await runRetention(env)).toMatchObject({ inboxes_purged: 1, inboxes_failed: 0 });
+    expect(await count("messages")).toBe(0);
+    expect(await count("extractions")).toBe(0);
+    expect(await stored(`${inbox.inbox_id}/`)).toEqual([]);
+    expect(await queued()).toEqual([]);
+  });
+
+  // A handler can be killed between storing and rechecking, so the message itself must leave the retry behind.
+  it("queues a message stored for a deleted inbox in the same write", async () => {
+    const { agent_token } = await signup();
+    const inbox = await create(agent_token);
+    const put = env.MAIL.put.bind(env.MAIL);
+    vi.spyOn(env.MAIL, "put").mockImplementationOnce(async (key, value) => {
+      await purgeInbox(env, inbox.inbox_id);
+      return (await put(key, value))!;
+    });
+    await deliver(mail(inbox.address));
+    expect(await queued()).toEqual([inbox.inbox_id]);
+    await runRetention(env);
+    expect(await queued()).toEqual([]);
+  });
+
+  it("queues nothing for a live inbox, and retention only unqueues one whose recheck failed", async () => {
+    const { agent_token } = await signup();
+    const inbox = await create(agent_token);
+    await deliver(mail(inbox.address));
+    expect(await queued()).toEqual([]);
+
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql) => {
+      if (sql.startsWith("SELECT 1 FROM inboxes")) throw new Error("d1 down");
+      return prepare(sql);
+    });
+    await deliver(mail(inbox.address));
+    vi.mocked(env.DB.prepare).mockRestore();
+    expect(await queued()).toEqual([inbox.inbox_id]);
+
+    expect(await runRetention(env)).toMatchObject({ inboxes_purged: 0 });
+    expect(await queued()).toEqual([]);
+    expect(await count("messages")).toBe(2);
+    expect(await stored(`${inbox.inbox_id}/`)).toHaveLength(2);
+  });
+
+  it("queues a DELETE that fails partway, and still answers 404 once the inbox is gone", async () => {
+    const { agent_token } = await signup();
+    const inbox = await create(agent_token);
+    await deliver(mail(inbox.address));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(env.MAIL, "list").mockRejectedValueOnce(new Error("r2 down"));
+    expect((await call("DELETE", `/v2/inboxes/${inbox.inbox_id}`, { token: agent_token })).status).toBe(500);
+    vi.mocked(env.MAIL.list).mockRestore();
+    expect(await queued()).toEqual([inbox.inbox_id]);
+
+    await runRetention(env);
+    expect(await queued()).toEqual([]);
+    expect(await count("messages")).toBe(0);
+    expect((await call("DELETE", `/v2/inboxes/${inbox.inbox_id}`, { token: agent_token })).status).toBe(404);
   });
 });
 

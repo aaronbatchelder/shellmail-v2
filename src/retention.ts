@@ -95,25 +95,35 @@ function inboxLimit(value: string | undefined): number {
   return Number.isInteger(n) && n > 0 ? Math.min(n, MAX_INBOXES) : MAX_INBOXES;
 }
 
-// Expired inboxes, plus deleted ones that still hold mail because a late purge failed.
-// The second branch starts from messages (CROSS JOIN fixes the order), as deleted inboxes pile up forever.
+// Expired inboxes, plus queued ones where an earlier purge may have left mail behind.
 // Random order, so inboxes that keep failing can't hold back the others run after run.
 async function purgeInboxes(env: Env, deadline: number, summary: RetentionSummary): Promise<void> {
+  const now = nowIso();
+  // A live inbox is queued when only the check for late mail failed. It has nothing to purge.
+  await env.DB
+    .prepare(
+      "DELETE FROM purge_queue WHERE EXISTS (SELECT 1 FROM inboxes i WHERE i.id = purge_queue.inbox_id " +
+        "AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?))",
+    )
+    .bind(now)
+    .run();
   const due = await env.DB
     .prepare(
-      "SELECT id FROM (" +
-        "SELECT id FROM inboxes WHERE deleted_at IS NULL AND expires_at <= ? " +
+      "SELECT id, MAX(queued_at) AS queued_at FROM (" +
+        "SELECT id, NULL AS queued_at FROM inboxes WHERE deleted_at IS NULL AND expires_at <= ? " +
         "UNION ALL " +
-        "SELECT DISTINCT m.inbox_id AS id FROM messages m CROSS JOIN inboxes i ON i.id = m.inbox_id WHERE i.deleted_at IS NOT NULL" +
-        ") ORDER BY random() LIMIT ?",
+        "SELECT inbox_id, queued_at FROM purge_queue" +
+        ") GROUP BY id ORDER BY random() LIMIT ?",
     )
-    .bind(nowIso(), inboxLimit(env.RETENTION_MAX_INBOXES))
-    .all<{ id: string }>();
+    .bind(now, inboxLimit(env.RETENTION_MAX_INBOXES))
+    .all<{ id: string; queued_at: string | null }>();
   let failuresInARow = 0;
-  for (const { id } of due.results) {
+  for (const { id, queued_at } of due.results) {
     if (Date.now() >= deadline || failuresInARow >= MAX_FAILURES_IN_A_ROW) return;
     try {
       await purgeInbox(env, id);
+      // Only the entry this run saw: one queued again meanwhile stays for the next run.
+      if (queued_at !== null) await env.DB.prepare("DELETE FROM purge_queue WHERE inbox_id = ? AND queued_at = ?").bind(id, queued_at).run();
       summary.inboxes_purged++;
       failuresInARow = 0;
     } catch (error) {

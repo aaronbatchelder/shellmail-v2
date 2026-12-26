@@ -6,7 +6,7 @@ import { newId } from "../lib/crypto";
 import { domainOf, senderSite } from "../lib/domains";
 import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
-import { purgeInbox } from "../purge";
+import { purgeInbox, queuePurge } from "../purge";
 import { readSettings } from "../settings";
 import { isSenderVerified, readAuthResults } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
@@ -144,6 +144,14 @@ async function store(
         .prepare("INSERT INTO extractions (id, message_id, kind, value, host, ignored_reason) VALUES (?, ?, 'link', ?, ?, ?)")
         .bind(newId("ex"), m.id, l.url, l.host, l.reason),
     ),
+    // Deleted or expired while this message was processed: queued in the same write, in case the handler is
+    // killed before it can purge.
+    db
+      .prepare(
+        "INSERT INTO purge_queue (inbox_id, queued_at) SELECT id, ?2 FROM inboxes WHERE id = ?1 AND (deleted_at IS NOT NULL OR expires_at <= ?2) " +
+          "ON CONFLICT(inbox_id) DO UPDATE SET queued_at = excluded.queued_at",
+      )
+      .bind(m.inboxId, nowIso()),
   ];
   await db.batch(stmts);
 }
@@ -168,7 +176,7 @@ async function summarizeOrFailClosed(raw: ArrayBuffer, forDomain: string | null,
 }
 
 // The inbox may have been deleted while its message was being processed, after the purge had already run.
-// The message is committed by now, so a failure here is only logged: it must not fail delivery.
+// The message is committed by now, so a failure here is logged and queued: it must not fail delivery.
 async function purgeIfGone(env: Env, inboxId: string, messageId: string): Promise<void> {
   try {
     const live = await env.DB
@@ -178,6 +186,8 @@ async function purgeIfGone(env: Env, inboxId: string, messageId: string): Promis
     if (!live) await purgeInbox(env, inboxId);
   } catch (error) {
     console.error("email_late_purge_failed", JSON.stringify({ inbox_id: inboxId, message_id: messageId, error: errorName(error) }));
+    // The check itself may be what failed, so the inbox may be live: retention only unqueues a live one.
+    await queuePurge(env, inboxId);
   }
 }
 
