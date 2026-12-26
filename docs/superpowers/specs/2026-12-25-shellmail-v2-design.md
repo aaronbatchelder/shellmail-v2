@@ -203,7 +203,10 @@ Citations: `research/bibliography.md`.
 2. Migration script: v1 addresses and tokens become Full tokens under owners keyed by recovery email; each token's `send_quota_daily` is copied from its v1 plan tier.
 3. Run v1 contract tests against staging with migrated tokens.
 4. Cut over shellmail.ai to v2. Rollback window: 7 days, accepted as lossy. Rolling back restores v1 with its data as of cutover; a best-effort export script copies post-cutover mail for migrated addresses back into v1's tables. With 13 active users this is acceptable and is stated to them in the notice.
-5. Publish new client packages (MCP, CLI, SDK, skill) defaulting to Sandbox; stop publishing new versions of the v1 packages.
+5. Publish v2 of the existing client packages under their current names, so existing users keep working and new installs start safe (proposed 2026-12-26, pending owner confirmation). Each is a clean rewrite derived only from the v1 package's public README and interface:
+   - `shellmail` (CLI, ~208 downloads/month), `@shellmail/sdk` (~104/month), `shellmail-mcp` (~107/month), and the ClawHub skill `aaronbatchelder/shellmail`.
+   - Version 2.0.0 of each. Setup instructions use `npx -y …`, which always fetches the latest version, so 2.0.0 must keep working with v1 `sm_` tokens: v1 tool and command names stay available for Full tokens, served through the v1 adapter. New `sma_` tokens get the Sandbox tools.
+   - Do not publish 2.0.0 until the v1 adapter (phase 2) is live, or existing users break.
 6. Notify active v1 users about scoped tokens and the opt-in move.
 
 ## 14. Implementation phases
