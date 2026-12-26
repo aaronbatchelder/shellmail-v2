@@ -51,6 +51,15 @@ describe("unsigned subject", () => {
   });
 });
 
+describe("repeated headers", () => {
+  it("is withheld with a second Subject", async () => {
+    const { token, create } = await setup();
+    const inbox = await create();
+    await deliverRaw(inbox.address, genuine(inbox.address).replace("Subject: Code", "Subject: Added later\r\nSubject: Code"));
+    await expectWithheld(token, inbox);
+  });
+});
+
 describe("replayed mail", () => {
   it("is withheld from another inbox than the one it was addressed to", async () => {
     const { token, create } = await setup();

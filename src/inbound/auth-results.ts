@@ -216,8 +216,11 @@ const signs = (t: Signature, name: string) => (t.get("h") ?? "").toLowerCase().s
 const BOUND: Verdict = { verified: true };
 const UNBOUND: Verdict = { verified: false, reason: "recipient_unbound" };
 
+// Of two, a signature covers one and a reader may show the other.
+const repeatsHeader = (headers: Headers) => ["from", "to", "subject", "date"].some((name) => headers.filter((h) => h.key === name).length > 1);
+
 export function verifySender(a: AuthResults, m: Delivery): Verdict {
-  if (!a.trusted || !m.fromDomain) return UNVERIFIED;
+  if (!a.trusted || !m.fromDomain || repeatsHeader(m.headers)) return UNVERIFIED;
   const from = m.fromDomain.toLowerCase();
   // A DKIM pass from the sender's own site: that signature has to hold up, and DMARC, which may rest on it,
   // does not stand in.
