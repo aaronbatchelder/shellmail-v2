@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAligned, readAuthResults, verifySender } from "../src/inbound/auth-results";
+import { readAuthResults, verifySender, type AuthResults } from "../src/inbound/auth-results";
 import { parseEmail } from "../src/inbound/parse";
 import { domainOf } from "../src/lib/domains";
 import { dkimSignature, pass, rawEmail } from "./helpers";
@@ -116,26 +116,35 @@ describe("readAuthResults", () => {
   });
 });
 
-describe("isAligned", () => {
-  const trusted = { trusted: true, dkimPass: ["acme.com"], passes: [], spf: null, dmarc: null, dmarcFrom: null };
-  const dmarc = { trusted: true, dkimPass: [], passes: [], spf: null, dmarc: "pass", dmarcFrom: "acme.com" };
+describe("alignment of results already read", () => {
+  const base = { trusted: true, dkimPass: [], passes: [], spf: null, dmarc: null, dmarcFrom: null };
+  const dkim = (d: string) => ({ ...base, dkimPass: [d], passes: [{ d, s: "s1", b: null }] });
+  const dmarc = { ...base, dmarc: "pass", dmarcFrom: "acme.com" };
 
-  it("accepts aligned DKIM, including subdomains of the signer", () => {
-    expect(isAligned(trusted, "acme.com")).toBe(true);
-    expect(isAligned(trusted, "mail.acme.com")).toBe(true);
-    expect(isAligned(trusted, "acme-cloud.io")).toBe(false);
-    expect(isAligned(trusted, "evilacme.com")).toBe(false);
-  });
-  it("accepts a subdomain signer for its site", () => {
-    expect(isAligned({ ...trusted, dkimPass: ["mail.acme.com"] }, "acme.com")).toBe(true);
+  // A message that meets every other condition, signed by whichever domain the results name.
+  const verified = (a: AuthResults, fromDomain: string | null) =>
+    verifySender(a, {
+      fromDomain,
+      headers: [...a.passes.map((p) => H("dkim-signature", `d=${p.d}; s=s1; h=from:to:subject; b=x`)), H("to", "x@shellmail.test")],
+      headerMalformed: false,
+      recipient: "x@shellmail.test",
+      receivedAt: new Date(),
+    }).verified;
+
+  it("accepts aligned DKIM from anywhere in the signer's site", () => {
+    expect(verified(dkim("acme.com"), "acme.com")).toBe(true);
+    expect(verified(dkim("acme.com"), "mail.acme.com")).toBe(true);
+    expect(verified(dkim("mail.acme.com"), "acme.com")).toBe(true);
+    expect(verified(dkim("acme.com"), "acme-cloud.io")).toBe(false);
+    expect(verified(dkim("acme.com"), "evilacme.com")).toBe(false);
   });
   it("accepts DMARC pass for the From domain only", () => {
-    expect(isAligned(dmarc, "acme.com")).toBe(true);
-    expect(isAligned(dmarc, "mail.acme.com")).toBe(false);
+    expect(verified(dmarc, "acme.com")).toBe(true);
+    expect(verified(dmarc, "mail.acme.com")).toBe(false);
   });
   it("rejects untrusted results and a missing From domain", () => {
-    expect(isAligned({ ...trusted, trusted: false }, "acme.com")).toBe(false);
-    expect(isAligned(trusted, null)).toBe(false);
+    expect(verified({ ...dkim("acme.com"), trusted: false }, "acme.com")).toBe(false);
+    expect(verified(dkim("acme.com"), null)).toBe(false);
   });
 });
 

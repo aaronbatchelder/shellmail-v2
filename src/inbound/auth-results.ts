@@ -173,13 +173,6 @@ const aligned = (signer: string, from: string) => senderSite(from) === senderSit
 // DMARC vouches for the exact From domain it evaluated.
 const dmarcVouches = (a: AuthResults, from: string) => a.dmarc === "pass" && !a.dmarcUnsafe && a.dmarcFrom === from;
 
-// Whether the server's results name the From domain. Necessary for verification, not sufficient: see verifySender.
-export function isAligned(a: AuthResults, fromDomain: string | null): boolean {
-  if (!a.trusted || !fromDomain) return false;
-  const from = fromDomain.toLowerCase();
-  return dmarcVouches(a, from) || a.dkimPass.some((d) => aligned(d, from));
-}
-
 // The one signature a result was for. None or several: we cannot tell what was signed.
 function pinned(pass: DkimPass, all: Signature[]): Signature | null {
   if (!pass.s) return null;
