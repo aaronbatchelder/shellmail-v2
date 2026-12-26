@@ -83,6 +83,16 @@ export const TOOLS: Record<string, { profile: Profile; v1?: true; routes: string
   wait_for_email: { profile: "sandbox", routes: ["GET /v2/inboxes/:id/emails"] },
   list_emails: { profile: "sandbox", routes: ["GET /v2/inboxes/:id/emails", "GET /v2/inboxes"] },
   delete_inbox: { profile: "sandbox", routes: ["DELETE /v2/inboxes/:id"] },
+  shellmail_inbox: { profile: "full", v1: true, routes: ["GET /api/mail"] },
+  shellmail_read: { profile: "full", v1: true, routes: ["GET /api/mail/:id"] },
+  shellmail_otp: { profile: "full", v1: true, routes: ["GET /api/mail/otp"] },
+  shellmail_send: { profile: "full", v1: true, routes: ["POST /api/mail/send"] },
+  shellmail_search: { profile: "full", v1: true, routes: ["GET /api/mail/search"] },
+  shellmail_sent: { profile: "full", v1: true, routes: ["GET /api/mail/sent"] },
+  shellmail_delete: { profile: "full", v1: true, routes: ["DELETE /api/mail/:id"] },
+  shellmail_mark_read: { profile: "full", v1: true, routes: ["PATCH /api/mail/:id"] },
+  shellmail_threads: { profile: "full", v1: true, routes: ["GET /api/mail/threads"] },
+  shellmail_thread: { profile: "full", v1: true, routes: ["GET /api/mail/threads/:id"] },
 };
 
 export function toolsFor(profile: Profile, hasV1Address: boolean): string[] {
