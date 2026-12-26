@@ -45,6 +45,24 @@ describe("POST /api/recover", () => {
     expect((await v1("GET", "/api/auth/status", fresh)).json).toMatchObject({ plan: "free", daily_limit: 10 });
   });
 
+  it("carries a sending suspension to the replacement token, even one set after the request", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    const suspend = () => env.DB.prepare("UPDATE tokens SET send_suspended_at = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(a.tokenId).run();
+    await suspend();
+    await recover(a.address, "owner@example.com");
+    const fresh = tokenIn(memoryOutbox[0]!.text)!;
+    const sendAs = (t: string) => v1("POST", "/api/mail/send", t, { to: "user@example.com", subject: "s", body_text: "b" });
+    expect((await sendAs(fresh)).json.code).toBe("send_suspended");
+    expect((await v1("GET", "/api/auth/status", fresh)).json.authentication.send_suspended).toBe(true);
+    // Suspended after the request, before the replacement's first use: still carried.
+    const b = await migratedAccount({ email: "other@example.com", local: "other" });
+    memoryOutbox.length = 0;
+    await recover(b.address, "other@example.com");
+    const freshB = tokenIn(memoryOutbox[0]!.text)!;
+    await env.DB.prepare("UPDATE tokens SET send_suspended_at = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(b.tokenId).run();
+    expect((await sendAs(freshB)).json.code).toBe("send_suspended");
+  });
+
   it("keeps only the newest pending replacement", async () => {
     const a = await migratedAccount({ email: "owner@example.com" });
     await recover(a.address, "owner@example.com");

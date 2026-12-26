@@ -57,13 +57,13 @@ async function reissue(c: Context<AppEnv>, address: string, email: string): Prom
   const db = c.env.DB;
   const old = await db
     .prepare(
-      "SELECT i.id AS inbox_id, t.id AS token_id, t.owner_id, t.profile, t.send_quota_daily, t.v1_plan, t.label FROM inboxes i " +
+      "SELECT i.id AS inbox_id, t.id AS token_id, t.owner_id, t.profile, t.send_quota_daily, t.v1_plan, t.label, t.send_suspended_at FROM inboxes i " +
         "JOIN owners o ON o.id = i.owner_id JOIN tokens t ON t.id = i.assigned_token " +
         // Only a verified (never an unclaimed, Stage A) owner's address.
         "WHERE i.address = ? AND o.email = ? AND o.tier = 'verified' AND i.origin = 'v1' AND i.keep = 1 AND i.deleted_at IS NULL AND t.revoked_at IS NULL",
     )
     .bind(address, email)
-    .first<{ inbox_id: string; token_id: string; owner_id: string; profile: string; send_quota_daily: number | null; v1_plan: string | null; label: string | null }>();
+    .first<{ inbox_id: string; token_id: string; owner_id: string; profile: string; send_quota_daily: number | null; v1_plan: string | null; label: string | null; send_suspended_at: string | null }>();
   if (!old) return track(c.env, "v1_recover", { result: "no_match" });
   // A recovery email on a ShellMail or special-use domain is never mailed: it could be another agent's inbox.
   if (ownerEmailProblem(email, c.env)) return track(c.env, "v1_recover", { result: "reserved_email" });
@@ -76,10 +76,12 @@ async function reissue(c: Context<AppEnv>, address: string, email: string): Prom
     db.prepare("UPDATE tokens SET revoked_at = ?1, v2_changed_at = ?1 WHERE replaces_token_id = ?2 AND revoked_at IS NULL").bind(now, old.token_id),
     db
       .prepare(
-        "INSERT INTO tokens (id, owner_id, token_hash, hash_scheme, profile, send_quota_daily, v1_plan, label, created_at, replaces_token_id, v2_changed_at) " +
-          "VALUES (?1, ?2, ?3, 'sha256', ?4, ?5, ?6, ?7, ?8, ?9, ?8)",
+        // A sending suspension goes with the address: recovering it is no way out of one. (A suspension set
+        // after this is carried when the replacement takes over, in src/policy.ts.)
+        "INSERT INTO tokens (id, owner_id, token_hash, hash_scheme, profile, send_quota_daily, v1_plan, label, created_at, replaces_token_id, v2_changed_at, send_suspended_at) " +
+          "VALUES (?1, ?2, ?3, 'sha256', ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?10)",
       )
-      .bind(tokenId, old.owner_id, await sha256Hex(token), old.profile, old.send_quota_daily, old.v1_plan, old.label, now, old.token_id),
+      .bind(tokenId, old.owner_id, await sha256Hex(token), old.profile, old.send_quota_daily, old.v1_plan, old.label, now, old.token_id, old.send_suspended_at),
   ]);
   await audit(db, { ownerId: old.owner_id, tokenId, action: "v1.recover", target: old.inbox_id, result: "ok", detail: { replaces: old.token_id } });
   await mailer.send({
