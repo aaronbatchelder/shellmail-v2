@@ -102,3 +102,15 @@ describe("I-2: the agent can't approve itself", () => {
     expect(verify.mock.calls.at(-1)![1]).toBe("phone");
   });
 });
+
+describe("I-3: the demo can't spend the owner-mail budget", () => {
+  it("P3: 80 demo sends leave signup working", async () => {
+    for (let i = 0; i < 80; i++) {
+      const s = (await start({}, { ip: `10.${i}.0.1` })).json;
+      expect((await call("POST", "/v2/demo/send", { token: s.demo.agent_token })).status).toBe(202);
+    }
+    expect(memoryOutbox).toHaveLength(0);
+    const r = await call("POST", "/v2/owners", { body: { email: "realuser@example.com" } });
+    expect(r.status).toBe(202);
+  });
+});

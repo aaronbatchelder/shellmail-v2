@@ -28,9 +28,8 @@ import {
   placeholderEmail,
   tryDomain,
 } from "../start";
-import { getMailer } from "../mailer";
+import { writeDemoMessage } from "../inbound/handler";
 import { agentOf } from "./inboxes";
-import { takeMailBudget } from "./owners";
 
 const START_PER_HOUR = 3;
 const START_PER_DAY = 10;
@@ -206,8 +205,8 @@ export async function pollSession(c: Context<AppEnv>) {
   }
 }
 
-// Mails a code from the demo sender to the session's demo inbox: the one mail a demo inbox accepts. Once per
-// session, and counted in the owner-mail budget like every other mail we send.
+// Puts a code from the demo sender into the session's demo inbox, once per session. No mail is sent, so it
+// never spends the owner-mail budget (src/inbound/handler.ts writeDemoMessage).
 export async function sendDemo(c: Context<AppEnv>) {
   const p = agentOf(c);
   const domain = tryDomain(c.env);
@@ -229,30 +228,16 @@ export async function sendDemo(c: Context<AppEnv>) {
     console.error("demo_sender_misconfigured");
     throw new ApiError(503, "demo_unavailable", "This server cannot send demo mail right now.", "Ask whoever runs it to set DEMO_FROM to an address other than MAIL_FROM.");
   }
-  let mailer;
-  try {
-    mailer = getMailer(c.env);
-  } catch (error) {
-    track(c.env, "owner_code_email", { purpose: "demo", result: "misconfigured" });
-    throw error;
-  }
-  await takeMailBudget(c);
   const claimed = await c.env.DB.prepare("UPDATE start_sessions SET demo_sent_at = ? WHERE id = ? AND demo_sent_at IS NULL").bind(now, row.id).run();
   if (!claimed.meta.changes) throw alreadySent();
+  let written = false;
   try {
-    await mailer.send({
-      to: row.address,
-      from: `ShellMail Demo <${demoSender(c.env)}>`,
-      subject: "Your ShellMail demo code",
-      text: `Your ShellMail demo verification code is ${randomCode6()}. It shows that your agent's inbox receives mail and reads codes.`,
-    });
-  } catch (error) {
-    track(c.env, "owner_code_email", { purpose: "demo", result: "failed" });
-    // Not sent, so it may be tried again.
-    await c.env.DB.prepare("UPDATE start_sessions SET demo_sent_at = NULL WHERE id = ? AND demo_sent_at = ?").bind(row.id, now).run();
-    throw error;
+    written = await writeDemoMessage(c.env, { id: row.inbox_id, ownerId: p.ownerId }, demoSender(c.env), randomCode6());
+  } finally {
+    // Not written, so it may be tried again.
+    if (!written) await c.env.DB.prepare("UPDATE start_sessions SET demo_sent_at = NULL WHERE id = ? AND demo_sent_at = ?").bind(row.id, now).run();
   }
-  track(c.env, "owner_code_email", { purpose: "demo", result: "sent" });
+  if (!written) throw new ApiError(409, "demo_inbox_full", "The demo inbox already holds as many messages as it can.", `Call wait_for_code on ${row.inbox_id}.`);
   funnel(c.env, "demo_code_sent", row.client);
   c.set("auditTarget", row.inbox_id);
   return c.json(

@@ -131,7 +131,7 @@ const stateOfA = async () => {
     env.DB.prepare(`SELECT settings_json, owner_key_hash FROM owners WHERE id = ${owner}`),
     env.DB.prepare(`SELECT id, revoked_at FROM tokens WHERE owner_id = ${owner} ORDER BY id`),
     env.DB.prepare(`SELECT id, deleted_at FROM inboxes WHERE owner_id = ${owner} ORDER BY id`),
-    env.DB.prepare("SELECT id FROM messages ORDER BY id"),
+    env.DB.prepare(`SELECT id FROM messages WHERE inbox_id IN (SELECT id FROM inboxes WHERE owner_id = ${owner}) ORDER BY id`),
   ]);
   return rows.map((r) => r.results);
 };

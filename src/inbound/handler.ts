@@ -172,6 +172,34 @@ async function store(
   await db.batch(stmts);
 }
 
+// POST /v2/demo/send: the demo message is written into the demo inbox through the same store() as inbound
+// mail, so no real mail is sent. Its sender is ours by construction, marked verified-demo. Returns false if
+// the inbox already holds its MAX_DEMO_MESSAGES.
+export async function writeDemoMessage(env: Env, inbox: { id: string; ownerId: string }, from: string, code: string): Promise<boolean> {
+  const held = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE inbox_id = ?").bind(inbox.id).first<number>("n");
+  if ((held ?? 0) >= MAX_DEMO_MESSAGES) return false;
+  const subject = "Your ShellMail demo code";
+  const text = `Your ShellMail demo verification code is ${code}. It shows that your agent's inbox receives mail and reads codes.`;
+  const summary: Summary = {
+    fromAddress: from,
+    fromName: "ShellMail Demo",
+    subject,
+    messageId: `<${newId("em")}@shellmail-demo>`,
+    inReplyTo: null,
+    senderDomain: domainOf(from),
+    verified: true,
+    auth: { source: "verified-demo" },
+    flags: [],
+    codes: extractCodes(subject, text),
+    links: { kept: [], ignored: [] },
+  };
+  const messageId = newId("em");
+  await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: nowIso(), size: text.length, r2Key: null }, summary);
+  await audit(env.DB, { ownerId: inbox.ownerId, action: "email.received", target: messageId, result: "ok", detail: { sender_site: senderSite(summary.senderDomain), sender_verified: true, flags: [], demo: true } });
+  track(env, "email_received", { outcome: "stored", verified: true, unparsed: false, flagged: false, synthetic: false });
+  return true;
+}
+
 // Parses and summarizes, failing closed: mail we can't process is kept as unparsed with nothing extracted.
 async function summarizeOrFailClosed(raw: ArrayBuffer, recipient: string, receivedAt: Date, forDomain: string | null, env: Env, ids: { message_id: string; inbox_id: string }): Promise<Summary> {
   const failClosed = (event: string, error: unknown) => {

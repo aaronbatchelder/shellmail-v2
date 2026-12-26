@@ -22,26 +22,32 @@ async function demo() {
 }
 
 describe("POST /v2/demo/send", () => {
-  it("mails a code from the demo sender to the demo inbox, once per session", async () => {
+  it("writes a code from the demo sender straight into the demo inbox, once per session, sending no mail", async () => {
     const d = await demo();
     const r = await call("POST", "/v2/demo/send", { token: d.token });
     expect(r.status).toBe(202);
     expect(r.json).toMatchObject({ status: "sent", inbox_id: d.inbox });
-    expect(memoryOutbox).toHaveLength(1);
-    expect(memoryOutbox[0]).toMatchObject({ to: d.address, from: `ShellMail Demo <${DEMO}>` });
-    expect(memoryOutbox[0]!.text).toMatch(/\b\d{6}\b/);
-    expect(await count("rate_events WHERE key = 'owner-mail'")).toBe(1);
+    expect(memoryOutbox).toHaveLength(0);
+    expect(await count("rate_events WHERE key = 'owner-mail'")).toBe(0);
+    const code = await call("GET", `/v2/inboxes/${d.inbox}/code?wait=0`, { token: d.token });
+    expect(code.status).toBe(200);
+    expect(code.json).toMatchObject({ from: DEMO, sender_verified: true, code: expect.stringMatching(/^\d{6}$/) });
+    expect(code.json.sender_check).toContain(`passed: verified sender on ${env.DOMAIN}`);
+    const row = await env.DB.prepare("SELECT auth_json, r2_key, body_retained FROM messages").first<any>();
+    expect(JSON.parse(row.auth_json)).toEqual({ source: "verified-demo" });
+    expect([row.r2_key, row.body_retained]).toEqual([null, 0]);
+    expect(await objects(d.inbox)).toBe(0);
     const again = await call("POST", "/v2/demo/send", { token: d.token });
     expect([again.status, again.json.error]).toEqual([429, "demo_already_sent"]);
-    expect(memoryOutbox).toHaveLength(1);
+    expect(await count("messages")).toBe(1);
   });
 
-  it("spends the owner-mail budget, and can be tried again when the budget refused it", async () => {
+  it("does not write past the demo inbox's 3 messages", async () => {
     const d = await demo();
-    const busy = await call("POST", "/v2/demo/send", { token: d.token, env: { OWNER_MAIL_DAILY_CAP: "0" } });
-    expect([busy.status, busy.json.error]).toEqual([503, "mailer_busy"]);
-    expect(memoryOutbox).toHaveLength(0);
-    expect((await call("POST", "/v2/demo/send", { token: d.token })).status).toBe(202);
+    for (let i = 0; i < 3; i++) await deliver(demoMail(d.address, `22222${i}`));
+    const r = await call("POST", "/v2/demo/send", { token: d.token });
+    expect([r.status, r.json.error]).toEqual([409, "demo_inbox_full"]);
+    expect(await count("messages")).toBe(3);
   });
 
   it("is a 404 for a token without a demo inbox", async () => {
@@ -61,7 +67,8 @@ describe("POST /v2/demo/send", () => {
     const d = await demo();
     await call("POST", "/v2/demo/send", { token: d.token });
     expect(m.of("start_funnel")).toContainEqual(["demo_code_sent", "none"]);
-    expect(m.of("owner_code_email")).toEqual([["demo", "sent"]]);
+    expect(m.of("owner_code_email")).toEqual([]);
+    expect(m.of("email_received")).toEqual([["stored", "true", "false", "false", "false"]]);
   });
 });
 
@@ -142,17 +149,6 @@ describe("metrics for the demo", () => {
   });
 });
 
-describe("the demo code mail itself", () => {
-  it("is read by the extractor when delivered back to the inbox", async () => {
-    const d = await demo();
-    await call("POST", "/v2/demo/send", { token: d.token });
-    const sent = memoryOutbox.at(-1)!;
-    const code = /\b(\d{6})\b/.exec(sent.text)![1];
-    await deliver({ from: DEMO, to: d.address, subject: sent.subject, text: sent.text, auth: pass(env.DOMAIN) });
-    expect((await call("GET", `/v2/inboxes/${d.inbox}/code?wait=0`, { token: d.token })).json.code).toBe(code);
-  });
-});
-
 describe("demo rules fail safe", () => {
   it("keep applying to an approved demo inbox after TRY_DOMAIN is unset", async () => {
     const { session, link } = await startAndLink("h@example.com");
@@ -172,7 +168,7 @@ describe("demo rules fail safe", () => {
     expect(rejected).toBe(REJECTED);
   });
 
-  it("refuse to send demo mail as the owner-code sender, and never accept that sender", async () => {
+  it("refuse to write demo mail as the owner-code sender", async () => {
     const d = await demo();
     const same = { DEMO_FROM: `noreply@${env.DOMAIN}` };
     const r = await call("POST", "/v2/demo/send", { token: d.token, env: same });
