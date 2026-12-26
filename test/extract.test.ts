@@ -414,7 +414,6 @@ describe("review findings: links", () => {
     ["https://legalzoom.com/verify", "legalzoom.com"],
     ["https://privacy.com/activate", "privacy.com"],
     ["https://acme.com/verify?t=xTermsCookieLegal", "acme.com"],
-    ["https://acme.com/verify?ref=unsubscribe", "acme.com"],
   ])("8: boilerplate words outside the path don't count: %s", (url, site) => {
     expect(extractLinks([url], "", site).kept.map((l) => l.url)).toEqual([url]);
   });
@@ -589,6 +588,37 @@ describe("review 3: a stated 2-2-2 code that looks like a date", () => {
     const start = Date.now();
     maskDecoys("code is 12-12-12 ".repeat(123_362));
     maskDecoys(`code${" ".repeat(2_097_152)}12-12-12`);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
+describe("review 4: unsubscribe in a query or a subdomain", () => {
+  it.each([
+    "https://acme.com/l?a=unsubscribe",
+    "https://acme.com/l?unsubscribe=1",
+    "https://acme.com/l?t=9&action=email_unsubscribe",
+    "https://unsubscribe.acme.com/x",
+    "https://mail-unsubscribe.eu.acme.com/x",
+  ])("ignores %s", (url) => {
+    expect(extractLinks([url], "", "acme.com").ignored.map((l) => l.reason)).toEqual(["boilerplate"]);
+  });
+
+  it.each([
+    ["https://unsubscribe.com/verify", "unsubscribe.com"],
+    ["https://app.unsubscribe.co.uk/verify", "unsubscribe.co.uk"],
+    ["https://acme.com/verify?t=QmunsubscribeZ", "acme.com"],
+    ["https://legal.acme.com/verify", "acme.com"],
+  ])("keeps %s", (url, site) => {
+    expect(extractLinks([url], "", site).kept.map((l) => l.url)).toEqual([url]);
+  });
+
+  it.each([
+    ["many parameters", `https://acme.com/?${"a=b&".repeat(524_288)}`],
+    ["many labels", `https://${"a.".repeat(1_048_576)}acme.com/`],
+    ["one long value", `https://acme.com/?a=${"unsubscribe".repeat(190_650)}`],
+  ])("handles 2 MB quickly: %s", (_name, url) => {
+    const start = Date.now();
+    extractLinks([url], "", "acme.com");
     expect(Date.now() - start).toBeLessThan(3000);
   });
 });
