@@ -67,10 +67,24 @@ describe("scrubEvent", () => {
     const text = JSON.stringify(out);
     for (const s of FORBIDDEN) expect(text).not.toContain(s);
     expect(out).toMatchObject({
-      transaction: "GET /v2/inboxes/:id/code",
+      transaction: "GET /v2/inboxes/:param/code",
       exception: { values: [{ type: "Error", value: "boom for <email> in :id", stacktrace: { frames: [{ filename: "index.js", function: "f", lineno: 1 }] } }] },
-      request: { method: "GET", url: "https://shellmail.test/v2/inboxes/:id/code" },
+      request: { method: "GET", url: "https://shellmail.test/v2/inboxes/:param/code" },
     });
+  });
+});
+
+describe("route templates", () => {
+  it("replaces every path segment that is not part of a route with :param, addresses included", () => {
+    const out = scrubEvent({
+      transaction: "GET /v2/inboxes/owner@example.com/code",
+      request: { method: "GET", url: "https://shellmail.test/v2/inboxes/owner%40example.com/emails/482913/x_evil?y=1" },
+    } as unknown as Sentry.ErrorEvent);
+    expect(out.transaction).toBe("GET /v2/inboxes/:param/code");
+    expect(out.request!.url).toBe("https://shellmail.test/v2/inboxes/:param/emails/:param/:param");
+    const unknownRoute = scrubEvent({ transaction: "POST /acme.com/owner@example.com", request: { url: "not a url owner@example.com" } } as unknown as Sentry.ErrorEvent);
+    expect(unknownRoute.transaction).toBe("POST /:param/:param");
+    expect(JSON.stringify(unknownRoute)).not.toMatch(/acme|example|owner@/);
   });
 });
 

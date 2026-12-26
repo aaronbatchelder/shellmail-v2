@@ -1,12 +1,14 @@
 // src/sentry.ts
 // Error reports to Sentry, off unless SENTRY_DSN is set. A report keeps only: error type, a scrubbed
-// message (scrubText), stack frames (file, function, line, column), mechanism, request method and path with
-// ids replaced, transaction name with ids replaced, SDK, release and environment. Headers (Authorization),
+// message (scrubText), stack frames (file, function, line, column), mechanism, request method and origin and
+// path, and the transaction name, with every non-route path segment replaced by :param, SDK, release and
+// environment. Headers (Authorization),
 // cookies, bodies, query strings, user, IP, tags, extras, contexts, breadcrumbs and local variables are all
 // dropped, whatever the SDK collected. captureMessage is called only with constant names.
 import * as Sentry from "@sentry/cloudflare";
 import type { CloudflareOptions, Event, Exception, StackFrame } from "@sentry/cloudflare";
 import type { Env } from "./env";
+import { ROUTES } from "./policy";
 import { VERSION } from "./version";
 
 const MAX_TEXT = 200;
@@ -23,7 +25,31 @@ export function scrubText(s: string): string {
     .slice(0, MAX_TEXT);
 }
 
-const template = (s: string) => s.replace(ID, ":id");
+// The fixed words of our routes ("v2", "inboxes", "code", ...). Any other path segment (an id, an address,
+// a code someone pasted) becomes :param, so a path can only ever read as a route pattern.
+const ROUTE_WORDS = new Set(Object.keys(ROUTES).flatMap((k) => k.split(" ")[1]!.split("/").filter((w) => w && !w.startsWith(":"))));
+
+const templatePath = (path: string) =>
+  path
+    .split("/")
+    .map((seg) => (seg === "" || ROUTE_WORDS.has(seg) ? seg : ":param"))
+    .join("/");
+
+// "GET /v2/inboxes/x/code" -> "GET /v2/inboxes/:param/code". Anything not shaped like that is dropped.
+function templateTransaction(t: string): string | undefined {
+  const m = /^([A-Z]{1,10}) (\/\S*)$/.exec(t);
+  return m ? scrubText(`${m[1]} ${templatePath(m[2]!.split(/[?#]/)[0]!)}`) : undefined;
+}
+
+// Origin and templated path; never the query string or fragment. An unparseable URL is dropped.
+function templateUrl(u: string): string | undefined {
+  try {
+    const url = new URL(u);
+    return `${url.origin}${templatePath(url.pathname)}`;
+  } catch {
+    return undefined;
+  }
+}
 
 const frame = (f: StackFrame): StackFrame => ({ filename: f.filename, function: f.function, lineno: f.lineno, colno: f.colno, in_app: f.in_app });
 
@@ -45,10 +71,10 @@ export function scrubEvent<T extends Event>(event: T): T {
     release: event.release,
     environment: event.environment,
     sdk: event.sdk,
-    transaction: event.transaction === undefined ? undefined : template(event.transaction),
+    transaction: event.transaction === undefined ? undefined : templateTransaction(event.transaction),
     message: event.message === undefined ? undefined : scrubText(event.message),
     exception: event.exception && { values: event.exception.values?.map(exception) },
-    request: event.request && { method: event.request.method, url: url === undefined ? undefined : template(url.split(/[?#]/)[0]!) },
+    request: event.request && { method: event.request.method, url: url === undefined ? undefined : templateUrl(url) },
   };
   return clean as T;
 }
