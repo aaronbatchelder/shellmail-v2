@@ -1,6 +1,7 @@
 // src/api/owner-admin.ts
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
+import { INBOX_ID } from "./inboxes";
 import { newId, newSecret, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
 import { readBody } from "../lib/http";
@@ -97,10 +98,10 @@ export async function listOwnerInboxes(c: Context<AppEnv>) {
 
 // Expired inboxes that are not yet purged can be deleted too.
 export async function deleteOwnerInbox(c: Context<AppEnv>) {
-  const row = await c.env.DB
-    .prepare("SELECT id FROM inboxes WHERE id = ? AND owner_id = ? AND deleted_at IS NULL")
-    .bind(c.req.param("id"), ownerId(c))
-    .first<{ id: string }>();
+  const id = c.req.param("id")!;
+  const row = INBOX_ID.test(id)
+    ? await c.env.DB.prepare("SELECT id FROM inboxes WHERE id = ? AND owner_id = ? AND deleted_at IS NULL").bind(id, ownerId(c)).first<{ id: string }>()
+    : null;
   if (!row) throw new ApiError(404, "not_found", "No inbox with that id.", "List inboxes with GET /v2/owner/inboxes.");
   await purgeInbox(c.env, row.id);
   return c.json({ deleted: true });

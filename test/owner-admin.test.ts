@@ -227,6 +227,14 @@ describe("owner inboxes", () => {
     expect(entries).toContainEqual(expect.objectContaining({ action: "DELETE /v2/owner/inboxes/:id", target: inbox.inbox_id, result: "ok" }));
   });
 
+  it("answers 404 for a malformed id without looking it up", async () => {
+    const { owner_key } = await signup();
+    // A row under such an id shows that the form is what refuses it.
+    await env.DB.prepare("INSERT INTO inboxes (id, owner_id, address, created_at) SELECT 'ibx_bad', id, 'bad@shellmail.test', '2026-01-01' FROM owners").run();
+    const r = await call("DELETE", "/v2/owner/inboxes/ibx_bad", { token: owner_key });
+    expect([r.status, r.json.error]).toEqual([404, "not_found"]);
+  });
+
   it("answers 404 for another owner's inbox and leaves it alone", async () => {
     const a = await signup("a@example.com");
     const b = await signup("b@example.com");

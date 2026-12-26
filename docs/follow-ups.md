@@ -19,6 +19,7 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - Duplicate delivery of an already-accepted message creates a second row. If deduping: scope to inbox + Message-ID, never match a missing id, and only drop when the stored row has the same sender_domain and sender_verified (so a forged pre-send with the expected Message-ID can't suppress the real mail).
 - Plus-addressing (`name+tag@`) is not supported; addresses are matched exactly. Generated addresses must stay lowercase without `+`. Keep Email Routing subaddressing disabled, or strip the tag only after an exact match fails.
 - Task 16: confirm a thrown email handler yields a temporary 4xx in practice.
+- Keep inboxes: evict oldest messages beyond a cap (phase 2, migrated v1 addresses).
 
 ## Domains and listing
 - `tldts` bundles the Public Suffix List; upgrade it routinely so new suffixes are covered.

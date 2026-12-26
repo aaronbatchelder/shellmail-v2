@@ -20,7 +20,7 @@ export interface InboxRow {
   created_at: string;
 }
 
-const INBOX_ID = /^ibx_[a-z2-7]{16}$/;
+export const INBOX_ID = /^ibx_[a-z2-7]{16}$/;
 const INBOX_COLUMNS = "id, owner_id, address, for_domain, keep, expires_at, created_at";
 // The inboxes a token may see: its owner's, and created by or assigned to it. Binds: owner, token, token.
 const IN_SCOPE = "owner_id = ? AND (created_by_token = ? OR assigned_token = ?) AND deleted_at IS NULL";

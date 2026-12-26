@@ -15,9 +15,11 @@ import { cleanHtml, cleanText } from "./hidden-text";
 import { parseEmail, type ParsedEmail } from "./parse";
 
 export const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
-// Bounds on what one inbox can be made to hold. Soft: deliveries running at the same time may go slightly over.
+// Total held by an inbox that expires; more is refused for good. Keep inboxes have no total.
 export const MAX_INBOX_MESSAGES = 500;
-export const MAX_INBOX_MESSAGES_PER_HOUR = 100;
+// Unverified mail only, so a flood can't hold back mail from a real sender; more is deferred.
+// Both are soft: deliveries running at the same time may go slightly over.
+export const MAX_UNVERIFIED_PER_HOUR = 100;
 // Bounds on what one message can write to D1.
 const MAX_SUBJECT_CHARS = 300;
 const MAX_FROM_NAME_CHARS = 120;
@@ -31,6 +33,7 @@ interface InboxRow {
   id: string;
   owner_id: string;
   for_domain: string | null;
+  expires_at: string | null;
   settings_json: string | null;
 }
 
@@ -161,12 +164,16 @@ async function purgeIfGone(env: Env, inboxId: string, messageId: string): Promis
   }
 }
 
+class InboxBusy extends Error {
+  override name = "InboxBusy";
+}
+
 // setReject is a permanent (5xx) refusal, used only for mail we will never accept. A transient failure
-// (D1 or R2 down) is thrown, so Cloudflare answers with a temporary 4xx and the sender retries.
+// (D1 or R2 down, or a busy inbox) is thrown, so Cloudflare answers with a temporary 4xx and the sender retries.
 export async function handleEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
   const address = message.to.trim().toLowerCase();
   const recipientDomain = domainOf(address);
-  const reject = (reason: "unknown_address" | "too_large" | "inbox_full" | "inbox_rate") => {
+  const reject = (reason: "unknown_address" | "too_large" | "inbox_full") => {
     console.warn("email_rejected", JSON.stringify({ recipient_domain: recipientDomain, reason }));
     message.setReject(REJECT_MESSAGE);
   };
@@ -177,28 +184,34 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     const now = nowIso();
     const inbox = await env.DB
       .prepare(
-        "SELECT i.id, i.owner_id, i.for_domain, o.settings_json FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
+        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, o.settings_json FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
           "WHERE i.address = ? AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)",
       )
       .bind(address, now)
       .first<InboxRow>();
     if (!inbox) return reject("unknown_address");
     if (message.rawSize > MAX_MESSAGE_BYTES) return reject("too_large");
-    // Both counts from the (inbox_id, received_at) index.
-    const held = await env.DB
-      .prepare("SELECT COUNT(*) AS total, COUNT(CASE WHEN received_at > ? THEN 1 END) AS recent FROM messages WHERE inbox_id = ?")
-      .bind(new Date(Date.now() - HOUR).toISOString(), inbox.id)
-      .first<{ total: number; recent: number }>();
-    if (held!.total >= MAX_INBOX_MESSAGES) return reject("inbox_full");
-    if (held!.recent >= MAX_INBOX_MESSAGES_PER_HOUR) return reject("inbox_rate");
+    if (inbox.expires_at !== null) {
+      const held = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE inbox_id = ?").bind(inbox.id).first<number>("n");
+      if (held! >= MAX_INBOX_MESSAGES) return reject("inbox_full");
+    }
 
     const raw = await new Response(message.raw).arrayBuffer();
+    const summary = await summarizeOrFailClosed(raw, inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
+    // Needs the summary to know the sender, so it comes before anything is written.
+    if (!summary.verified) {
+      const recent = await env.DB
+        .prepare("SELECT COUNT(*) AS n FROM messages WHERE inbox_id = ? AND sender_verified = 0 AND received_at > ?")
+        .bind(inbox.id, new Date(Date.now() - HOUR).toISOString())
+        .first<number>("n");
+      // Thrown, not rejected: the sender is told to try again later.
+      if (recent! >= MAX_UNVERIFIED_PER_HOUR) throw new InboxBusy();
+    }
     // An owner who discards bodies never has one written; extraction works from memory.
     if (!readSettings(inbox.settings_json).discard_bodies) {
       r2Key = `${inbox.id}/${messageId}.eml`;
       await env.MAIL.put(r2Key, raw);
     }
-    const summary = await summarizeOrFailClosed(raw, inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
     await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, summary);
     storedIn = inbox.id;
     await audit(env.DB, {
@@ -210,7 +223,8 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       detail: { sender_site: senderSite(summary.senderDomain), sender_verified: summary.verified, flags: summary.flags },
     });
   } catch (error) {
-    console.error("email_store_failed", JSON.stringify({ message_id: messageId, recipient_domain: recipientDomain, error: errorName(error) }));
+    const event = error instanceof InboxBusy ? "email_deferred" : "email_store_failed";
+    console.error(event, JSON.stringify({ message_id: messageId, recipient_domain: recipientDomain, error: errorName(error) }));
     if (r2Key) {
       try {
         await env.MAIL.delete(r2Key);
