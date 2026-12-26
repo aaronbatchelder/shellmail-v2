@@ -1,6 +1,6 @@
 // test/owners.test.ts
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryOutbox } from "../src/mailer";
 import { call, signup } from "./helpers";
 
@@ -89,5 +89,23 @@ describe("existing owners and recovery", () => {
     const r = await call("POST", "/v2/owners/recover", { body: { email: "ghost@example.com" } });
     expect(r.status).toBe(202);
     expect(memoryOutbox.length).toBe(0);
+  });
+});
+
+describe("intended_use", () => {
+  it("is kept on the owner row and appears in no audit row or log line", async () => {
+    const lines: string[] = [];
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation((...args) => void lines.push(JSON.stringify(args))),
+    );
+    await call("POST", "/v2/owners", { body: { email: "iu@example.com" } });
+    await call("POST", "/v2/owners/verify", { body: { email: "iu@example.com", code: lastCode(), intended_use: "sending" } });
+    spies.forEach((s) => s.mockRestore());
+
+    expect((await env.DB.prepare("SELECT intended_use FROM owners").first<any>()).intended_use).toBe("sending");
+    const rows = (await env.DB.prepare("SELECT * FROM audit_log").all()).results;
+    expect(rows).toContainEqual(expect.objectContaining({ action: "owner.signup", detail_json: null }));
+    expect(JSON.stringify(rows)).not.toMatch(/sending|intended_use/);
+    expect(lines.join()).not.toMatch(/sending|intended_use/);
   });
 });

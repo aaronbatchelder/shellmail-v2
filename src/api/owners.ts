@@ -121,7 +121,7 @@ export async function verifyOwner(c: Context<AppEnv>) {
       .prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, label, created_at) VALUES (?, ?, ?, 'sandbox', 'default', ?)")
       .bind(tokenId, ownerId, await sha256Hex(agentToken), now),
   ]);
-  await audit(c.env.DB, { ownerId, action: "owner.signup", result: "ok", detail: { intended_use: intended } });
+  await audit(c.env.DB, { ownerId, action: "owner.signup", result: "ok" });
 
   const note =
     intended === "reading" || intended === "sending"
