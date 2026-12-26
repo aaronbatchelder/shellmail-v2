@@ -35,6 +35,7 @@ export function queries(ds) {
     funnelSignups: byClient("owner_signup", "blob3"),
     funnelFirstInbox: byClient("first_inbox", "blob2"),
     funnelFirstCode: byClient("first_code", "blob2"),
+    firstRun: `SELECT blob2 AS step, SUM(_sample_interval) AS n FROM ${ds} WHERE blob1 = 'start_funnel' AND ${WEEK} GROUP BY step FORMAT JSON`,
   };
 }
 
@@ -111,6 +112,15 @@ export function summarize(r, { env, profiles }) {
     lines.push(`  ${client}  ${steps.join(" -> ")}`);
   }
   if (!anyClient) lines.push("  none");
+
+  // Stage B's switch-on test (proposal 6.1) reads the expired share, over at least 4 weeks of these.
+  const fr = r.firstRun ?? [];
+  const step = (name) => countOf(fr, "step", name);
+  lines.push(
+    `First run (POST /v2/start): started ${step("start_created")} -> demo issued ${step("demo_issued")} -> demo code read ${step("demo_code_returned")} -> ` +
+      `link sent ${step("link_sent")} -> approved ${step("approved")}; denied ${step("denied")}, expired unapproved ${step("expired_unapproved")} ` +
+      `(${pct(step("expired_unapproved"), step("start_created"))} of started)`,
+  );
 
   if (profiles) {
     const sandbox = countOf(profiles, "profile", "sandbox");

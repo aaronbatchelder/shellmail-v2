@@ -20,6 +20,15 @@ const results = {
   funnelSignups: [{ client: "mcp", n: 3 }, { client: "none", n: 1 }],
   funnelFirstInbox: [{ client: "mcp", n: 2 }, { client: "cli", n: 1 }],
   funnelFirstCode: [{ client: "mcp", n: 1 }],
+  firstRun: [
+    { step: "start_created", n: 10 },
+    { step: "demo_issued", n: 9 },
+    { step: "demo_code_returned", n: 6 },
+    { step: "link_sent", n: 5 },
+    { step: "approved", n: 4 },
+    { step: "denied", n: 1 },
+    { step: "expired_unapproved", n: 3 },
+  ],
 };
 
 test("summarizes a week", () => {
@@ -41,6 +50,7 @@ test("summarizes a week", () => {
     "  mcp  3 -> 2 -> 1",
     "  cli  0 -> 1 -> 0",
     "  none  1 -> 0 -> 0",
+    "First run (POST /v2/start): started 10 -> demo issued 9 -> demo code read 6 -> link sent 5 -> approved 4; denied 1, expired unapproved 3 (30.0% of started)",
     "Tokens on the default profile (sandbox): 90.0% (9 of 10 active)",
   ]);
 });

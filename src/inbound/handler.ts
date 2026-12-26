@@ -9,7 +9,7 @@ import { nowIso } from "../lib/time";
 import { isSynthetic, track } from "../metrics";
 import { purgeInbox, queuePurge } from "../purge";
 import { readSettings } from "../settings";
-import { demoSender, isDemoInbox } from "../start";
+import { demoSenderAccepted, isDemoInbox } from "../start";
 import { readAuthResults, verifySender } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
 import { scanFlags } from "./flags";
@@ -248,7 +248,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     const summary = await summarizeOrFailClosed(raw, address, new Date(now), inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
     // These need the summary to know the sender, so they come after it and before anything is written.
     // A demo inbox takes only verified mail from our demo sender, so it is worth nothing to anyone else.
-    if (demo && !(summary.verified && summary.fromAddress?.toLowerCase() === demoSender(env))) return reject("sender");
+    if (demo && !(summary.verified && demoSenderAccepted(env, summary.fromAddress))) return reject("sender");
     if (!summary.verified) {
       if (inbox.expires_at !== null && held.unverified >= MAX_UNVERIFIED_HELD) return reject("inbox_full");
       if (held.unverified_recent >= MAX_UNVERIFIED_PER_HOUR) throw new InboxBusy();

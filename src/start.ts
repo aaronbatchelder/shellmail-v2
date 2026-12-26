@@ -64,9 +64,21 @@ export function demoSender(env: Env): string {
   return (env.DEMO_FROM?.trim() || `demo@${env.DOMAIN}`).toLowerCase();
 }
 
-// Mail to an inbox on TRY_DOMAIN, or owned by an unclaimed owner, follows the demo rules.
-export const isDemoInbox = (env: Env, address: string, tier: string | null | undefined) => {
-  const t = tryDomain(env);
-  const d = domainOf(address);
-  return tier !== "verified" || (t !== null && d !== null && hostMatches(d, t));
+// The address owner codes and sign-in links come from (MAIL_FROM may be "Name <address>").
+export function ownerSender(env: Env): string {
+  const from = env.MAIL_FROM?.trim();
+  const m = from ? /<([^<>\s]+)>\s*$/.exec(from) : null;
+  return (m?.[1] || from || `noreply@${env.DOMAIN}`).toLowerCase();
+}
+
+// Whether a verified From may write to a demo inbox: the demo sender only, and never the owner-code sender,
+// even if DEMO_FROM is set to it by mistake.
+export const demoSenderAccepted = (env: Env, from: string | null) => {
+  const f = from?.toLowerCase();
+  return f === demoSender(env) && f !== ownerSender(env);
 };
+
+// Demo rules apply to every inbox not on DOMAIN (only demo inboxes are elsewhere, so this holds even if
+// TRY_DOMAIN is later unset) and to every inbox of an owner who is not verified.
+export const isDemoInbox = (env: Env, address: string, tier: string | null | undefined) =>
+  tier !== "verified" || domainOf(address) !== env.DOMAIN.toLowerCase();

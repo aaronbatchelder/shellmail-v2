@@ -152,3 +152,31 @@ describe("the demo code mail itself", () => {
     expect((await call("GET", `/v2/inboxes/${d.inbox}/code?wait=0`, { token: d.token })).json.code).toBe(code);
   });
 });
+
+describe("demo rules fail safe", () => {
+  it("keep applying to an approved demo inbox after TRY_DOMAIN is unset", async () => {
+    const { session, link } = await startAndLink("h@example.com");
+    await approve(link);
+    const other = { from: "no-reply@acme.com", to: session.demo.address, subject: "Code", text: "Your code is 482913", auth: pass("acme.com") };
+    const { createExecutionContext, waitOnExecutionContext } = await import("cloudflare:test");
+    const worker = (await import("../src/index")).default;
+    let rejected: string | null = null;
+    const bytes = new TextEncoder().encode(rawEmail(other));
+    const message = {
+      from: other.from, to: other.to, headers: new Headers(), raw: new Response(bytes).body!, rawSize: bytes.byteLength,
+      setReject(r: string) { rejected = r; }, async forward() {}, async reply() {},
+    } as unknown as ForwardableEmailMessage;
+    const ctx = createExecutionContext();
+    await worker.email(message, { ...env, TRY_DOMAIN: undefined }, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(rejected).toBe(REJECTED);
+  });
+
+  it("refuse to send demo mail as the owner-code sender, and never accept that sender", async () => {
+    const d = await demo();
+    const same = { DEMO_FROM: `noreply@${env.DOMAIN}` };
+    const r = await call("POST", "/v2/demo/send", { token: d.token, env: same });
+    expect([r.status, r.json.error]).toEqual([503, "demo_unavailable"]);
+    expect(memoryOutbox).toHaveLength(0);
+  });
+});

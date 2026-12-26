@@ -23,6 +23,7 @@ import {
   demoSender,
   formatUserCode,
   newUserCode,
+  ownerSender,
   placeholderEmail,
   tryDomain,
 } from "../start";
@@ -211,6 +212,10 @@ export async function sendDemo(c: Context<AppEnv>) {
   if (!row) throw new ApiError(404, "not_found", "This token has no live demo inbox.", "Demo inboxes come from POST /v2/start and last an hour; start again for a new one.");
   const alreadySent = () => new ApiError(429, "demo_already_sent", "The demo code was already sent for this session.", `Call wait_for_code on ${row.inbox_id}.`);
   if (row.demo_sent_at) throw alreadySent();
+  if (demoSender(c.env) === ownerSender(c.env)) {
+    console.error("demo_sender_misconfigured");
+    throw new ApiError(503, "demo_unavailable", "This server cannot send demo mail right now.", "Ask whoever runs it to set DEMO_FROM to an address other than MAIL_FROM.");
+  }
   let mailer;
   try {
     mailer = getMailer(c.env);
