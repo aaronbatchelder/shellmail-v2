@@ -541,3 +541,28 @@ describe("held-out class B: code formats", () => {
     expect(Date.now() - start).toBeLessThan(3000);
   });
 });
+
+describe("review 2: capitalised non-verification words are not brand names", () => {
+  it.each([
+    "HTTP Status code is 50312",
+    "Error: Response Status Code: 50312",
+    "The HTTP Status Code is 50312",
+    "Your Exit Code is 50312",
+    "The Return code: 50312",
+    "Your Tax Code is 1257L",
+    "The Reason Code is 50312",
+    "Your Product code: 50312",
+    "Your Item code is 50312",
+    "The HTTP code is 50312",
+    "The Response code is 50312",
+  ])("takes nothing from %j", (body) => {
+    expect(extractCodes("", body)).toEqual([]);
+  });
+
+  it("handles 2 MB quickly", () => {
+    const start = Date.now();
+    maskDecoys("status ".repeat(299_594));
+    maskDecoys(`item${" ".repeat(2_097_152)}code`);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});

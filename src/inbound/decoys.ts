@@ -78,7 +78,7 @@ const DECOYS: { re: RegExp; only?: (match: string) => boolean }[] = [
   // Numbered steps
   { re: /\bsteps?(?![A-Za-z0-9])[ \t:#]{0,6}\d(?:[ ,]{1,3}\d){0,9}/gi },
   // Phrase ending in code
-  { re: /\b(?:zip|postal|promo|discount|coupon|error|area|qr|source|country|dress)[ \t-]{0,3}codes?\b/gi },
+  { re: /\b(?:zip|postal|promo|discount|coupon|error|area|qr|source|country|dress|status|response|exit|return|http|tax|reason|product|item)[ \t-]{0,3}codes?\b/gi },
   // Hash number
   { re: /(?<!\bcode[ \t:]{0,4})#[ \t]?\d[\d-]{0,30}/gi },
 ];
