@@ -5,7 +5,7 @@ import { createInbox, deleteInbox, listEmails, listInboxes, waitForCode } from "
 import { createToken, deleteOwnerInbox, listAudit, listOwnerInboxes, listTokens, rawEmail, revokeToken, updateSettings } from "./owner-admin";
 import { createOwner, recoverOwner, verifyOwner } from "./owners";
 import { decideLink, sendLink, showLink, showStart } from "./go";
-import { pollSession, startSession } from "./start";
+import { pollSession, sendDemo, startSession } from "./start";
 import { receiveTelemetry } from "./telemetry";
 
 export const app = createApp();
@@ -34,3 +34,4 @@ register(app, "DELETE /v2/inboxes/:id", deleteInbox);
 register(app, "GET /v2/inboxes/:id/code", withCodeMetrics(waitForCode));
 register(app, "GET /v2/inboxes/:id/emails", listEmails);
 register(app, "GET /v2/emails/:id/raw", rawEmail);
+register(app, "POST /v2/demo/send", sendDemo);

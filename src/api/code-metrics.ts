@@ -6,6 +6,7 @@ import type { Context, Handler } from "hono";
 import type { AppEnv } from "./app";
 import { CLIENT_HEADER, clientOf } from "../client";
 import { ApiError } from "../lib/errors";
+import { funnel } from "./start";
 import { clock } from "../lib/http";
 import { LATENCY_BUCKETS, WAIT_BUCKETS, bucket, isSynthetic, metricsEnabled, track, type Dims } from "../metrics";
 
@@ -65,6 +66,8 @@ export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Respons
           const body = await res.clone().json<{ code: string | null; received_at: string }>();
           record(body.code ? "code" : "link", waited, fetchedAt - Date.parse(body.received_at));
           if (ownerId === null) return;
+          // A demo code is the first run working, not a first real code: that is counted once the owner is verified.
+          if (p.kind === "agent" && p.tier !== "verified") return funnel(c.env, "demo_code_returned", c.req.header(CLIENT_HEADER) ?? null);
           const marked = await c.env.DB.prepare(MARK_FIRST_CODE).bind(new Date(fetchedAt).toISOString(), ownerId).run();
           if (marked.meta.changes === 1) track(c.env, "first_code", { client });
         })().catch(() => undefined),

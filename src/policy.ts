@@ -39,6 +39,7 @@ export const ROUTES: Record<string, RouteRule> = {
   "DELETE /v2/inboxes/:id": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   "GET /v2/inboxes/:id/code": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   "GET /v2/inboxes/:id/emails": { auth: "agent", minProfile: "sandbox", unclaimed: true },
+  "POST /v2/demo/send": { auth: "agent", minProfile: "sandbox", unclaimed: true },
 };
 
 export type Principal =

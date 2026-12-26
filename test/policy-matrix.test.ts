@@ -62,6 +62,8 @@ const MATRIX: Record<string, Row> = {
   "DELETE /v2/inboxes/:id": agentRoute(OK, GONE),
   "GET /v2/inboxes/:id/code": agentRoute(OK, GONE),
   "GET /v2/inboxes/:id/emails": agentRoute(OK, GONE),
+  // A verified owner's token has no demo inbox.
+  "POST /v2/demo/send": agentRoute(GONE, GONE),
 };
 
 const BODIES: Record<string, unknown> = {

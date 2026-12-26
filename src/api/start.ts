@@ -4,7 +4,7 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { CLIENT_HEADER, clientOf } from "../client";
-import { newId, newSecret, randomString, sha256Hex } from "../lib/crypto";
+import { newId, newSecret, randomCode6, randomString, sha256Hex } from "../lib/crypto";
 import { domainOf } from "../lib/domains";
 import { ApiError } from "../lib/errors";
 import { clampWait, clock, readBody } from "../lib/http";
@@ -26,7 +26,9 @@ import {
   placeholderEmail,
   tryDomain,
 } from "../start";
-import { normEmail } from "./owners";
+import { getMailer } from "../mailer";
+import { agentOf } from "./inboxes";
+import { normEmail, takeMailBudget } from "./owners";
 
 const START_PER_HOUR = 3;
 const START_PER_DAY = 10;
@@ -188,4 +190,55 @@ export async function pollSession(c: Context<AppEnv>) {
     await clock.sleep(Math.min(POLL_INTERVAL_S * 1000, deadline - now));
     s = (await lookup.first<SessionRow>()) ?? { ...s, status: "expired" };
   }
+}
+
+// Mails a code from the demo sender to the session's demo inbox: the one mail a demo inbox accepts. Once per
+// session, and counted in the owner-mail budget like every other mail we send.
+export async function sendDemo(c: Context<AppEnv>) {
+  const p = agentOf(c);
+  const domain = tryDomain(c.env);
+  const now = nowIso();
+  const row = domain
+    ? await c.env.DB
+        .prepare(
+          "SELECT s.id, s.client, s.demo_sent_at, i.id AS inbox_id, i.address FROM start_sessions s JOIN inboxes i ON i.created_by_token = s.token_id " +
+            "WHERE s.token_id = ? AND i.owner_id = ? AND i.deleted_at IS NULL AND i.expires_at > ? AND i.address LIKE '%@' || ? LIMIT 1",
+        )
+        // A host name has no LIKE wildcards in it (src/lib/domains.ts).
+        .bind(p.tokenId, p.ownerId, now, domain)
+        .first<{ id: string; client: string | null; demo_sent_at: string | null; inbox_id: string; address: string }>()
+    : null;
+  if (!row) throw new ApiError(404, "not_found", "This token has no live demo inbox.", "Demo inboxes come from POST /v2/start and last an hour; start again for a new one.");
+  const alreadySent = () => new ApiError(429, "demo_already_sent", "The demo code was already sent for this session.", `Call wait_for_code on ${row.inbox_id}.`);
+  if (row.demo_sent_at) throw alreadySent();
+  let mailer;
+  try {
+    mailer = getMailer(c.env);
+  } catch (error) {
+    track(c.env, "owner_code_email", { purpose: "demo", result: "misconfigured" });
+    throw error;
+  }
+  await takeMailBudget(c);
+  const claimed = await c.env.DB.prepare("UPDATE start_sessions SET demo_sent_at = ? WHERE id = ? AND demo_sent_at IS NULL").bind(now, row.id).run();
+  if (!claimed.meta.changes) throw alreadySent();
+  try {
+    await mailer.send({
+      to: row.address,
+      from: `ShellMail Demo <${demoSender(c.env)}>`,
+      subject: "Your ShellMail demo code",
+      text: `Your ShellMail demo verification code is ${randomCode6()}. It shows that your agent's inbox receives mail and reads codes.`,
+    });
+  } catch (error) {
+    track(c.env, "owner_code_email", { purpose: "demo", result: "failed" });
+    // Not sent, so it may be tried again.
+    await c.env.DB.prepare("UPDATE start_sessions SET demo_sent_at = NULL WHERE id = ? AND demo_sent_at = ?").bind(row.id, now).run();
+    throw error;
+  }
+  track(c.env, "owner_code_email", { purpose: "demo", result: "sent" });
+  funnel(c.env, "demo_code_sent", row.client);
+  c.set("auditTarget", row.inbox_id);
+  return c.json(
+    { status: "sent", inbox_id: row.inbox_id, next_step: `Call wait_for_code on ${row.inbox_id} (GET /v2/inboxes/${row.inbox_id}/code?wait=30). It arrives within seconds.` },
+    202,
+  );
 }
