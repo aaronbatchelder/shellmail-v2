@@ -1,5 +1,5 @@
 // src/inbound/auth-results.ts
-import { hostMatches, registrableHost } from "../lib/domains";
+import { hostMatches, signingDomain } from "../lib/domains";
 
 export interface AuthResults {
   trusted: boolean;
@@ -117,7 +117,7 @@ export function readAuthResults(headers: { key: string; value: string }[], trust
     const result = m[2]!.toLowerCase();
     if (method === "dkim" && result === "pass") {
       const d = property(words, "header.d");
-      const host = d ? registrableHost(d) : null;
+      const host = d ? signingDomain(d) : null;
       if (host) out.dkimPass.push(host);
     } else if (method === "spf") {
       out.spf = result;

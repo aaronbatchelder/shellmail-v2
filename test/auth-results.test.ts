@@ -231,7 +231,7 @@ describe("text injected into the trusted header", () => {
 });
 
 describe("public-suffix and malformed signers", () => {
-  it.each(["com", "co.uk", "github.io", "GitHub.io.", "acme..com", "-acme.com", "acme.com/x"])("rejects header.d=%s", (d) => {
+  it.each(["com", "co.uk", "Co.UK.", "acme..com", "-acme.com", "acme.com/x"])("rejects header.d=%s", (d) => {
     expect(readAuthResults(AR(`mx.test; dkim=pass header.d=${d}`, [d]), "mx.test").dkimPass).toEqual([]);
   });
 
@@ -250,5 +250,24 @@ describe("ambiguous From", () => {
     const p = await parse(rawEmail({ from: "c@acme.com", to: "x@shellmail.test", subject: "s", extraHeaders: ["From : <b@evil.com>"] }));
     expect(p.headers.filter((h) => h.key === "from")).toHaveLength(2);
     expect(p.fromAddress).toBe("");
+  });
+});
+
+// supabase.co is a suffix in the list's private section, and also a sender in its own right.
+describe("DKIM signing domains", () => {
+  const dkimOnly = (d: string) => `mx.test; dkim=pass header.d=${d}`;
+
+  it.each(["supabase.co", "github.io"])("accepts an exact pass from %s, which others register names under", async (d) => {
+    expect(await verdict(mail(dkimOnly(d), `user@${d}`))).toBe(true);
+  });
+
+  it.each(["co.uk", "com.au"])("rejects a signer that is a public suffix (%s)", async (d) => {
+    expect(await verdict(mail(dkimOnly(d), `user@${d}`))).toBe(false);
+    expect(await verdict(mail(dkimOnly(d), `user@bank.${d}`))).toBe(false);
+  });
+
+  it("rejects a signer that is not a host name", async () => {
+    expect(readAuthResults(AR(dkimOnly("192.168.0.1"), ["192.168.0.1"]), "mx.test").dkimPass).toEqual([]);
+    expect(readAuthResults(AR(dkimOnly("localhost"), ["localhost"]), "mx.test").dkimPass).toEqual([]);
   });
 });
