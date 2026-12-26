@@ -113,7 +113,7 @@ read -s CANARY_EMAIL && export CANARY_EMAIL   # a mailbox you control, used for 
       npx wrangler secret put HEARTBEAT_URL -c canary/wrangler.jsonc --env staging
       npx wrangler secret put FIXED_INBOX_ID -c canary/wrangler.jsonc --env staging     # not secret; no commit needed to rotate
       ```
-- [ ] **Canary API URL:** in `canary/wrangler.jsonc`, replace `<STAGING_API_URL>` in `env.staging.vars.API_BASE`
+- [x] **Canary API URL:** `env.staging.vars.API_BASE` is set to the staging Worker URL.
       with the staging Worker's URL (no trailing slash), and commit it.
 - [ ] **Deploy** (main Worker first):
       ```bash
