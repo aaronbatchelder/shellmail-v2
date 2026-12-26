@@ -52,6 +52,8 @@ export const EVENTS = {
   first_code: { client: CLIENTS },
   retention_run: { had_failures: BOOL },
   start_funnel: { step: FUNNEL_STEPS, client: CLIENTS },
+  // The /go pages: unknown codes or links past the global hourly cap (someone is guessing).
+  go_abuse: { kind: ["miss_flood"] },
   telemetry_report: {
     version: [...KNOWN_VERSIONS, "other"],
     inboxes: COUNT_BUCKETS,

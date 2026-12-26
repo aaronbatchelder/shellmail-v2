@@ -137,7 +137,7 @@ export const report = {
   error(error: unknown): void {
     Sentry.captureException(error);
   },
-  message(name: "mail_send_failed" | "mailer_misconfigured" | "retention_step_failed", tags?: { step: RetentionStep }): void {
+  message(name: "mail_send_failed" | "mailer_misconfigured" | "retention_step_failed" | "go_miss_flood", tags?: { step: RetentionStep }): void {
     Sentry.captureMessage(name, tags ? { level: "error", tags } : "error");
   },
 };

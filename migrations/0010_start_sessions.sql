@@ -21,7 +21,8 @@ CREATE TABLE start_sessions (
   expires_at TEXT NOT NULL,            -- created_at + 72 h
   approved_at TEXT,
   decision_id TEXT,                    -- nonce of the approve or deny that won, guarding its batch
-  demo_sent_at TEXT                    -- POST /v2/demo/send, once per session
+  demo_sent_at TEXT,                   -- POST /v2/demo/send, once per session
+  link_sent_at TEXT                    -- the first sign-in link; later ones may go only to the same email
 );
 CREATE INDEX idx_start_sessions_expiry ON start_sessions(expires_at);
 CREATE INDEX idx_start_sessions_token ON start_sessions(token_id);

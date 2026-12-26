@@ -166,7 +166,8 @@ describe("POST /go/:code sends a magic link", () => {
     const cap = { OWNER_MAIL_DAILY_CAP: "1" };
     const s = await session();
     expect((await page("POST", s.go, { email: "one@example.com" }, { env: cap })).status).toBe(200);
-    const r = await page("POST", s.go, { email: "two@example.com" }, { env: cap });
+    const other = await session({}, { ip: "203.0.113.77" });
+    const r = await page("POST", other.go, { email: "two@example.com" }, { env: cap });
     expect(r.status).toBe(503);
     expect(r.text).toContain("Try again in 24 hours.");
     expect(memoryOutbox.map((m) => m.to)).toEqual(["one@example.com"]);
@@ -243,7 +244,7 @@ describe("/go/link/:token approves or denies", () => {
     const r = await approve(linkPath("new@example.com"));
     expect(r.status).toBe(200);
     const p = await poll(s.json.session_secret);
-    expect(p.json).toEqual({ status: "approved", agent_token: s.json.demo.agent_token, profile: "sandbox" });
+    expect(p.json).toMatchObject({ status: "approved", agent_token: s.json.demo.agent_token, profile: "sandbox", approved_by: "n•••@example.com" });
     for (const text of [s.text, p.text]) expect(text).not.toMatch(/smo_/);
     // The token now has full Sandbox use: it may create inboxes on DOMAIN.
     const inbox = await call("POST", "/v2/inboxes", { token: p.json.agent_token, body: {} });
@@ -335,20 +336,21 @@ describe("/go/link/:token approves or denies", () => {
     expect((await approve(link)).status).toBe(404);
   });
 
-  it("an older link stops working once a newer one went to another email", async () => {
+  it("refuses a link to a second email once one was sent for the code", async () => {
     const { go, link } = await startAndLink("first@example.com");
-    await page("POST", go, { email: "second@example.com" });
-    expect((await approve(link)).status).toBe(404);
-    expect((await approve(linkPath("second@example.com"))).status).toBe(200);
-    expect(await env.DB.prepare("SELECT email FROM owners").first<string>("email")).toBe("second@example.com");
+    expect((await page("POST", go, { email: "second@example.com" })).status).toBe(409);
+    expect(memoryOutbox.map((m) => m.to)).toEqual(["first@example.com"]);
+    expect((await approve(link)).status).toBe(200);
+    expect(await env.DB.prepare("SELECT email FROM owners").first<string>("email")).toBe("first@example.com");
   });
 
   it("refuses the 11th attempt on one code in a day, decisions included", async () => {
-    const { go, link } = await startAndLink("h@example.com"); // 1
+    const { link } = await startAndLink("h@example.com"); // 1
     for (let i = 0; i < 4; i++) await page("POST", link, { action: "maybe" }); // 2-5
-    for (let i = 0; i < 4; i++) await page("POST", go, { email: `h${i}@example.com` }); // 6-9
-    expect((await page("POST", go, { email: "last@example.com" })).status).toBe(200); // 10
-    const r = await approve(linkPath("last@example.com")); // 11
+    // Five more, as if from other requests today.
+    await env.DB.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5) INSERT INTO rate_events (key, ts) SELECT 'go-code:' || (SELECT id FROM start_sessions), ? FROM n")
+      .bind(new Date().toISOString()).run();
+    const r = await approve(link); // 11
     expect(r.status).toBe(429);
     expect(await env.DB.prepare("SELECT status FROM start_sessions").first<string>("status")).toBe("pending");
   });

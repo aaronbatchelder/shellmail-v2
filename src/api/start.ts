@@ -22,6 +22,7 @@ import {
   cleanClient,
   demoSender,
   formatUserCode,
+  maskEmail,
   newUserCode,
   ownerSender,
   placeholderEmail,
@@ -147,6 +148,7 @@ interface SessionRow {
   expires_at: string;
   user_code: string;
   client: string | null;
+  email: string | null;
 }
 
 const sessionGone = (code: "session_expired" | "session_denied") =>
@@ -170,7 +172,7 @@ export async function pollSession(c: Context<AppEnv>) {
     throw new ApiError(400, "invalid_session_secret", "`session_secret` must be the value POST /v2/start returned.", "Send {\"session_secret\": \"sms_...\"}.");
   }
   const waitS = clampWait(typeof body.wait === "number" || typeof body.wait === "string" ? String(body.wait) : undefined, 0);
-  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
+  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client, email FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
   let s = await lookup.first<SessionRow>();
   if (!s) throw sessionGone("session_expired");
   await checkRate(c.env.DB, `poll:${s.id}`, POLLS_PER_MINUTE, 60_000);
@@ -178,7 +180,17 @@ export async function pollSession(c: Context<AppEnv>) {
   const started = clock.now();
   const deadline = started + waitS * 1000;
   for (;;) {
-    if (s.status === "approved") return c.json({ status: "approved", agent_token: await agentTokenFor(secret), profile: "sandbox" });
+    if (s.status === "approved") {
+      // Who approved, masked, so the agent can check with its human that it joined their account.
+      const by = s.email ? maskEmail(s.email) : null;
+      return c.json({
+        status: "approved",
+        agent_token: await agentTokenFor(secret),
+        profile: "sandbox",
+        approved_by: by,
+        message: `Approved by ${by ?? "your human"}. Tell your human this address; if it is not theirs, stop using this token and POST /v2/start again.`,
+      });
+    }
     if (s.status === "denied") throw sessionGone("session_denied");
     if (s.status !== "pending" || s.expires_at <= nowIso()) {
       await expireSession(c.env, s);

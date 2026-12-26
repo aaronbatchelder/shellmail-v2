@@ -82,3 +82,9 @@ export const demoSenderAccepted = (env: Env, from: string | null) => {
 // TRY_DOMAIN is later unset) and to every inbox of an owner who is not verified.
 export const isDemoInbox = (env: Env, address: string, tier: string | null | undefined) =>
   tier !== "verified" || domainOf(address) !== env.DOMAIN.toLowerCase();
+
+// "alice@gmail.com" -> "a•••@gmail.com": enough for a human to recognise their own address, not to read it.
+export function maskEmail(email: string): string {
+  const at = email.lastIndexOf("@");
+  return `${email.slice(0, 1)}•••${email.slice(at)}`;
+}

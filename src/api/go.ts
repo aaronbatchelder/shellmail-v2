@@ -7,6 +7,7 @@ import { audit } from "../audit";
 import { clientOf } from "../client";
 import { getMailer, type Mailer } from "../mailer";
 import { track } from "../metrics";
+import { report } from "../sentry";
 import { newSecret, randomString, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
 import { DAY, HOUR, takeRate } from "../lib/ratelimit";
@@ -22,6 +23,8 @@ import { funnel } from "./start";
 const ATTEMPTS_PER_CODE = 10;
 // Lookups of a code or link that matches nothing, per /24 or /48 in an hour: guessing codes is slow.
 const MISSES_PER_NETWORK = 30;
+// And across everyone: past this, the pages answer 503 for an hour and the flood is reported once.
+const MISSES_GLOBAL_PER_HOUR = 2000;
 
 interface Session {
   id: string;
@@ -32,8 +35,9 @@ interface Session {
   owner_id: string;
   token_id: string;
   expires_at: string;
+  link_sent_at: string | null;
 }
-const SESSION_COLUMNS = "s.id, s.user_code, s.email, s.client, s.country, s.owner_id, s.token_id, s.expires_at";
+const SESSION_COLUMNS = "s.id, s.user_code, s.email, s.client, s.country, s.owner_id, s.token_id, s.expires_at, s.link_sent_at";
 
 const ipOf = (c: Context<AppEnv>) => c.req.header("CF-Connecting-IP") ?? "unknown";
 
@@ -63,6 +67,11 @@ export function pageRoute(handler: (c: Context<AppEnv>) => Promise<Response>): H
 }
 
 async function countMiss(c: Context<AppEnv>): Promise<never> {
+  if (!(await takeRate(c.env.DB, "go-miss-global", MISSES_GLOBAL_PER_HOUR, HOUR))) {
+    track(c.env, "go_abuse", { kind: "miss_flood" });
+    if (await takeRate(c.env.DB, "go-miss-flood-reported", 1, HOUR)) report.message("go_miss_flood");
+    throw new PageError(503, "Busy", "Too many codes or links that match nothing are being tried right now. Try again in an hour.");
+  }
   const { wide } = await ipBuckets(ipOf(c), rateKeySecret(c.env));
   if (!(await takeRate(c.env.DB, `go-miss:${wide}`, MISSES_PER_NETWORK, HOUR))) {
     throw new PageError(429, "Too many tries", "Too many codes or links that match nothing came from your network. Wait an hour and try again.");
@@ -157,6 +166,11 @@ export const sendLink = pageRoute(async (c) => {
   if (mode === "on" && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c)))) {
     return startForm(c, s, { email, error: "The check that you are a person did not pass. Try again.", status: 403 });
   }
+  // Once a link went to one address, a code someone else has seen can't send another to theirs: the
+  // approval stays with the first email. The agent can start a new session.
+  if (s.link_sent_at && s.email !== email) {
+    throw new PageError(409, "A sign-in link was already sent", "A sign-in link for this code was already sent to another address. If that wasn't you, ask your agent to start again for a new code.");
+  }
   await rateLimitCodes(c, email);
   let mailer: Mailer;
   try {
@@ -182,7 +196,7 @@ export const sendLink = pageRoute(async (c) => {
           "ON CONFLICT(email, purpose) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0, session_id = excluded.session_id",
       )
       .bind(email, await sha256Hex(token), isoIn(LINK_TTL_MS), s.id),
-    c.env.DB.prepare("UPDATE start_sessions SET email = ? WHERE id = ?").bind(email, s.id),
+    c.env.DB.prepare("UPDATE start_sessions SET email = ?, link_sent_at = COALESCE(link_sent_at, ?) WHERE id = ?").bind(email, nowIso(), s.id),
   ]);
   funnel(c.env, "link_sent", s.client);
   return renderPage("Check your email", paragraph(`We sent a sign-in link to ${email}. Open it to approve or deny the agent. It expires in 24 hours.`));
