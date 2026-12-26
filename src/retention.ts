@@ -3,6 +3,7 @@
 import type { Env } from "./env";
 import { HOUR } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
+import { track } from "./metrics";
 import { purgeInbox } from "./purge";
 import { readSettings } from "./settings";
 
@@ -161,5 +162,6 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
   await step("inboxes", () => purgeInboxes(env, start + budgetMs, summary));
 
   console.log("retention_run", JSON.stringify(summary));
+  track(env, "retention_run", { had_failures: summary.inboxes_failed > 0 }, summary);
   return summary;
 }
