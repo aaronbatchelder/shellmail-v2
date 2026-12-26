@@ -2,7 +2,9 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { audit } from "../audit";
-import { getMailer } from "../mailer";
+import { CLIENT_HEADER, clientOf } from "../client";
+import { getMailer, type Mailer } from "../mailer";
+import { track } from "../metrics";
 import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
 import { readBody } from "../lib/http";
@@ -29,14 +31,26 @@ async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> 
 }
 
 async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): Promise<void> {
-  const mailer = getMailer(c.env);
+  let mailer: Mailer;
+  try {
+    mailer = getMailer(c.env);
+  } catch (error) {
+    track(c.env, "owner_code_email", { purpose, result: "misconfigured" });
+    throw error;
+  }
   const code = randomCode6();
   const what = purpose === "signup" ? "setup" : "recovery";
-  await mailer.send({
-    to: email,
-    subject: `Your ShellMail ${what} code`,
-    text: `Your ShellMail ${what} code is ${code}. It expires in 15 minutes. If you did not ask for this, ignore this email.`,
-  });
+  try {
+    await mailer.send({
+      to: email,
+      subject: `Your ShellMail ${what} code`,
+      text: `Your ShellMail ${what} code is ${code}. It expires in 15 minutes. If you did not ask for this, ignore this email.`,
+    });
+  } catch (error) {
+    track(c.env, "owner_code_email", { purpose, result: "failed" });
+    throw error;
+  }
+  track(c.env, "owner_code_email", { purpose, result: "sent" });
   // Stored only once the email is accepted: a resend that fails leaves the delivered code (and its spent attempts) as it was.
   await c.env.DB
     .prepare(
@@ -124,6 +138,8 @@ export async function verifyOwner(c: Context<AppEnv>) {
       .bind(tokenId, ownerId, await sha256Hex(agentToken), now),
   ]);
   await audit(c.env.DB, { ownerId, action: "owner.signup", result: "ok" });
+  // Aggregate counts only (spec section 4); the answer itself stays on the owner's record.
+  track(c.env, "owner_signup", { intended_use: intended ?? "unset", client: clientOf(c.req.header(CLIENT_HEADER)) });
 
   const note =
     intended === "reading" || intended === "sending"
