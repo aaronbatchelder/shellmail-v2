@@ -101,7 +101,7 @@ const unparsed = (): Summary => ({
 async function summarize(parsed: ParsedEmail, recipient: string, forDomain: string | null, env: Env): Promise<Summary> {
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
   const senderDomain = domainOf(parsed.fromAddress);
-  const { verified, reason } = verifySender(auth, { fromDomain: senderDomain, headers: parsed.headers, recipient });
+  const { verified, reason, subjectUnsigned } = verifySender(auth, { fromDomain: senderDomain, headers: parsed.headers, recipient });
   // HTML is what a reader sees; text/plain is used only when there is none.
   const clean = parsed.html ? await cleanHtml(parsed.html) : cleanText(parsed.text ?? "");
   const flags = scanFlags({ subject: parsed.subject, fromName: parsed.fromName, body: clean.text }, clean.hiddenRemoved, verified);
@@ -120,7 +120,7 @@ async function summarize(parsed: ParsedEmail, recipient: string, forDomain: stri
     // <style> rules trip on ordinary preheaders, so this is recorded but is not a flag.
     auth: { ...auth, ...(reason && { unverified_reason: reason }), ...(clean.styleRulesHide && { style_rules_hide: true }) },
     flags,
-    codes: failed ? [] : extractCodes(parsed.subject, clean.text),
+    codes: failed ? [] : extractCodes(subjectUnsigned ? "" : parsed.subject, clean.text),
     links: failed ? { kept: [], ignored: [] } : { kept: storable(links.kept), ignored: storable(rankIgnored(links.ignored)) },
   };
 }

@@ -199,6 +199,7 @@ export interface Delivery {
 export interface Verdict {
   verified: boolean;
   reason?: "recipient_unbound"; // authentic, but not shown to have been sent to this inbox
+  subjectUnsigned?: true; // verified, but the Subject could have been added by anyone: take nothing from it
 }
 
 const UNVERIFIED: Verdict = { verified: false };
@@ -227,9 +228,12 @@ export function verifySender(a: AuthResults, m: Delivery): Verdict {
       .map((p) => pinned(p, all))
       .filter((t) => t !== null)
       // With l=, anything may have been added below the signed part of the body.
-      .filter((t) => !t.has("l"));
+      .filter((t) => !t.has("l"))
+      .filter((t) => signs(t, "from"));
     if (!usable.length) return UNVERIFIED;
-    return addressedTo(m) && usable.some((t) => signs(t, "to")) ? BOUND : UNBOUND;
+    const toSigned = usable.filter((t) => signs(t, "to"));
+    if (!toSigned.length || !addressedTo(m)) return UNBOUND;
+    return toSigned.some((t) => signs(t, "subject")) ? BOUND : { verified: true, subjectUnsigned: true };
   }
   if (!dmarcVouches(a, from)) return UNVERIFIED;
   return addressedTo(m) ? BOUND : UNBOUND;

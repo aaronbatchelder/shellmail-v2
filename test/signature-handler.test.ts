@@ -33,6 +33,24 @@ describe("partly signed mail", () => {
   });
 });
 
+describe("unsigned subject", () => {
+  const mail = (to: string, h: string) =>
+    rawEmail({ from: "a@acme.com", to, subject: "Your verification code is 111111", text: "Your verification code is 482913", auth: pass("acme.com") })
+      .replace("h=from:to:subject:date;", `h=${h};`);
+
+  it.each([
+    ["from:to:date", ["482913"]],
+    ["from:to:subject:date", ["111111"]],
+  ])("takes codes from the subject only if h= covers it (%s)", async (h, codes) => {
+    const { token, create } = await setup();
+    const inbox = await create();
+    await deliverRaw(inbox.address, mail(inbox.address, h));
+    const [email] = (await get(token, inbox, "emails")).json.emails;
+    expect(email.sender_verified).toBe(true);
+    expect([...email.codes].sort()).toEqual(codes);
+  });
+});
+
 describe("replayed mail", () => {
   it("is withheld from another inbox than the one it was addressed to", async () => {
     const { token, create } = await setup();

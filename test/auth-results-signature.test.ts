@@ -99,3 +99,18 @@ describe("body length limit", () => {
     expect(verified([AR(second), SIG({ l: "10" }), SIG({ s: "full", b: "ZZZZZZZZzz" }), ...MESSAGE])).toBe(true);
   });
 });
+
+describe("headers the signature must cover", () => {
+  it.each(["to:subject:date", "to:subject:resent-from"])("is unverified when h= (%s) leaves out From", (h) => {
+    expect(judge([AR(), SIG({ h }), ...MESSAGE])).toEqual({ verified: false });
+  });
+
+  it("is unverified with no h=", () => {
+    expect(verified([AR(), SIG({ h: null }), ...MESSAGE])).toBe(false);
+  });
+
+  it("says when the subject is not covered", () => {
+    expect(judge([AR(), SIG({ h: "from:to:date" }), ...MESSAGE])).toEqual({ verified: true, subjectUnsigned: true });
+    expect(judge([AR(), SIG({ h: "From:To:SUBJECT" }), ...MESSAGE])).toEqual({ verified: true });
+  });
+});
