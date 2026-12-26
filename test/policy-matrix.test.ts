@@ -62,6 +62,8 @@ const MATRIX: Record<string, Row> = {
   "POST /go/:code": open([404]),
   "GET /go/link/:token": open([404]),
   "POST /go/link/:token": open([404]),
+  "GET /go/notice/:token": open([404]),
+  "POST /go/notice/:token": open([404]),
   "POST /v2/tokens": ownerRoute(CREATED, CREATED),
   "GET /v2/tokens": ownerRoute(OK, OK),
   "DELETE /v2/tokens/:id": ownerRoute(OK, GONE),

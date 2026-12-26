@@ -279,7 +279,7 @@ describe("/go/link/:token approves or denies", () => {
     const { owner_key } = await signup("h@example.com");
     const before = await env.DB.prepare("SELECT id, owner_key_hash FROM owners WHERE email = 'h@example.com'").first<{ id: string; owner_key_hash: string }>();
     const { session, link } = await startAndLink("h@example.com", { client: "cli/2.0.0" });
-    const r = await approve(link);
+    const r = await approve(link, {}, { confirm_code: session.user_code });
     expect(r.status).toBe(200);
     expect(r.text).toContain("Added agent");
     expect(r.text).toContain("cli/2.0.0");
@@ -306,7 +306,7 @@ describe("/go/link/:token approves or denies", () => {
     expect((await call("POST", "/v2/tokens", { token: owner_key, body: {} })).json.error).toBe("too_many_tokens");
     // 50 live: no 51st by approval either.
     const { session, link } = await startAndLink("h@example.com");
-    const r = await approve(link);
+    const r = await approve(link, {}, { confirm_code: session.user_code });
     expect(r.status).toBe(429);
     expect(r.text).toContain("50 live agent tokens");
     expect((await poll(session.session_secret)).json.status).toBe("pending");
@@ -315,8 +315,8 @@ describe("/go/link/:token approves or denies", () => {
   it("applies the existing owner's 20-an-hour token limit to the approval", async () => {
     const { owner_key } = await signup("h@example.com");
     for (let i = 0; i < 20; i++) await call("POST", "/v2/tokens", { token: owner_key, body: {} });
-    const { link } = await startAndLink("h@example.com");
-    expect((await approve(link)).status).toBe(429);
+    const { session, link } = await startAndLink("h@example.com");
+    expect((await approve(link, {}, { confirm_code: session.user_code })).status).toBe(429);
   });
 
   it("deny revokes the token, ends the session and expires the demo", async () => {
@@ -381,8 +381,8 @@ describe("/go/link/:token approves or denies", () => {
 
   it("audits the signup and the added agent on the owner", async () => {
     const { owner_key } = await signup("h@example.com");
-    const { link } = await startAndLink("h@example.com");
-    await approve(link);
+    const { session, link } = await startAndLink("h@example.com");
+    await approve(link, {}, { confirm_code: session.user_code });
     const entries = (await call("GET", "/v2/audit", { token: owner_key })).json.entries;
     expect(entries.map((e: any) => e.action)).toContain("owner.agent_added");
   });

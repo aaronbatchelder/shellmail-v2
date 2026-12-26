@@ -105,9 +105,13 @@ const unavailable = () =>
     "This ShellMail server has no Turnstile keys, so it cannot send sign-in links. Sign up with POST /v2/owners instead, or ask whoever runs it to set TURNSTILE_SITE_KEY and TURNSTILE_SECRET.",
   );
 
-const describeAgent = (s: Session) =>
-  `<p>An agent${s.client ? ` (<code>${esc(s.client)}</code>)` : ""} asked to use ShellMail. Check that your agent shows this code:</p>` +
-  `<p class="code">${esc(formatUserCode(s.user_code))}</p>` +
+// `showCode: false` on the page that adds an agent to an existing account: there the owner must type the
+// code their own agent shows, so the page must not show it.
+const describeAgent = (s: Session, showCode = true) =>
+  (showCode
+    ? `<p>An agent${s.client ? ` (<code>${esc(s.client)}</code>)` : ""} asked to use ShellMail. Check that your agent shows this code:</p>` +
+      `<p class="code">${esc(formatUserCode(s.user_code))}</p>`
+    : `<p>An agent${s.client ? ` (<code>${esc(s.client)}</code>)` : ""} asked to be added to your ShellMail account.</p>`) +
   (s.country ? paragraph(`The request came from country ${s.country}.`) : "");
 
 const widget = (c: Context<AppEnv>, action: string) =>
@@ -233,6 +237,8 @@ export const sendLink = pageRoute(async (c) => {
 const LINK_TOKEN = /^[a-z2-7]{32}$/;
 const LINK_ATTEMPTS = 5;
 const TOKENS_PER_HOUR = 20;
+const PROBATION_MS = 24 * HOUR;
+const NOTICE_TTL_MS = 30 * DAY;
 const MAX_LIVE_TOKENS = 50;
 
 type LinkedSession = Session & { link_email: string };
@@ -268,17 +274,21 @@ async function linkForm(c: Context<AppEnv>, s: LinkedSession, opts: { error?: st
   const existing = await c.env.DB.prepare("SELECT 1 FROM owners WHERE email = ? AND tier = 'verified'").bind(s.link_email).first();
   const check = turnstileMode(c.env) === "on" && !(await sameBrowser(c, s));
   const body =
-    describeAgent(s) +
-    paragraph(
-      existing
-        ? `Approve adds this agent to your ShellMail account (${s.link_email}).`
-        : `Approve creates your ShellMail account for ${s.link_email}, with this agent on it.`,
-    ) +
+    describeAgent(s, !existing) +
+    (existing
+      ? `<p class="error" role="alert"><strong>Someone may have sent you this link to get into your account.</strong> ` +
+        `Approve only if your own agent asked for it just now and shows you a code. Approving gives that agent ` +
+        `access to ShellMail on your account (${esc(s.link_email)}).</p>`
+      : paragraph(`Approve creates your ShellMail account for ${s.link_email}, with this agent on it.`)) +
     (opts.error ? errorBox(opts.error) : "") +
     `<form method="post">` +
+    (existing
+      ? `<label for="confirm_code">Type the code your agent shows you</label>` +
+        `<input id="confirm_code" name="confirm_code" autocomplete="off" required maxlength="12" placeholder="WXYZ-BCDF">`
+      : "") +
     (check ? paragraph("This is not the browser that asked for the link, so please confirm you are a person.") + widget(c, "go-approve") : "") +
     `<button type="submit" name="action" value="approve">Approve</button>` +
-    `<button type="submit" name="action" value="deny">Deny</button></form>` +
+    `<button type="submit" name="action" value="deny" formnovalidate>Deny</button></form>` +
     paragraph("Deny if you don't recognise the agent or the code: its token stops working at once.");
   return renderPage("Approve this agent?", body, { status: opts.status, turnstile: check });
 }
@@ -304,7 +314,7 @@ export const decideLink = pageRoute(async (c) => {
     return linkForm(c, s, { error: "The check that you are a person did not pass. Try again.", status: 403 });
   }
   if (action === "deny") return denySession(c, s);
-  if (action === "approve") return approveSession(c, s);
+  if (action === "approve") return approveSession(c, s, field("confirm_code"));
   throw new PageError(400, "Choose Approve or Deny", "Go back and press Approve or Deny.");
 });
 
@@ -329,9 +339,14 @@ async function denySession(c: Context<AppEnv>, s: LinkedSession): Promise<Respon
   return renderPage("Denied", paragraph("The agent's token no longer works. You can close this page."));
 }
 
-async function approveSession(c: Context<AppEnv>, s: LinkedSession): Promise<Response> {
+async function approveSession(c: Context<AppEnv>, s: LinkedSession, confirmCode: string): Promise<Response> {
   const existing = await c.env.DB.prepare("SELECT id FROM owners WHERE email = ? AND tier = 'verified'").bind(s.link_email).first<string>("id");
-  return existing ? addToOwner(c, s, existing) : createOwnerFrom(c, s);
+  if (!existing) return createOwnerFrom(c, s);
+  // The page doesn't show the code: only someone who sees the requesting agent can type it.
+  if (parseUserCode(confirmCode) !== s.user_code) {
+    return linkForm(c, s, { error: "That is not the code your agent shows. Check it, or press Deny.", status: 400 });
+  }
+  return addToOwner(c, s, existing);
 }
 
 // The email has an owner: the session's token (and its demo inbox) move to that owner. Its owner key is
@@ -340,9 +355,15 @@ async function addToOwner(c: Context<AppEnv>, s: LinkedSession, ownerId: string)
   const db = c.env.DB;
   const tooMany = () => new ApiError(429, "too_many_tokens", `This account already has ${MAX_LIVE_TOKENS} live agent tokens.`, "Revoke tokens you no longer use with DELETE /v2/tokens/{id}, then open the link again.");
   // The same limits as POST /v2/tokens: this mints the owner a token.
+  const live = await db.prepare("SELECT COUNT(*) AS n FROM tokens WHERE owner_id = ? AND revoked_at IS NULL").bind(ownerId).first<number>("n");
+  if (live !== null && live >= MAX_LIVE_TOKENS) throw tooMany();
   await checkRateOrThrow(c, `token:${ownerId}`);
+  // The owner is told by mail, so the mail must be possible first: without the notice, no approval.
+  const mailer = getMailer(c.env);
+  await takeMailBudget(c);
   const now = nowIso();
   const nonce = randomString(16);
+  const notice = randomString(32);
   const [decided] = await db.batch([
     db
       .prepare(
@@ -350,7 +371,9 @@ async function addToOwner(c: Context<AppEnv>, s: LinkedSession, ownerId: string)
           "AND (SELECT COUNT(*) FROM tokens WHERE owner_id = ?4 AND revoked_at IS NULL) < ?5",
       )
       .bind(s.id, nonce, now, ownerId, MAX_LIVE_TOKENS),
-    db.prepare(`UPDATE tokens SET owner_id = ?3 WHERE id = ?4 AND owner_id = ?5 AND ${DECIDED}`).bind(s.id, nonce, ownerId, s.token_id, s.owner_id),
+    db
+      .prepare(`UPDATE tokens SET owner_id = ?3, probation_until = ?6, notice_hash = ?7, notice_expires_at = ?8 WHERE id = ?4 AND owner_id = ?5 AND ${DECIDED}`)
+      .bind(s.id, nonce, ownerId, s.token_id, s.owner_id, isoIn(PROBATION_MS), await sha256Hex(notice), isoIn(NOTICE_TTL_MS)),
     db.prepare(`UPDATE inboxes SET owner_id = ?3 WHERE owner_id = ?4 AND ${DECIDED}`).bind(s.id, nonce, ownerId, s.owner_id),
     db.prepare(`DELETE FROM audit_log WHERE owner_id = ?3 AND ${DECIDED}`).bind(s.id, nonce, s.owner_id),
     db.prepare(`DELETE FROM owners WHERE id = ?3 AND tier = 'unclaimed' AND ${DECIDED}`).bind(s.id, nonce, s.owner_id),
@@ -361,12 +384,23 @@ async function addToOwner(c: Context<AppEnv>, s: LinkedSession, ownerId: string)
     throw live !== null && live >= MAX_LIVE_TOKENS ? tooMany() : notFound();
   }
   await audit(db, { ownerId, tokenId: s.token_id, action: "owner.agent_added", target: s.token_id, result: "ok" });
+  // After the commit. A failed send leaves the agent on probation; the owner still sees it in GET /v2/tokens.
+  try {
+    await mailer.send({ to: s.link_email, ...noticeMail(c, s, notice, now) });
+    track(c.env, "owner_code_email", { purpose: "notice", result: "sent" });
+  } catch (error) {
+    track(c.env, "owner_code_email", { purpose: "notice", result: "failed" });
+    console.error("agent_notice_failed", JSON.stringify({ token_id: s.token_id, error: error instanceof Error ? error.name : typeof error }));
+  }
   funnel(c.env, "approved", s.client);
   const agent = s.client ? `<code>${esc(s.client)}</code>` : "your agent";
   return renderPage(
     "Agent added",
-    `<p>Added agent ${agent} to your account. It can now use ShellMail with full Sandbox limits; it picks up its token by itself.</p>` +
-      paragraph("Your owner key is unchanged. Revoke this agent at any time with DELETE /v2/tokens/{id}."),
+    `<p>Added agent ${agent} to your account. It picks up its token by itself.</p>` +
+      paragraph(
+        "We also emailed you a notice. For 24 hours, or until you confirm it from that email, this agent can hold at most 3 inboxes. " +
+          "The email's link can revoke it. Your owner key is unchanged.",
+      ),
   );
 }
 
@@ -419,3 +453,86 @@ async function createOwnerFrom(c: Context<AppEnv>, s: LinkedSession): Promise<Re
       paragraph("The owner key manages your agents' tokens and settings. Never give it to an agent."),
   );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The notice to an existing owner that an agent was added to their account, with a revoke link.
+// ---------------------------------------------------------------------------------------------
+
+function noticeMail(c: Context<AppEnv>, s: LinkedSession, token: string, at: string) {
+  const url = `${new URL(c.req.url).origin}/go/notice/${token}`;
+  return {
+    subject: "An agent was added to your ShellMail account",
+    text:
+      `An agent${s.client ? ` (${s.client})` : ""} was added to your ShellMail account at ${at} (UTC), approved from a sign-in link sent to this address.` +
+      (s.country ? ` The agent's request came from country ${s.country}.` : "") +
+      `\n\nIf that was you, confirm it here; until you do, for 24 hours, it can hold at most 3 inboxes. If it wasn't you, revoke it here:\n${url}\n\n` +
+      "You can also revoke it at any time with your owner key (DELETE /v2/tokens/{id}).",
+  };
+}
+
+interface NoticeToken {
+  id: string;
+  owner_id: string;
+  probation_until: string | null;
+}
+
+async function noticeToken(c: Context<AppEnv>): Promise<NoticeToken> {
+  const token = c.req.param("token") ?? "";
+  const row = LINK_TOKEN.test(token)
+    ? await c.env.DB
+        .prepare(
+          "SELECT id, owner_id, probation_until FROM tokens WHERE notice_hash = ? AND notice_expires_at > ? AND revoked_at IS NULL",
+        )
+        .bind(await sha256Hex(token), nowIso())
+        .first<NoticeToken>()
+    : null;
+  return row ?? countMiss(c);
+}
+
+function noticeForm(c: Context<AppEnv>, t: NoticeToken, opts: { error?: string; status?: number } = {}): Response {
+  const check = turnstileMode(c.env) === "on";
+  const body =
+    paragraph(`An agent was added to your account through a sign-in link (token ${t.id}).`) +
+    (t.probation_until && t.probation_until > nowIso() ? paragraph("Until you confirm it, it can hold at most 3 inboxes.") : "") +
+    (opts.error ? errorBox(opts.error) : "") +
+    `<form method="post">` +
+    (check ? widget(c, "go-notice") : "") +
+    `<button type="submit" name="action" value="revoke">Revoke this agent</button>` +
+    `<button type="submit" name="action" value="keep">It was me: keep it</button></form>`;
+  return renderPage("An agent was added to your account", body, { status: opts.status, turnstile: check });
+}
+
+export const showNotice = pageRoute(async (c) => noticeForm(c, await noticeToken(c)));
+
+export const decideNotice = pageRoute(async (c) => {
+  const t = await noticeToken(c);
+  const field = await formOf(c);
+  const action = field("action");
+  if (action === "revoke") {
+    // Revoking is always safe, whoever asks: no check stands in its way.
+    // The agent may not have been the owner's: its inboxes end now too, unless another live token uses them.
+    const now = nowIso();
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").bind(now, t.id),
+      c.env.DB
+        .prepare(
+          "UPDATE inboxes SET expires_at = ?1 WHERE owner_id = ?2 AND deleted_at IS NULL AND (created_by_token = ?3 OR assigned_token = ?3) " +
+            "AND (expires_at IS NULL OR expires_at > ?1) " +
+            "AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.id IN (inboxes.created_by_token, inboxes.assigned_token) AND t.revoked_at IS NULL)",
+        )
+        .bind(now, t.owner_id, t.id),
+    ]);
+    await audit(c.env.DB, { ownerId: t.owner_id, action: "token.revoked", target: t.id, result: "ok", detail: { via: "notice" } });
+    return renderPage("Agent revoked", paragraph("Its token no longer works. You can close this page."));
+  }
+  if (action === "keep") {
+    // Keeping lifts the probation, so a mail scanner submitting the form must not be able to.
+    if (turnstileMode(c.env) === "on" && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c)))) {
+      return noticeForm(c, t, { error: "The check that you are a person did not pass. Try again.", status: 403 });
+    }
+    await c.env.DB.prepare("UPDATE tokens SET probation_until = NULL WHERE id = ?").bind(t.id).run();
+    await audit(c.env.DB, { ownerId: t.owner_id, action: "owner.agent_confirmed", target: t.id, result: "ok" });
+    return renderPage("Agent kept", paragraph("It now has full Sandbox limits. You can still revoke it from this email's link."));
+  }
+  throw new PageError(400, "Choose Revoke or Keep", "Go back and press one of the buttons.");
+});

@@ -32,7 +32,7 @@ export const FUNNEL_STEPS = [
 
 export const EVENTS = {
   owner_signup: { intended_use: ["codes", "reading", "sending", "unset"], client: CLIENTS },
-  owner_code_email: { purpose: ["signup", "recover", "link"], result: ["sent", "failed", "misconfigured"] },
+  owner_code_email: { purpose: ["signup", "recover", "link", "notice"], result: ["sent", "failed", "misconfigured"] },
   inbox_created: { anchored: BOOL, keep: BOOL, synthetic: BOOL, client: CLIENTS },
   first_inbox: { client: CLIENTS },
   email_received: {

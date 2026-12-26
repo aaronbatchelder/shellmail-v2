@@ -93,6 +93,29 @@ async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<Inbo
   throw new ApiError(503, "address_unavailable", "Could not allocate an address.", "Try again.");
 }
 
+// An agent added to an existing account by a sign-in link (src/api/go.ts) holds at most this many live
+// inboxes until its owner confirms it from the notice, or for 24 hours.
+const PROBATION_INBOXES = 3;
+
+async function checkProbation(c: Context<AppEnv>, tokenId: string): Promise<void> {
+  const now = nowIso();
+  const row = await c.env.DB
+    .prepare(
+      "SELECT (SELECT COUNT(*) FROM inboxes WHERE (created_by_token = ?1 OR assigned_token = ?1) AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?2)) AS live " +
+        "FROM tokens WHERE id = ?1 AND probation_until > ?2",
+    )
+    .bind(tokenId, now)
+    .first<{ live: number }>();
+  if (row && row.live >= PROBATION_INBOXES) {
+    throw new ApiError(
+      403,
+      "probation_limit",
+      `This agent was added to its owner's account less than 24 hours ago and may hold ${PROBATION_INBOXES} inboxes until the owner confirms it.`,
+      "Delete an inbox you no longer need, or ask your human to confirm this agent from the email ShellMail sent them.",
+    );
+  }
+}
+
 export async function createInbox(c: Context<AppEnv>) {
   const p = agentOf(c);
   const body = await readBody(c, false);
@@ -121,6 +144,7 @@ export async function createInbox(c: Context<AppEnv>) {
   }
 
   await checkRate(c.env.DB, `inbox:${p.tokenId}`, 60, HOUR);
+  await checkProbation(c, p.tokenId);
   const row = await insertInbox(c, p.tokenId, {
     id: newId("ibx"),
     owner_id: p.ownerId,

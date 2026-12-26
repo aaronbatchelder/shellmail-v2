@@ -26,6 +26,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "POST /go/:code": { auth: "none" },
   "GET /go/link/:token": { auth: "none" },
   "POST /go/link/:token": { auth: "none" },
+  "GET /go/notice/:token": { auth: "none" },
+  "POST /go/notice/:token": { auth: "none" },
   "POST /v2/tokens": { auth: "owner" },
   "GET /v2/tokens": { auth: "owner" },
   "DELETE /v2/tokens/:id": { auth: "owner" },

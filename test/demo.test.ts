@@ -114,7 +114,7 @@ describe("mail to a demo inbox", () => {
     const { owner_key } = await signup("h@example.com");
     expect((await call("PUT", "/v2/settings", { token: owner_key, body: { discard_bodies: false } })).status).toBe(200);
     const { session, link } = await startAndLink("h@example.com");
-    await approve(link);
+    await approve(link, {}, { confirm_code: session.user_code });
     expect((await deliver({ from: "no-reply@acme.com", to: session.demo.address, subject: "Code", text: "Your code is 482913", auth: pass("acme.com") })).rejected).toBe(REJECTED);
     expect((await deliver(demoMail(session.demo.address))).rejected).toBeNull();
     expect(await objects(session.demo.inbox_id)).toBe(0);

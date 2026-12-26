@@ -144,3 +144,79 @@ describe("I-4: /v2/start can't flood the database", () => {
     expect(m.of("start_funnel").filter(([s]) => s === "expired_unapproved")).toHaveLength(6);
   });
 });
+
+describe("I-5: consent phishing into an existing account", () => {
+  async function phish() {
+    const victim = await signup("victim2@example.com");
+    const s = (await start({ client: "mcp/2.0.1" }, { ip: "198.51.100.77" })).json;
+    memoryOutbox.length = 0;
+    expect((await page("POST", goPath(s.verify_url), { email: "victim2@example.com" })).status).toBe(200);
+    return { victim, s, link: linkPath("victim2@example.com") };
+  }
+
+  it("P5: the page warns, hides the code and makes the owner type the code their own agent shows", async () => {
+    const { s, link } = await phish();
+    const shown = await page("GET", link);
+    expect(shown.text).toContain("Someone may have sent you this link");
+    expect(shown.text).not.toContain(s.user_code);
+    expect(shown.text).toContain('name="confirm_code"');
+    const wrong = await approve(link, {}, { confirm_code: "BBBB-BBBB" });
+    expect(wrong.status).toBe(400);
+    expect((await approve(link)).status).toBe(400);
+    expect((await poll(s.session_secret)).json.status).toBe("pending");
+    // A deny needs no code.
+    expect(shown.text).toContain('value="deny"');
+  });
+
+  it("P5: an added agent is mailed to the owner, with a POST-only revoke, and is on probation", async () => {
+    const { victim, s, link } = await phish();
+    const before = await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = 'owner-mail'").first<number>("n");
+    expect((await approve(link, {}, { confirm_code: s.user_code.toLowerCase() })).status).toBe(200);
+    const notice = memoryOutbox.find((m) => m.to === "victim2@example.com" && /added/i.test(m.subject))!;
+    expect(notice).toBeTruthy();
+    expect(notice.text).toContain("mcp/2.0.1");
+    const noticePath = /https:\/\/[^\s/]+(\/go\/notice\/[a-z2-7]{32})/.exec(notice.text)![1]!;
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = 'owner-mail'").first<number>("n")).toBe(before! + 1);
+
+    // Probation: at most 3 live inboxes (the demo counts) for 24 hours.
+    const tok = (await poll(s.session_secret)).json.agent_token;
+    for (let i = 0; i < 2; i++) expect((await call("POST", "/v2/inboxes", { token: tok, body: {} })).status).toBe(201);
+    const fourth = await call("POST", "/v2/inboxes", { token: tok, body: {} });
+    expect([fourth.status, fourth.json.error]).toEqual([403, "probation_limit"]);
+
+    // The notice page shows, and GET changes nothing.
+    const shown = await page("GET", noticePath);
+    expect(shown.status).toBe(200);
+    expect(shown.text).toContain('value="revoke"');
+    expect((await call("POST", "/v2/inboxes", { token: tok, body: {} })).status).toBe(403);
+    // Revoke, by POST.
+    expect((await page("POST", noticePath, { action: "revoke" })).status).toBe(200);
+    expect((await call("GET", "/v2/inboxes", { token: tok })).status).toBe(401);
+    // Its inboxes ended with it.
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM inboxes WHERE expires_at > ?").bind(new Date().toISOString()).first<number>("n")).toBe(0);
+    const toks = (await call("GET", "/v2/tokens", { token: victim.owner_key })).json.tokens;
+    expect(toks.filter((t: any) => !t.revoked_at)).toHaveLength(1);
+  });
+
+  it("the owner's confirmation lifts the probation", async () => {
+    const { s, link } = await phish();
+    await approve(link, {}, { confirm_code: s.user_code });
+    const noticePath = /(\/go\/notice\/[a-z2-7]{32})/.exec(memoryOutbox.at(-1)!.text)![1]!;
+    expect((await page("POST", noticePath, { action: "keep" })).status).toBe(200);
+    const tok = (await poll(s.session_secret)).json.agent_token;
+    for (let i = 0; i < 4; i++) expect((await call("POST", "/v2/inboxes", { token: tok, body: {} })).status).toBe(201);
+  });
+
+  it("refuses the approval when the notice can't be mailed (owner-mail budget spent)", async () => {
+    const { s, link } = await phish();
+    await env.DB.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 80) INSERT INTO rate_events (key, ts) SELECT 'owner-mail', ? FROM n").bind(new Date().toISOString()).run();
+    const r = await approve(link, {}, { confirm_code: s.user_code });
+    expect(r.status).toBe(503);
+    expect((await poll(s.session_secret)).json.status).toBe("pending");
+  });
+
+  it("an unknown notice link is a 404", async () => {
+    expect((await page("GET", `/go/notice/${"a".repeat(32)}`)).status).toBe(404);
+    expect((await page("POST", `/go/notice/${"a".repeat(32)}`, { action: "revoke" })).status).toBe(404);
+  });
+});

@@ -49,5 +49,6 @@ export async function startAndLink(email: string, body: Record<string, unknown> 
   return { session: s.json, go, link: linkPath(email) };
 }
 
-export const approve = (link: string, opts: Opts = {}) => page("POST", link, { action: "approve" }, opts);
+// `fields`: e.g. confirm_code, which approving into an existing account needs.
+export const approve = (link: string, opts: Opts = {}, fields: Record<string, string> = {}) => page("POST", link, { action: "approve", ...fields }, opts);
 export const deny = (link: string, opts: Opts = {}) => page("POST", link, { action: "deny" }, opts);
