@@ -5,6 +5,7 @@ import { HOUR } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
 import { clampCount, track, type Values } from "./metrics";
 import { purgeInbox } from "./purge";
+import { report, type RetentionStep } from "./sentry";
 import { readSettings } from "./settings";
 
 const DAY = 24 * HOUR;
@@ -155,11 +156,13 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
   const start = Date.now();
   const summary: RetentionSummary = { inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 };
   // One failing step must not stop the others.
-  const step = async (name: string, run: () => Promise<void>) => {
+  const step = async (name: RetentionStep, run: () => Promise<void>) => {
     try {
       await run();
     } catch (error) {
       console.error("retention_step_failed", JSON.stringify({ step: name, error: errorName(error) }));
+      // The step name only: the error itself can carry ids.
+      report.message("retention_step_failed", { step: name });
     }
   };
 

@@ -71,6 +71,14 @@ const exception = (e: Exception): Exception => ({
   stacktrace: e.stacktrace && { frames: e.stacktrace.frames?.map(frame) },
 });
 
+// The retention steps (src/retention.ts), the only tag value an event may carry.
+export const RETENTION_STEPS = ["owner_codes", "rate_events", "audit", "inboxes"] as const;
+export type RetentionStep = (typeof RETENTION_STEPS)[number];
+const stepTag = (tags: Event["tags"]) => {
+  const step = tags?.step;
+  return typeof step === "string" && (RETENTION_STEPS as readonly string[]).includes(step) ? { step } : undefined;
+};
+
 // Allowlist: builds a new event from the few fields that may leave the Worker.
 export function scrubEvent<T extends Event>(event: T): T {
   const url = event.request?.url;
@@ -84,6 +92,7 @@ export function scrubEvent<T extends Event>(event: T): T {
     sdk: event.sdk,
     transaction: event.transaction === undefined ? undefined : templateTransaction(event.transaction),
     message: event.message === undefined ? undefined : scrubText(event.message),
+    tags: stepTag(event.tags),
     exception: event.exception && { values: event.exception.values?.map(exception) },
     request: event.request && { method: event.request.method, url: url === undefined ? undefined : templateUrl(url) },
   };
@@ -128,7 +137,7 @@ export const report = {
   error(error: unknown): void {
     Sentry.captureException(error);
   },
-  message(name: "mail_send_failed" | "mailer_misconfigured"): void {
-    Sentry.captureMessage(name, "error");
+  message(name: "mail_send_failed" | "mailer_misconfigured" | "retention_step_failed", tags?: { step: RetentionStep }): void {
+    Sentry.captureMessage(name, tags ? { level: "error", tags } : "error");
   },
 };

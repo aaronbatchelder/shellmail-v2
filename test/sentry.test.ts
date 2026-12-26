@@ -1,9 +1,11 @@
 import * as Sentry from "@sentry/cloudflare";
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
+import worker from "../src/index";
 import { getMailer, memoryOutbox } from "../src/mailer";
+import { runRetention } from "../src/retention";
 import { report, scrubEvent, scrubText, sentryOptions, sentryTest } from "../src/sentry";
 import { VERSION } from "../src/version";
 import { call } from "./helpers";
@@ -204,5 +206,52 @@ describe("reporting", () => {
     const post = (email: string) => callWith("POST", "/v2/owners", { body: { email }, env: live });
     expect((await Promise.all([post("first@example.com"), post("second@example.com")])).map((r) => r.status)).toEqual([502, 502]);
     expect(events(sent).filter((e) => e.includes("mail_send_failed"))).toHaveLength(2);
+  });
+});
+
+describe("retention failures", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    sentryTest.transport = undefined;
+    freshSentryClient();
+  });
+
+  const failStep = () => {
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+      if (sql.startsWith("DELETE FROM owner_codes")) throw new Error("d1 down X_EVIL");
+      return prepare(sql);
+    });
+  };
+
+  it("reports a failed retention step by name, with the step from a closed list", async () => {
+    const message = vi.spyOn(report, "message").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    failStep();
+    await runRetention(env);
+    expect(message.mock.calls).toEqual([["retention_step_failed", { step: "owner_codes" }]]);
+  });
+
+  it("keeps the step tag, and only an allowed step, in the event", () => {
+    const tags = (step: string) => scrubEvent({ message: "retention_step_failed", tags: { step, token: SECRET } } as unknown as Sentry.ErrorEvent).tags;
+    expect(tags("audit")).toEqual({ step: "audit" });
+    expect(tags("owner@example.com")).toBeUndefined();
+  });
+
+  it("reaches Sentry from the scheduled handler, after the run finishes", async () => {
+    const sent: string[] = [];
+    freshSentryClient();
+    sentryTest.transport = capture(sent);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    failStep();
+    const ctx = createExecutionContext();
+    await worker.scheduled!(createScheduledController({ cron: "17 * * * *" }), { ...env, SENTRY_DSN: DSN } as Env, ctx);
+    await waitOnExecutionContext(ctx);
+    const all = sent.join("\n");
+    expect(all).toContain("retention_step_failed");
+    expect(all).toContain('"step":"owner_codes"');
+    expect(all).not.toContain("X_EVIL");
   });
 });

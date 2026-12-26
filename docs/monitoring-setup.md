@@ -30,12 +30,13 @@ sees these secrets:
       "Prevent Storing of IP Addresses". The Worker already strips these; this is a second layer.
 - [ ] Project settings → Client Keys (DSN) → Configure → Rate limit: 60 events per minute, so a crash loop
       can't use up the monthly quota.
-- [ ] Alerts (see `docs/alerts.md`, rules 3 and 4):
+- [ ] Alerts (see `docs/alerts.md`, rules 3, 4 and 8):
   - Issue alert: "A new issue is created" → email + push.
   - Error spike: if your plan offers metric alerts, "number of errors > 10 in 10 minutes", per environment.
     Otherwise, an issue alert "the issue is seen more than 10 times in 10 minutes". Either way → email + push.
   - Issue alert: message equals `mailer_misconfigured`, any occurrence → email + push.
   - Issue alert: message equals `mail_send_failed`, 3 or more events in 15 minutes → email + push.
+  - Issue alert: message equals `retention_step_failed`, any occurrence → email + push (rule 8).
 - [ ] Install the Sentry phone app and sign in.
 - [ ] Copy the project's DSN, then in your Terminal, in `~/shellmail-v2`:
       ```bash

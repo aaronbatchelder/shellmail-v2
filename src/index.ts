@@ -12,8 +12,12 @@ const handler = {
   async email(message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext) {
     await handleEmail(message, env);
   },
+  // Awaited as well as passed to waitUntil, so the Sentry wrapper sees the work finish (and flushes its
+  // report) before the invocation ends.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(controller.cron === TELEMETRY_CRON ? sendTelemetry(env) : runRetention(env));
+    const work = controller.cron === TELEMETRY_CRON ? sendTelemetry(env) : runRetention(env);
+    ctx.waitUntil(work);
+    await work;
   },
 } satisfies ExportedHandler<Env>;
 
