@@ -114,3 +114,33 @@ describe("I-3: the demo can't spend the owner-mail budget", () => {
     expect(r.status).toBe(202);
   });
 });
+
+describe("I-4: /v2/start can't flood the database", () => {
+  it("answers 503 start_busy past START_HOURLY_CAP across all callers", async () => {
+    const cap = { START_HOURLY_CAP: "2" };
+    expect((await start({}, { ip: "203.0.113.1", env: cap })).status).toBe(201);
+    expect((await start({}, { ip: "198.51.100.1", env: cap })).status).toBe(201);
+    const r = await start({}, { ip: "192.0.2.1", env: cap });
+    expect([r.status, r.json.error]).toEqual([503, "start_busy"]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM start_sessions").first<number>("n")).toBe(2);
+    // Invalid values fall back to the default of 200.
+    expect((await start({}, { ip: "192.0.2.2", env: { START_HOURLY_CAP: "lots" } })).status).toBe(201);
+  });
+
+  it("purges unclaimed owners without a demo inbox in bulk, beyond the per-run inbox limit", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const { runRetention } = await import("../src/retention");
+    for (let i = 1; i <= 5; i++) await start({}, { ip: `203.0.113.${i}`, env: { TRY_DOMAIN: undefined } });
+    await start({}, { ip: "198.51.100.1" }); // with a demo inbox
+    const past = new Date(Date.now() - 1000).toISOString();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE owners SET unclaimed_expires_at = ?").bind(past),
+      env.DB.prepare("UPDATE start_sessions SET expires_at = ?").bind(past),
+    ]);
+    const m = captureMetrics();
+    expect(await runRetention({ ...env, RETENTION_MAX_INBOXES: "1" })).toMatchObject({ unclaimed_purged: 6 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owners").first<number>("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens").first<number>("n")).toBe(0);
+    expect(m.of("start_funnel").filter(([s]) => s === "expired_unapproved")).toHaveLength(6);
+  });
+});

@@ -11,6 +11,8 @@ export interface Env {
   TRUSTED_AUTHSERV_ID: string;
   // Optional separate registrable domain for demo inboxes (POST /v2/start). Unset: no demo inbox is issued.
   TRY_DOMAIN?: string;
+  // Most sessions POST /v2/start issues in any hour, across all callers (default 200); past it, 503 start_busy.
+  START_HOURLY_CAP?: string;
   // Most demo inboxes issued in any 24 hours (default 1000). Past it, /v2/start still issues a session.
   START_DEMO_DAILY_CAP?: string;
   // Sender of the demo code mail, and the only address a demo inbox accepts mail from (default demo@DOMAIN).

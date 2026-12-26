@@ -42,6 +42,12 @@ const INSERT_ATTEMPTS = 3;
 export type FunnelStep = Dims<"start_funnel">["step"];
 export const funnel = (env: Env, step: FunnelStep, client: string | null) => track(env, "start_funnel", { step, client: clientOf(client ?? undefined) });
 
+const DEFAULT_START_HOURLY_CAP = 200;
+function startHourlyCap(env: Env): number {
+  const n = Number(env.START_HOURLY_CAP?.trim() || NaN);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_START_HOURLY_CAP;
+}
+
 function demoCap(env: Env): number {
   const n = Number(env.START_DEMO_DAILY_CAP?.trim() || NaN);
   return Number.isInteger(n) && n >= 0 ? n : DEFAULT_DEMO_DAILY_CAP;
@@ -70,6 +76,10 @@ export async function startSession(c: Context<AppEnv>) {
   await checkRate(c.env.DB, `start-ip:${narrow}`, START_PER_HOUR, HOUR);
   await checkRate(c.env.DB, `start-ip-day:${narrow}`, START_PER_DAY, DAY);
   await checkRate(c.env.DB, `start-net-day:${wide}`, START_WIDE_PER_DAY, DAY);
+  // Across all callers: each session writes an owner, a token and a session row, so the whole service is capped.
+  if (!(await takeRate(c.env.DB, "start-global", startHourlyCap(c.env), HOUR))) {
+    throw new ApiError(503, "start_busy", "Too many agents are starting right now.", "Wait up to 60 minutes and POST /v2/start again.");
+  }
 
   const domain = tryDomain(c.env);
   // Past the cap the session is still issued: exhausting it takes away the shortcut, never onboarding.
