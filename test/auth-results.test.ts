@@ -265,6 +265,13 @@ describe("DKIM signing domains", () => {
     expect(await verdict(mail(dkimOnly(d), `user@x.${d}`))).toBe(false);
   });
 
+  // amazonaws.com is registrable, but s3.amazonaws.com below it is a suffix whose names are other parties'.
+  it("does not let a signer above a shared suffix vouch for the names under it", async () => {
+    expect(await verdict(mail(dkimOnly("amazonaws.com"), "a@victim.s3.amazonaws.com"))).toBe(false);
+    expect(await verdict(mail(dkimOnly("amazonaws.com"), "a@Victim.S3.amazonaws.com"))).toBe(false);
+    expect(await verdict(mail(dkimOnly("amazonaws.com"), "a@mail.amazonaws.com"))).toBe(true);
+  });
+
   it("still covers subdomains of an ordinary signer, including one under a shared suffix", async () => {
     expect(await verdict(mail(dkimOnly("acme.com"), "user@mail.acme.com"))).toBe(true);
     expect(await verdict(mail(dkimOnly("x.supabase.co"), "user@mail.x.supabase.co"))).toBe(true);

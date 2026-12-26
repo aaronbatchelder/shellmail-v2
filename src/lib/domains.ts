@@ -68,6 +68,3 @@ export function signingDomain(input: string): string | null {
   const h = cleanHost(input);
   return h && getPublicSuffix(h, { allowPrivateDomains: false }) !== h ? h : null;
 }
-
-// A suffix others register names under, from the list's private section or otherwise.
-export const isPublicSuffix = (host: string) => getPublicSuffix(host, PSL) === host.toLowerCase();
