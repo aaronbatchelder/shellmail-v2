@@ -27,11 +27,15 @@ it("records only vocabulary values, and nothing from the mail, across a whole se
   await deliver({ from: "no-reply@acme-cloud.io", to: anchored.address, subject: "Verify", text: "Your code is 482913", auth: pass("acme-cloud.io") });
   await callWith("GET", `/v2/inboxes/${anchored.inbox_id}/code?wait=0`, { token, headers: client });
   await callWith("GET", `/v2/inboxes/${kept.inbox_id}/code?wait=0`, { token });
+  await callWith("POST", "/v2/telemetry", {
+    body: { schema: 1, version: "2.0.0", inbox_count_bucket: 10, profile_counts_bucketed: { sandbox: 1, reader: 0, full: 0 } },
+    headers: { "CF-Connecting-IP": "203.0.113.9" },
+  });
   await runRetention(env);
 
   // Not vacuous: every hook fired.
   expect(new Set(m.points.map((p) => p.event))).toEqual(
-    new Set(["owner_code_email", "owner_signup", "inbox_created", "first_inbox", "email_received", "forgery_caught", "wait_for_code", "first_code", "retention_run"]),
+    new Set(["owner_code_email", "owner_signup", "inbox_created", "first_inbox", "email_received", "forgery_caught", "wait_for_code", "first_code", "retention_run", "telemetry_report"]),
   );
   for (const p of m.points) {
     const allowed = Object.values(EVENTS[p.event as keyof typeof EVENTS]).map((values) => (values as readonly unknown[]).map(String));
@@ -40,7 +44,7 @@ it("records only vocabulary values, and nothing from the mail, across a whole se
   }
   const recorded = JSON.stringify(m.points);
   expect(recorded).not.toMatch(ID);
-  for (const s of ["@", "acme", "evil", "example", "shellmail", "987654", "482913", "9.8.7", anchored.address, kept.address]) {
+  for (const s of ["@", "acme", "evil", "example", "shellmail", "987654", "482913", "9.8.7", "203.0.113", anchored.address, kept.address]) {
     expect(recorded).not.toContain(s);
   }
 });
