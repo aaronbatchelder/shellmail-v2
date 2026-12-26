@@ -362,3 +362,22 @@ describe("owner emails that only look different", () => {
     expect((await start(email, { env: live })).status).toBe(202);
   });
 });
+
+describe("RATE_KEY_SECRET with a real mailer", () => {
+  it.each([undefined, ""])("is required: without it (%j) signup and verify answer 503 and nothing is sent or stored", async (secret) => {
+    const logs = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetched = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetched);
+    const hosted = { MAILER_MODE: "resend" as const, RESEND_API_KEY: "k", RATE_KEY_SECRET: secret };
+    for (const [path, body] of [["/v2/owners", { email: "h@example.com" }], ["/v2/owners/recover", { email: "h@example.com" }], ["/v2/owners/verify", { email: "h@example.com", code: "123456" }]] as const) {
+      const r = await call("POST", path, { body, ip: "203.0.113.5", env: hosted });
+      expect(r.status).toBe(503);
+      expect(r.json).toMatchObject({ error: "rate_limit_unavailable" });
+    }
+    expect(fetched).not.toHaveBeenCalled();
+    expect(await rateRows()).toBe(0);
+    expect(JSON.stringify(logs.mock.calls)).toContain("rate_key_secret_missing");
+    expect(JSON.stringify(logs.mock.calls)).not.toContain("203.0.113");
+    vi.unstubAllGlobals();
+  });
+});

@@ -1,4 +1,6 @@
 // src/lib/ratekeys.ts — what a rate limit counts. Keys only: nothing here is stored as the user's data.
+import type { Env } from "../env";
+import { ApiError } from "./errors";
 
 const GMAIL = ["gmail.com", "googlemail.com"];
 
@@ -64,11 +66,24 @@ export function ipPrefixes(ip: string): { narrow: string; wide: string } {
   return { narrow: `?:${ip}`, wide: `?:${ip}` };
 }
 
-// Without a secret, any fixed key still keeps the raw IP out of rate_events, but anyone who knows the key
-// can test guesses against a stored digest. Hosted deployments must set RATE_KEY_SECRET.
+// Without a secret, a fixed key still keeps raw IPs and emails out of rate_events, but anyone who knows it
+// can test guesses against a stored digest. So only the memory mailer (tests, local dev) may run without one.
 const DEV_RATE_KEY = "shellmail-dev-rate-key-not-secret";
 const hmacKeys = new Map<string, Promise<CryptoKey>>();
 let warnedNoSecret = false;
+
+export function rateKeySecret(env: Env): string {
+  if (env.RATE_KEY_SECRET) return env.RATE_KEY_SECRET;
+  if (env.MAILER_MODE !== "memory") {
+    console.error("rate_key_secret_missing");
+    throw new ApiError(503, "rate_limit_unavailable", "This server cannot check rate limits right now.", "Ask whoever runs it to set RATE_KEY_SECRET.");
+  }
+  if (!warnedNoSecret) {
+    warnedNoSecret = true;
+    console.warn("rate_key_secret_unset");
+  }
+  return DEV_RATE_KEY;
+}
 
 function hmacKey(secret: string): Promise<CryptoKey> {
   let key = hmacKeys.get(secret);
@@ -79,18 +94,14 @@ function hmacKey(secret: string): Promise<CryptoKey> {
   return key;
 }
 
-async function digest(secret: string, value: string): Promise<string> {
+// HMAC-SHA256(secret, value), hex.
+export async function rateDigest(secret: string, value: string): Promise<string> {
   const sig = await crypto.subtle.sign("HMAC", await hmacKey(secret), new TextEncoder().encode(value));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// HMAC-SHA256(RATE_KEY_SECRET, prefix) for both buckets. The raw IP is never part of a key.
-export async function ipBuckets(ip: string, secret: string | undefined): Promise<{ narrow: string; wide: string }> {
-  if (!secret && !warnedNoSecret) {
-    warnedNoSecret = true;
-    console.warn("rate_key_secret_unset");
-  }
+// Digests of both buckets' prefixes. The raw IP is never part of a key.
+export async function ipBuckets(ip: string, secret: string): Promise<{ narrow: string; wide: string }> {
   const { narrow, wide } = ipPrefixes(ip);
-  const key = secret || DEV_RATE_KEY;
-  return { narrow: await digest(key, narrow), wide: await digest(key, wide) };
+  return { narrow: await rateDigest(secret, narrow), wide: await rateDigest(secret, wide) };
 }

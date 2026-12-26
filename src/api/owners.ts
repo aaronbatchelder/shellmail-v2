@@ -9,7 +9,7 @@ import { ApiError } from "../lib/errors";
 import { hostMatches, isValidHost } from "../lib/domains";
 import { readBody } from "../lib/http";
 import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
-import { ipBuckets, rateIdentity } from "../lib/ratekeys";
+import { ipBuckets, rateIdentity, rateKeySecret } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 
 // ASCII only: a mail system may fold Unicode look-alikes (fullwidth letters, long s, soft hyphen, zero-width
@@ -52,7 +52,7 @@ const WIDE_FACTOR = 4;
 
 async function rateLimitIp(c: Context<AppEnv>, name: "code" | "verify", limit: number): Promise<void> {
   const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
-  const { narrow, wide } = await ipBuckets(ip, c.env.RATE_KEY_SECRET);
+  const { narrow, wide } = await ipBuckets(ip, rateKeySecret(c.env));
   await checkRate(c.env.DB, `${name}-ip:${narrow}`, limit, HOUR);
   await checkRate(c.env.DB, `${name}-net:${wide}`, limit * WIDE_FACTOR, HOUR);
 }
