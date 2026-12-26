@@ -5,10 +5,16 @@ import type { Context } from "hono";
 import type { AppEnv } from "../app";
 import { ApiError } from "../../lib/errors";
 import { clock } from "../../lib/http";
+import { senderSite } from "../../lib/domains";
+import { pollDelay } from "../inboxes";
 import { fromFilter } from "./mail";
 import { SUMMARY_COLUMNS, intParam, mailboxOf, type SummaryRow } from "./mailbox";
 
 export const MAX_OTP_WAIT_MS = 30_000;
+// What one poll looks at: the newest OTP_WINDOW_MESSAGES messages (after `since`, or received in the last
+// OTP_WINDOW_MS when there is no since), so a poll costs the same however much mail the mailbox holds.
+export const OTP_WINDOW_MESSAGES = 50;
+export const OTP_WINDOW_MS = 24 * 3_600_000;
 
 export async function getOtp(c: Context<AppEnv>) {
   const box = await mailboxOf(c);
@@ -16,15 +22,24 @@ export async function getOtp(c: Context<AppEnv>) {
   const sinceRaw = c.req.query("since");
   const since = sinceRaw === undefined || sinceRaw === "" ? null : Date.parse(sinceRaw);
   if (since !== null && Number.isNaN(since)) throw new ApiError(400, "invalid_since", "`since` must be an ISO 8601 time.", "Send since=2026-01-01T00:00:00Z or leave it out.");
-  const from = fromFilter(c.req.query("from"));
+  const fromRaw = c.req.query("from")?.trim().toLowerCase() ?? "";
+  const from = fromFilter(fromRaw);
+  // With from, only mail whose sender v2 verified, on the site asked for: an agent waiting for "github.com"
+  // gets a code from GitHub or nothing. Without from, v1's behaviour (any sender; sender_verified says which).
+  const site = fromRaw ? senderSite(fromRaw.includes("@") ? fromRaw.slice(fromRaw.lastIndexOf("@") + 1) : fromRaw) : null;
+  const after = new Date(since ?? clock.now() - OTP_WINDOW_MS).toISOString();
   const stmt = c.env.DB
     .prepare(
-      `SELECT ${SUMMARY_COLUMNS} FROM messages m WHERE m.inbox_id = ?1 AND (?2 IS NULL OR m.received_at > ?2) AND ${from.sql(3, 4)} ` +
+      `SELECT ${SUMMARY_COLUMNS} FROM messages m WHERE m.id IN (` +
+        `SELECT m.id FROM messages m WHERE m.inbox_id = ?1 AND m.received_at > ?2 AND ${from.sql(3, 4)} ` +
+        "AND (?5 IS NULL OR (m.sender_verified = 1 AND m.sender_site = ?5)) " +
+        `ORDER BY m.received_at DESC, m.rowid DESC LIMIT ${OTP_WINDOW_MESSAGES}) ` +
         "AND EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND e.kind IN ('code', 'link') AND e.ignored_reason IS NULL) " +
         "ORDER BY m.received_at DESC, m.rowid DESC LIMIT 1",
     )
-    .bind(box.inboxId, since === null ? null : new Date(since).toISOString(), ...from.binds);
-  const deadline = clock.now() + waitMs;
+    .bind(box.inboxId, after, ...from.binds, site);
+  const started = clock.now();
+  const deadline = started + waitMs;
   for (;;) {
     const m = await stmt.first<SummaryRow>();
     if (m) {
@@ -42,6 +57,6 @@ export async function getOtp(c: Context<AppEnv>) {
     }
     const now = clock.now();
     if (now >= deadline) return c.json({ found: false, code: null, link: null });
-    await clock.sleep(Math.min(1000, deadline - now));
+    await clock.sleep(Math.min(pollDelay(now - started), deadline - now));
   }
 }

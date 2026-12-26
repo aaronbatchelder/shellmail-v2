@@ -251,7 +251,7 @@ async function claimReports(db: D1Database, ids: string[]): Promise<Set<string>>
 }
 
 // Poll every second at first, then less often: a 60s wait is about 31 polls.
-const pollDelay = (elapsedMs: number) => (elapsedMs < 10_000 ? 1000 : elapsedMs < 30_000 ? 2000 : 3000);
+export const pollDelay = (elapsedMs: number) => (elapsedMs < 10_000 ? 1000 : elapsedMs < 30_000 ? 2000 : 3000);
 
 // The domain that mail must come from: the inbox's own site, else the from_domain param (checked for form
 // either way). app.acme.com is anchored on the site acme.com: sites often send from the parent or a sibling.
