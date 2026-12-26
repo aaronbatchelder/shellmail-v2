@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { ROUTES } from "../src/policy";
 import { call, deliver, deliverRaw, pass, signup, unparsable } from "./helpers";
+import { start } from "./start-helpers";
 
 const ANCHOR = "acme-cloud.io";
 const GENUINE_CODE = "482913";
@@ -19,7 +20,17 @@ const genuine = (to: string) =>
 // Policy matrix
 // ---------------------------------------------------------------------------------------------
 
-const CREDENTIALS = ["no credential", "invalid token", "revoked agent token", "owner key", "agent token", "other owner's key", "other owner's agent token", "sibling agent token"] as const;
+const CREDENTIALS = [
+  "no credential",
+  "invalid token",
+  "revoked agent token",
+  "owner key",
+  "agent token",
+  "other owner's key",
+  "other owner's agent token",
+  "sibling agent token",
+  "unclaimed agent token", // from POST /v2/start, not yet approved by a human; it has a demo inbox of its own
+] as const;
 type Credential = (typeof CREDENTIALS)[number];
 type Outcome = readonly [status: number, error?: string];
 
@@ -28,12 +39,14 @@ const WRONG: Outcome = [403, "wrong_credential"];
 const GONE: Outcome = [404, "not_found"];
 const OK: Outcome = [200];
 const CREATED: Outcome = [201];
+const CLAIM: Outcome = [403, "claim_required"];
 
 // One cell per credential, in CREDENTIALS order.
-type Row = readonly [Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome];
-const open = (o: Outcome): Row => [o, o, o, o, o, o, o, o]; // public: the credential is ignored
-const ownerRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUTH, own, WRONG, other, WRONG, WRONG];
-const agentRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUTH, WRONG, own, WRONG, other, other];
+type Row = readonly [Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome];
+const open = (o: Outcome): Row => [o, o, o, o, o, o, o, o, o]; // public: the credential is ignored
+const ownerRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUTH, own, WRONG, other, WRONG, WRONG, WRONG];
+// `unclaimed`: what an unclaimed token gets. Routes without `unclaimed: true` in their rule refuse it.
+const agentRoute = (own: Outcome, other: Outcome, unclaimed: Outcome = CLAIM): Row => [UNAUTH, UNAUTH, UNAUTH, WRONG, own, WRONG, other, other, unclaimed];
 
 const MATRIX: Record<string, Row> = {
   "GET /health": open(OK),
@@ -58,12 +71,12 @@ const MATRIX: Record<string, Row> = {
   "GET /v2/audit": ownerRoute(OK, OK),
   "GET /v2/emails/:id/raw": ownerRoute(OK, GONE),
   "POST /v2/inboxes": agentRoute(CREATED, CREATED),
-  "GET /v2/inboxes": agentRoute(OK, OK),
-  "DELETE /v2/inboxes/:id": agentRoute(OK, GONE),
-  "GET /v2/inboxes/:id/code": agentRoute(OK, GONE),
-  "GET /v2/inboxes/:id/emails": agentRoute(OK, GONE),
-  // A verified owner's token has no demo inbox.
-  "POST /v2/demo/send": agentRoute(GONE, GONE),
+  "GET /v2/inboxes": agentRoute(OK, OK, OK),
+  "DELETE /v2/inboxes/:id": agentRoute(OK, GONE, GONE),
+  "GET /v2/inboxes/:id/code": agentRoute(OK, GONE, GONE),
+  "GET /v2/inboxes/:id/emails": agentRoute(OK, GONE, GONE),
+  // A verified owner's token has no demo inbox; the unclaimed one sends to its own.
+  "POST /v2/demo/send": agentRoute(GONE, GONE, [202]),
 };
 
 const BODIES: Record<string, unknown> = {
@@ -98,6 +111,7 @@ async function world() {
     "other owner's key": b.owner_key,
     "other owner's agent token": b.agent_token,
     "sibling agent token": spare.token, // same owner, neither creator nor assignee
+    "unclaimed agent token": (await start()).json.demo.agent_token,
   };
   const ids: Record<string, string> = {
     "/v2/tokens/:id": spare.id,
@@ -136,7 +150,7 @@ describe("policy matrix", () => {
     const r = await call(method, path.replace(":id", ids[path] ?? ""), { token: tokens[who], body: BODIES[route] });
     expect(r.status).toBe(status);
     expect(r.json?.error).toBe(error);
-    if (who.startsWith("other owner") && ROUTES[route]!.auth !== "none") {
+    if ((who.startsWith("other owner") || who === "unclaimed agent token") && ROUTES[route]!.auth !== "none") {
       for (const id of aIds) expect(r.text).not.toContain(id);
       expect(await stateOfA()).toEqual(before);
     }

@@ -1,9 +1,11 @@
 // src/api/app.ts
-import { Hono, type Handler, type MiddlewareHandler } from "hono";
+import { Hono, type Context, type Handler, type MiddlewareHandler } from "hono";
 import type { Env } from "../env";
 import { audit } from "../audit";
 import { ApiError, errorBody } from "../lib/errors";
-import { ROUTES, authenticate, authorize, type Principal } from "../policy";
+import { ROUTES, authenticate, authorize, claimRequired, type Principal } from "../policy";
+import { nowIso } from "../lib/time";
+import { formatUserCode } from "../start";
 import { report } from "../sentry";
 
 export type AppEnv = {
@@ -26,6 +28,16 @@ export function createApp(): Hono<AppEnv> {
   return app;
 }
 
+// An unclaimed token is told which link its human should open, if its session is still pending.
+async function withVerifyUrl(c: Context<AppEnv>, p: Principal, refusal: unknown): Promise<unknown> {
+  if (!(refusal instanceof ApiError && refusal.code === "claim_required" && p.kind === "agent")) return refusal;
+  const code = await c.env.DB
+    .prepare("SELECT user_code FROM start_sessions WHERE token_id = ? AND status = 'pending' AND expires_at > ?")
+    .bind(p.tokenId, nowIso())
+    .first<string>("user_code");
+  return code ? claimRequired(`${new URL(c.req.url).origin}/go/${formatUserCode(code)}`) : refusal;
+}
+
 const guards = new WeakSet<Function>();
 
 export function isGuard(h: Function): boolean {
@@ -43,7 +55,11 @@ function guard(routeKey: string): MiddlewareHandler<AppEnv> {
     };
     const target = c.req.param("id")?.slice(0, 64) ?? null;
     try {
-      authorize(rule, principal);
+      try {
+        authorize(rule, principal);
+      } catch (refusal) {
+        throw await withVerifyUrl(c, principal, refusal);
+      }
     } catch (e) {
       if (rule.auth !== "none") {
         const entry = { ...ids, action: routeKey, target, result: e instanceof ApiError ? e.code : "error" };

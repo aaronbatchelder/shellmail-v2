@@ -39,6 +39,10 @@ describe("scrubText", () => {
     );
     expect(scrubText("x".repeat(300))).toHaveLength(200);
   });
+
+  it("removes session secrets and session ids (POST /v2/start)", () => {
+    expect(scrubText(`poll sms_${"a".repeat(32)} for ses_abcdefghijklmnop`)).toBe("poll <secret> for :id");
+  });
 });
 
 describe("scrubEvent", () => {
@@ -93,6 +97,17 @@ describe("error messages", () => {
 });
 
 describe("route templates", () => {
+  it("templates the approval pages' codes and links", () => {
+    const out = scrubEvent({
+      transaction: "POST /go/link/abcdefghijklmnopqrstuvwxyz234567",
+      request: { method: "GET", url: "https://shellmail.test/go/WXYZ-BCDF?email=owner%40example.com" },
+    } as unknown as Sentry.ErrorEvent);
+    expect(out.transaction).toBe("POST /go/link/:param");
+    expect(out.request!.url).toBe("https://shellmail.test/go/:param");
+    expect(scrubEvent({ transaction: "POST /v2/start/poll" } as unknown as Sentry.ErrorEvent).transaction).toBe("POST /v2/start/poll");
+    expect(scrubEvent({ transaction: "POST /v2/demo/send" } as unknown as Sentry.ErrorEvent).transaction).toBe("POST /v2/demo/send");
+  });
+
   it("replaces every path segment that is not part of a route with :param, addresses included", () => {
     const out = scrubEvent({
       transaction: "GET /v2/inboxes/owner@example.com/code",
