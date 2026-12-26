@@ -7,6 +7,10 @@ export interface LinkResult {
 
 const VERIFY_HINT = /verify|confirm|activate|magic|token|login|signin|sign-in|auth|reset/i;
 const BOILERPLATE = /unsubscribe|privacy|terms|preferences|legal|cookie/i;
+// A bare URL ends at a ")" that nothing in it opened, so "(see https://x)" and "Markdown](https://x)" work.
+// The alternatives start with different characters, except a lone "(" which is only tried when no pair fits.
+const BARE_URL = /https?:\/\/(?:[^\s<>"'()\]]|\([^\s<>"'()\]]*\)|\()+/gi;
+const TRAILING = /(?<![.,;:!?(])[.,;:!?(]+$/; // sentence punctuation
 // The URL parser rewrites every IPv4 spelling to dotted decimal and brackets IPv6.
 const IP_HOST = /^(\[.*\]|\d{1,3}(\.\d{1,3}){3})$/;
 
@@ -18,13 +22,14 @@ function refusal(u: URL, host: string, site: string | null): string | null {
   if (!site) return "no_sender_domain";
   // Redirect wrappers (click tracking) are not followed or decoded: they count as their own domain.
   if (baseDomain(host) !== baseDomain(site)) return "other_domain";
-  if (BOILERPLATE.test(u.href)) return "boilerplate";
+  // Path only: a site can be called legalzoom.com, and tokens contain anything.
+  if (BOILERPLATE.test(u.pathname)) return "boilerplate";
   return null;
 }
 
 // `site` is the inbox's declared domain if it has one, otherwise the sender's domain.
 export function extractLinks(hrefs: string[], text: string, site: string | null): LinkResult {
-  const bare = [...text.matchAll(/https?:\/\/[^\s<>"')\]]+/g)].map((m) => m[0].replace(/(?<![.,;:!?])[.,;:!?]+$/, ""));
+  const bare = [...text.matchAll(BARE_URL)].map((m) => m[0].replace(TRAILING, ""));
   const out: LinkResult = { kept: [], ignored: [] };
   const seen = new Set<string>();
   for (const raw of [...hrefs, ...bare]) {

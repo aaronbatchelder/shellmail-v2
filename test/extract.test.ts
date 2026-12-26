@@ -407,3 +407,51 @@ describe("review findings: codes and decoys", () => {
     expect(Date.now() - start).toBeLessThan(3000);
   });
 });
+
+describe("review findings: links", () => {
+  it.each([
+    ["https://legalzoom.com/verify", "legalzoom.com"],
+    ["https://privacy.com/activate", "privacy.com"],
+    ["https://acme.com/verify?t=xTermsCookieLegal", "acme.com"],
+    ["https://acme.com/verify?ref=unsubscribe", "acme.com"],
+  ])("8: boilerplate words outside the path don't count: %s", (url, site) => {
+    expect(extractLinks([url], "", site).kept.map((l) => l.url)).toEqual([url]);
+  });
+
+  it.each(["https://acme.com/legal/verify", "https://acme.com/email-preferences"])("8: still ignores the boilerplate path %s", (url) => {
+    expect(extractLinks([url], "", "acme.com").ignored.map((l) => l.reason)).toEqual(["boilerplate"]);
+  });
+
+  it.each([
+    ["Open https://acme.com/activate?ticket=abc(def)", "https://acme.com/activate?ticket=abc(def)"],
+    ["Open https://acme.com/activate?ticket=abc(def).", "https://acme.com/activate?ticket=abc(def)"],
+    ["(see https://acme.com/verify)", "https://acme.com/verify"],
+    ["(see https://acme.com/a_(b)).", "https://acme.com/a_(b)"],
+    ["[Verify](https://acme.com/verify), then wait", "https://acme.com/verify"],
+    ["https://acme.com/verify), or not", "https://acme.com/verify"],
+    ["https://acme.com/verify( later", "https://acme.com/verify"],
+  ])("9: keeps balanced parentheses in %j", (text, url) => {
+    expect(extractLinks([], text, "acme.com").kept.map((l) => l.url)).toEqual([url]);
+  });
+
+  it("10: finds bare URLs with an upper-case scheme", () => {
+    expect(extractLinks([], "Go to HTTPS://acme.com/verify", "acme.com").kept.map((l) => l.url)).toEqual(["https://acme.com/verify"]);
+  });
+
+  it("does not treat another .co.il domain as the sender's", () => {
+    expect(extractLinks([], "https://unrelated.co.il/verify", "company.co.il").kept).toEqual([]);
+  });
+
+  it.each([
+    ["plain", `https://acme.com/${"a".repeat(2_097_152)}`],
+    ["open parentheses", `https://acme.com/${"(".repeat(2_097_152)}`],
+    ["pairs", `https://acme.com/${"()".repeat(1_048_576)}`],
+    ["unclosed run", `https://acme.com/(${"a".repeat(2_097_152)}`],
+    ["many URLs", "https://a(".repeat(209_715)],
+    ["trailing punctuation", `https://acme.com/${".(".repeat(1_048_576)}a`],
+  ])("finds links in 2 MB quickly: %s", (_name, text) => {
+    const start = Date.now();
+    extractLinks([], text, "acme.com");
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
