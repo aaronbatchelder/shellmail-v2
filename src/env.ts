@@ -9,6 +9,15 @@ export interface Env {
   // Most owner code emails sent in any 24 hours, across all owners (default 80, for Resend Free's 100 a day).
   OWNER_MAIL_DAILY_CAP?: string;
   TRUSTED_AUTHSERV_ID: string;
+  // Optional separate registrable domain for demo inboxes (POST /v2/start). Unset: no demo inbox is issued.
+  TRY_DOMAIN?: string;
+  // Most demo inboxes issued in any 24 hours (default 1000). Past it, /v2/start still issues a session.
+  START_DEMO_DAILY_CAP?: string;
+  // Sender of the demo code mail, and the only address a demo inbox accepts mail from (default demo@DOMAIN).
+  DEMO_FROM?: string;
+  // Turnstile on the /go approval pages. Both are needed; see docs/deploy.md for running without them.
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET?: string;
   // Worker secret keying the IP rate-limit buckets (HMAC). Optional only for local dev: hosted must set it.
   RATE_KEY_SECRET?: string;
   MAILER_MODE: "resend" | "memory";
