@@ -37,6 +37,8 @@ export async function verifySvix(secret: string, headers: { id?: string; timesta
 }
 
 const STATUS: Record<string, string> = { "email.bounced": "bounced", "email.complained": "complained" };
+// pending, sent and failed < bounced_soft < bounced < complained.
+const RANK_SQL = (v: string) => `CASE ${v} WHEN 'bounced_soft' THEN 1 WHEN 'bounced' THEN 2 WHEN 'complained' THEN 3 ELSE 0 END`;
 
 // Resend's events are a few KB; anything much larger is not one, and is not read into memory.
 export const MAX_EVENT_BYTES = 64 * 1024;
@@ -62,8 +64,9 @@ async function boundedText(c: Context<AppEnv>): Promise<string> {
   return new TextDecoder().decode(chunks.length === 1 ? chunks[0] : new Uint8Array(chunks.flatMap((ch) => [...ch])));
 }
 
-// Only a permanent bounce counts toward suspension. Resend marks it bounce.type "Permanent"; a transient
-// (soft) bounce is recorded on the message but never suspends. An event without a type is treated as permanent.
+// Only a permanent bounce counts toward suspension. Resend marks it bounce.type "Permanent"; "Transient" and
+// "Undetermined" (and any other string) are recorded as bounced_soft and never suspend. An event with no
+// bounce.type at all is treated as permanent: the stricter reading, since it may be a hard bounce.
 const isHardBounce = (data: { bounce?: { type?: unknown } } | undefined) => {
   const type = data?.bounce?.type;
   return typeof type !== "string" || type.toLowerCase() === "permanent";
@@ -93,8 +96,10 @@ export async function resendEvents(c: Context<AppEnv>) {
     return c.json({ ok: true, ignored: true });
   }
 
+  // Statuses only move up (events can arrive late or out of order): a complaint or hard bounce is never
+  // replaced by a soft bounce, so it keeps counting toward suspension.
   const sent = await c.env.DB
-    .prepare("UPDATE sent_messages SET status = ? WHERE provider_id = ? RETURNING token_id")
+    .prepare(`UPDATE sent_messages SET status = ?1 WHERE provider_id = ?2 AND ${RANK_SQL("status")} < ${RANK_SQL("?1")} RETURNING token_id`)
     .bind(status, providerId)
     .first<{ token_id: string }>();
   if (!sent) {
