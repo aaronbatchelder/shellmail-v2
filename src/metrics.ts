@@ -120,6 +120,7 @@ export function track<E extends EventName>(
   }
 }
 
+// A value that is not a number (NaN) also lands in the last bucket: callers that can get one must check first.
 export function bucket<const B extends readonly number[]>(value: number, bounds: B): B[number] {
   for (const b of bounds) if (value <= b) return b;
   return bounds[bounds.length - 1]! as B[number];

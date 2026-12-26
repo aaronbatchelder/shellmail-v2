@@ -79,3 +79,12 @@ describe("first_code", () => {
     expect(m.of("first_code")).toEqual([["none"]]);
   });
 });
+
+it("records an unknown latency as na, not as the largest bucket", async () => {
+  const { token, inbox } = await setup();
+  await codeMail(inbox.address);
+  await env.DB.prepare("UPDATE messages SET received_at = 'not a time'").run();
+  const m = captureMetrics();
+  expect((await getCode(token, inbox.inbox_id)).status).toBe(200);
+  expect(codeEvents(m)).toEqual([{ dims: ["code", "0", "na", "false"], doubles: [1, 0, -1] }]);
+});

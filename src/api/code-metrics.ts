@@ -33,7 +33,8 @@ export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Respons
     const synthetic = isSynthetic(c.env, ownerId);
     const record = (outcome: Outcome, waitedMs: number, latencyMs: number | null) => {
       const waited = bucket(Math.floor(waitedMs / 1000), WAIT_BUCKETS);
-      const latency = latencyMs === null ? null : bucket(Math.floor(Math.max(0, latencyMs) / 1000), LATENCY_BUCKETS);
+      // Unknown (an unreadable timestamp gives NaN) is "na", never the largest bucket.
+      const latency = latencyMs === null || !Number.isFinite(latencyMs) ? null : bucket(Math.floor(Math.max(0, latencyMs) / 1000), LATENCY_BUCKETS);
       track(c.env, "wait_for_code", { outcome, waited_s: waited, latency_s: latency ?? "na", synthetic }, { waited_s: waited, latency_s: latency ?? -1 });
     };
 
