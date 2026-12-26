@@ -183,6 +183,17 @@ describe("resend mailer", () => {
   const mail = { to: "a@example.com", subject: "s", text: "secret 123456" };
   const send = () => getMailer({ ...env, MAILER_MODE: "resend", RESEND_API_KEY: "k" }).send(mail);
 
+  it.each([
+    ["ShellMail <codes@verified.example>", "ShellMail <codes@verified.example>"],
+    [undefined, `ShellMail <noreply@${env.DOMAIN}>`],
+    ["", `ShellMail <noreply@${env.DOMAIN}>`],
+  ])("sends from MAIL_FROM, else noreply@DOMAIN (%j)", async (MAIL_FROM, from) => {
+    const fetched = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}"));
+    vi.stubGlobal("fetch", fetched);
+    await getMailer({ ...env, MAILER_MODE: "resend", RESEND_API_KEY: "k", MAIL_FROM }).send(mail);
+    expect(JSON.parse(fetched.mock.calls[0]![1].body as string).from).toBe(from);
+  });
+
   it("reports a network error as mail_send_failed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.stubGlobal("fetch", async () => { throw new TypeError("network down"); });
