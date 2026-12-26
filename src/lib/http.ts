@@ -2,8 +2,41 @@
 import type { Context } from "hono";
 import { ApiError } from "./errors";
 
+// The largest JSON body any route takes: room for a v1 send at MAX_SEND_BYTES (256 KB) with JSON escaping.
+export const MAX_BODY_BYTES = 1024 * 1024;
+
+const tooLarge = () => new ApiError(413, "too_large", `The request body is larger than ${MAX_BODY_BYTES / 1024 / 1024} MB.`, "Send a smaller request.");
+
+// The body as text, refused once it passes `max` bytes: a declared Content-Length is checked first, and the
+// stream is cut off as soon as it runs over, so an oversized body is never held whole or parsed.
+export async function readCapped(req: Request, max: number): Promise<string> {
+  const declared = Number(req.headers.get("Content-Length"));
+  if (Number.isFinite(declared) && declared > max) throw tooLarge();
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const ch of chunks) {
+    all.set(ch, at);
+    at += ch.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
 export async function readBody(c: Context, required = true): Promise<Record<string, unknown>> {
-  const text = await c.req.text();
+  const text = await readCapped(c.req.raw, MAX_BODY_BYTES);
   if (!text.trim()) {
     if (!required) return {};
   } else {

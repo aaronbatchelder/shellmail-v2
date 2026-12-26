@@ -44,6 +44,10 @@ describe("scrubText", () => {
     expect(scrubText(`poll sms_${"a".repeat(32)} for ses_abcdefghijklmnop`)).toBe("poll <secret> for :id");
   });
 
+  it("removes sent-message, thread and webhook ids (Phase 2)", () => {
+    expect(scrubText("reply snt_abcdefghijklmnop in th_abcdefghijklmnop via whk_abcdefghijklmnop")).toBe("reply :id in :id via :id");
+  });
+
   it("removes v1-style sm_ agent tokens", () => {
     expect(scrubText(`auth sm_${"b".repeat(32)} failed`)).toBe("auth <secret> failed");
   });

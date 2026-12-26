@@ -65,6 +65,17 @@ describe("POST /v2/tokens with profile full", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens WHERE profile = 'full'").first<{ n: number }>())!.n).toBe(2);
   });
 
+  it("refuses demo and the local parts of DEMO_FROM and MAIL_FROM, read when the request arrives", async () => {
+    const { owner_key } = await fullOwner();
+    const as = (address: string, vars: object = {}) => call("POST", "/v2/tokens", { token: owner_key, body: { profile: "full", address }, env: vars as never });
+    expect((await as("demo")).json.error).toBe("invalid_address");
+    const vars = { DEMO_FROM: "Try-Bot@shellmail.test", MAIL_FROM: "ShellMail <Codes.Sender@shellmail.test>" };
+    expect((await as("try-bot", vars)).json.error).toBe("invalid_address");
+    expect((await as("codes.sender", vars)).json.error).toBe("invalid_address");
+    // Without those settings the same names are ordinary.
+    expect((await as("try-bot")).status).toBe(201);
+  });
+
   it("caps the quota of a new Full token at 10", async () => {
     const { owner_key } = await fullOwner();
     expect((await create(owner_key, { profile: "full", send_quota_daily: 50 })).json).toMatchObject({ error: "invalid_quota", max: 10 });
@@ -88,6 +99,19 @@ describe("PATCH /v2/tokens/:id", () => {
     expect(await me(a.token)).toMatchObject({ profile: "full", v1_address: a.address });
     const audit = await env.DB.prepare("SELECT detail_json FROM audit_log WHERE action = 'PATCH /v2/tokens/:id' ORDER BY id LIMIT 1").first<{ detail_json: string }>();
     expect(JSON.parse(audit!.detail_json)).toEqual({ changed: ["profile", "label"] });
+  });
+
+  it("raises to Full only while the owner may still create Full tokens", async () => {
+    const { a, owner_key } = await ownerOfMigrated();
+    const patch = (body: object) => call("PATCH", `/v2/tokens/${a.tokenId}`, { token: owner_key, body });
+    expect((await patch({ profile: "sandbox" })).status).toBe(200);
+    await env.DB.prepare("UPDATE owners SET full_tokens_allowed = 0 WHERE id = ?").bind(a.ownerId).run();
+    const r = await patch({ profile: "full" });
+    expect(r.status).toBe(403);
+    expect(r.json.error).toBe("full_not_enabled");
+    expect(await me(a.token)).toMatchObject({ profile: "sandbox" });
+    // Lowering, labels and quotas need no opt-in.
+    expect((await patch({ label: "x", profile: "sandbox" })).status).toBe(200);
   });
 
   it("keeps a quota within the token's plan, and refuses Full for a token without an address", async () => {

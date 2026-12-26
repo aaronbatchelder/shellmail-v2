@@ -2,7 +2,7 @@
 // POST /api/mail/send and GET /api/mail/sent, through Outbound.
 import type { Context } from "hono";
 import type { AppEnv } from "../app";
-import { domainOf } from "../../lib/domains";
+import { domainOf, hostMatches } from "../../lib/domains";
 import { ApiError } from "../../lib/errors";
 import { readBody } from "../../lib/http";
 import { checkRate } from "../../lib/ratelimit";
@@ -14,7 +14,11 @@ import { track } from "../../metrics";
 import { MAX_SEND_BYTES, SEND_BURST_PER_MINUTE, globalSendCap, ownerSendCap, reserveSend, sendDisabled } from "../../outbound";
 import { intParam, loadSummary, mailboxOf } from "./mailbox";
 
-const RECIPIENT = /^[^\s@,;<>"()\[\]\\]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}$/;
+// One plain address; the TLD letters only, or punycode (xn--...).
+const RECIPIENT = /^[^\s@,;<>"()\[\]\\]{1,64}@[a-z0-9.-]{1,253}\.(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
+// C0 and C1 controls (NUL, tab, CR, LF, NEL ...), DEL, and the Unicode line and paragraph separators: none
+// belongs in a header, and some mail software ends a header line at them.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const bad = (field: string, why: string, next: string) => new ApiError(400, "invalid_field", `${field}: ${why}`, next, { field });
 
 function text(v: unknown, field: string): string | null {
@@ -45,9 +49,13 @@ export async function sendMail(c: Context<AppEnv>) {
   const reply = original !== null;
 
   const to = (text(body.to, "to") ?? original?.from_address ?? null)?.trim().toLowerCase() ?? null;
-  if (!to || !RECIPIENT.test(to)) throw bad("to", "must be one email address", 'Send {"to": "user@example.com", ...}.');
+  if (!to || CONTROL.test(to) || !RECIPIENT.test(to)) throw bad("to", "must be one email address", 'Send {"to": "user@example.com", ...}.');
+  // Mail to this server's own domains would come straight back in: a loop, and a way round the quotas.
+  if ([c.env.DOMAIN, c.env.TRY_DOMAIN].some((d) => d && hostMatches(domainOf(to) ?? "", d.trim().toLowerCase()))) {
+    throw bad("to", "cannot be an address on this ShellMail server", "Send to an address elsewhere.");
+  }
   const subject = text(body.subject, "subject") ?? (original ? `Re: ${(original.subject ?? "").replace(/^re:\s*/i, "")}` : null);
-  if (!subject || /[\r\n]/.test(subject) || subject.length > 998) throw bad("subject", "must be one line of at most 998 characters", "Send a subject.");
+  if (!subject || CONTROL.test(subject) || subject.length > 998) throw bad("subject", "must be one line of at most 998 characters", "Send a subject.");
   // v1's openapi.json: to, subject and body_text are required; body_html is optional.
   const bodyText = text(body.body_text, "body_text");
   const bodyHtml = text(body.body_html, "body_html");
@@ -92,7 +100,7 @@ export async function sendMail(c: Context<AppEnv>) {
     });
     await c.env.DB.prepare("UPDATE sent_messages SET status = 'sent', provider_id = ? WHERE id = ?").bind(providerId, id).run();
   } catch (error) {
-    // A failed send does not count against the quota.
+    // Still counted against the quota (see reserveSend), but not shown as sent.
     await c.env.DB.prepare("UPDATE sent_messages SET status = 'failed' WHERE id = ?").bind(id).run();
     count("failed", reply);
     throw error;

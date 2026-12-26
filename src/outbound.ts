@@ -55,7 +55,9 @@ export async function reserveSend(
   limits: { quota: number; ownerCap: number; globalCap: number },
 ): Promise<SendLimit | null> {
   const dayAgo = new Date(Date.parse(row.now) - 24 * HOUR).toISOString();
-  const counted = "created_at > ?14 AND status != 'failed'";
+  // Every attempt counts, failed ones too: a provider call that timed out may still have sent the mail, and
+  // a retry must not be able to send it twice past the quota.
+  const counted = "created_at > ?14";
   const res = await db
     .prepare(
       "INSERT INTO sent_messages (id, token_id, owner_id, inbox_id, to_address, subject, body_text, body_html, message_id_header, in_reply_to, reply_to_email, thread_id, status, created_at) " +
@@ -77,6 +79,6 @@ export async function reserveSend(
 
 export async function sentToday(db: D1Database, tokenId: string): Promise<number> {
   const dayAgo = new Date(Date.now() - 24 * HOUR).toISOString();
-  const row = await db.prepare("SELECT COUNT(*) AS n FROM sent_messages WHERE token_id = ? AND created_at > ? AND status != 'failed'").bind(tokenId, dayAgo).first<{ n: number }>();
+  const row = await db.prepare("SELECT COUNT(*) AS n FROM sent_messages WHERE token_id = ? AND created_at > ?").bind(tokenId, dayAgo).first<{ n: number }>();
   return row!.n;
 }

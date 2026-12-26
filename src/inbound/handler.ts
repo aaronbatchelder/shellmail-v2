@@ -114,6 +114,9 @@ const unparsed = (): Summary => ({
 });
 
 const SEARCH_TEXT_CHARS = 20_000;
+// Lower-cased here, not by SQLite (whose lower() knows only ASCII), and cut by code point so no character is
+// split. The v1 search lower-cases its query the same way.
+const searchable = (text: string) => Array.from(text.toLowerCase()).slice(0, SEARCH_TEXT_CHARS).join("");
 
 async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, forDomain: string | null, env: Env): Promise<Summary> {
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
@@ -134,7 +137,7 @@ async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Dat
     messageId: truncate(parsed.messageId, MAX_HEADER_CHARS),
     inReplyTo: truncate(parsed.inReplyTo, MAX_HEADER_CHARS),
     references: truncate(parsed.references, MAX_HEADER_CHARS),
-    searchText: failed ? "" : clean.text.slice(0, SEARCH_TEXT_CHARS).toLowerCase(),
+    searchText: failed ? "" : searchable(clean.text),
     senderDomain,
     verified,
     // <style> rules trip on ordinary preheaders, so this is recorded but is not a flag.
@@ -144,6 +147,9 @@ async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Dat
     links: failed ? { kept: [], ignored: [] } : { kept: storable(links.kept), ignored: storable(rankIgnored(links.ignored)) },
   };
 }
+
+const searchBody = (s: Summary) =>
+  [s.subject, s.fromName, s.fromAddress].filter((v) => v).map((v) => v!.toLowerCase()).concat(s.searchText ? [s.searchText] : []).join("\n");
 
 // One batch, so the message and its extractions are written together or not at all.
 async function store(
@@ -173,10 +179,11 @@ async function store(
         .prepare("INSERT INTO extractions (id, message_id, kind, value, host, ignored_reason, rank) VALUES (?, ?, 'link', ?, ?, ?, ?)")
         .bind(newId("ex"), m.id, l.url, l.host, l.reason, l.rank),
     ),
-    // Only a persistent Full-token inbox (a v1 mailbox) keeps searchable text.
+    // Only a persistent Full-token inbox (a v1 mailbox) keeps searchable text: the signed subject and the
+    // sender (stored in messages anyway, here lower-cased for non-ASCII matching), then the body text.
     db
       .prepare("INSERT INTO search_text (message_id, body) SELECT ?1, ?2 FROM inboxes WHERE id = ?3 AND keep = 1 AND assigned_token IS NOT NULL AND ?2 != ''")
-      .bind(m.id, s.searchText, m.inboxId),
+      .bind(m.id, searchBody(s), m.inboxId),
     // Deleted or expired while this message was processed: queued in the same write, in case the handler is
     // killed before it can purge.
     db
@@ -204,7 +211,7 @@ export async function writeDemoMessage(env: Env, inbox: { id: string; ownerId: s
     messageId: `<${newId("em")}@shellmail-demo>`,
     inReplyTo: null,
     references: null,
-    // A demo inbox is never a v1 mailbox: store() keeps no search text for it.
+    // A demo inbox is never a v1 mailbox (keep = 0): store() keeps no search text for it.
     searchText: "",
     senderDomain: domainOf(from),
     verified: true,
@@ -301,12 +308,14 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
       if (inbox.expires_at !== null && held.unverified >= MAX_UNVERIFIED_HELD) return reject("inbox_full");
       if (held.unverified_recent >= MAX_UNVERIFIED_PER_HOUR) throw new InboxBusy();
     }
-    // An owner who discards bodies never has one written; extraction works from memory.
-    if (!demo && !readSettings(inbox.settings_json).discard_bodies) {
+    // An owner who discards bodies never has one written, nor any searchable body text; extraction works
+    // from memory.
+    const discard = readSettings(inbox.settings_json).discard_bodies;
+    if (!demo && !discard) {
       r2Key = `${inbox.id}/${messageId}.eml`;
       await env.MAIL.put(r2Key, raw);
     }
-    await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, summary);
+    await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, discard ? { ...summary, searchText: "" } : summary);
     storedIn = inbox.id;
     await audit(env.DB, {
       ownerId: inbox.owner_id,
