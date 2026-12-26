@@ -24,7 +24,9 @@ export function normalizeDomain(input: string): string | null {
     return null;
   }
   const h = cleanHost(host);
-  return h ? h.replace(/^www\./, "") : null;
+  if (!h?.startsWith("www.")) return h;
+  // www.com is a site of its own: what is left of it is only a suffix.
+  return registrableHost(h.slice(4)) ?? h;
 }
 
 export function hostMatches(host: string, domain: string): boolean {

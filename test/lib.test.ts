@@ -42,6 +42,14 @@ describe("domains", () => {
     expect(normalizeDomain("not a domain")).toBeNull();
     expect(normalizeDomain("localhost")).toBeNull();
   });
+  it.each([
+    ["www.com", "www.com"],
+    ["https://www.co.uk/signup", "www.co.uk"],
+    ["www.www.com", "www.com"],
+    ["www.acme.co.uk", "acme.co.uk"],
+  ])("strips www only when a site is left: %s is %s", (input, domain) => {
+    expect(normalizeDomain(input)).toBe(domain);
+  });
   it("matches hosts to domains", () => {
     expect(hostMatches("mail.acme.com", "acme.com")).toBe(true);
     expect(hostMatches("acme.com", "acme.com")).toBe(true);

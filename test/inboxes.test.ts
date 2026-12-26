@@ -76,7 +76,7 @@ describe("create_inbox", () => {
     const { agent_token } = await signup();
     const bad = [
       "not a site", "", 42, "https://user:pw@acme.com", "user@acme.com", "1.2.3.4", "http://127.0.0.1/x", "http://0x7f000001",
-      "http://[::1]/", "com", "co.uk", "www.co.uk", "vercel.app", "https://vercel.app/signup", "github.io.",
+      "http://[::1]/", "com", "co.uk", "vercel.app", "https://vercel.app/signup", "github.io.",
     ];
     for (const site of bad) {
       const r = await call("POST", "/v2/inboxes", { token: agent_token, body: { for: site } });
