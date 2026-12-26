@@ -1,6 +1,6 @@
 // test/owner-admin.test.ts
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/lib/crypto";
 import { memoryOutbox } from "../src/mailer";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings";
@@ -181,6 +181,17 @@ describe("concurrent settings updates", () => {
     const row = await env.DB.prepare("SELECT settings_json FROM owners").first<{ settings_json: string }>();
     expect(JSON.parse(row!.settings_json)).toMatchObject({ allow_keep: false, discard_bodies: true, audit_retention_days: 7 });
   });
+});
+
+it("answers 404 for a settings update when the owner row is gone", async () => {
+  const { owner_key } = await signup("gone@example.com");
+  const prepare = env.DB.prepare.bind(env.DB);
+  const spy = vi.spyOn(env.DB, "prepare").mockImplementation((sql) =>
+    sql.startsWith("SELECT settings_json FROM owners") ? ({ bind: () => ({ first: async () => null }) } as unknown as D1PreparedStatement) : prepare(sql),
+  );
+  const r = await call("PUT", "/v2/settings", { token: owner_key, body: { allow_keep: false } });
+  spy.mockRestore();
+  expect([r.status, r.json.error]).toEqual([404, "not_found"]);
 });
 
 const newInbox = async (token: string, body: object = {}) => (await call("POST", "/v2/inboxes", { token, body })).json;

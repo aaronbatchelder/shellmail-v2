@@ -119,7 +119,8 @@ export async function updateSettings(c: Context<AppEnv>) {
   // Compare-and-swap: write only over the value that was merged into, so concurrent updates cannot undo each other.
   for (let attempt = 0; attempt < SETTINGS_ATTEMPTS; attempt++) {
     const row = await c.env.DB.prepare("SELECT settings_json FROM owners WHERE id = ?").bind(id).first<{ settings_json: string | null }>();
-    const current = row?.settings_json ?? null;
+    if (!row) throw new ApiError(404, "not_found", "No such owner account.", "Sign up again with POST /v2/owners.");
+    const current = row.settings_json;
     const next = mergeSettings(readSettings(current), body);
     const res = await c.env.DB.prepare("UPDATE owners SET settings_json = ?1 WHERE id = ?2 AND settings_json IS ?3").bind(JSON.stringify(next), id, current).run();
     if (!res.meta.changes) continue;
