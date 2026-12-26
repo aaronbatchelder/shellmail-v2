@@ -19,7 +19,7 @@ const genuine = (to: string) =>
 // Policy matrix
 // ---------------------------------------------------------------------------------------------
 
-const CREDENTIALS = ["no credential", "invalid token", "revoked agent token", "owner key", "agent token", "other owner's key", "other owner's agent token"] as const;
+const CREDENTIALS = ["no credential", "invalid token", "revoked agent token", "owner key", "agent token", "other owner's key", "other owner's agent token", "sibling agent token"] as const;
 type Credential = (typeof CREDENTIALS)[number];
 type Outcome = readonly [status: number, error?: string];
 
@@ -30,10 +30,10 @@ const OK: Outcome = [200];
 const CREATED: Outcome = [201];
 
 // One cell per credential, in CREDENTIALS order.
-type Row = readonly [Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome];
-const open = (o: Outcome): Row => [o, o, o, o, o, o, o]; // public: the credential is ignored
-const ownerRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUTH, own, WRONG, other, WRONG];
-const agentRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUTH, WRONG, own, WRONG, other];
+type Row = readonly [Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome, Outcome];
+const open = (o: Outcome): Row => [o, o, o, o, o, o, o, o]; // public: the credential is ignored
+const ownerRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUTH, own, WRONG, other, WRONG, WRONG];
+const agentRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUTH, WRONG, own, WRONG, other, other];
 
 const MATRIX: Record<string, Row> = {
   "GET /health": open(OK),
@@ -82,6 +82,7 @@ async function world() {
     "agent token": a.agent_token,
     "other owner's key": b.owner_key,
     "other owner's agent token": b.agent_token,
+    "sibling agent token": spare.token, // same owner, neither creator nor assignee
   };
   const ids: Record<string, string> = {
     "/v2/tokens/:id": spare.id,
@@ -122,6 +123,10 @@ describe("policy matrix", () => {
     if (who.startsWith("other owner") && ROUTES[route]!.auth !== "none") {
       for (const id of aIds) expect(r.text).not.toContain(id);
       expect(await stateOfA()).toEqual(before);
+    }
+    if (who === "sibling agent token" && ROUTES[route]!.auth === "agent") {
+      for (const id of aIds) expect(r.text).not.toContain(id);
+      if (status !== 201) expect(await stateOfA()).toEqual(before);
     }
   });
 });
@@ -166,6 +171,7 @@ async function agentResponses(token: string, inbox: Inbox) {
       const page = await get(`${base}/emails?after=${after}&trusted_only=${trusted}`);
       expect(page.status).toBe(200);
       all.push(page);
+      if (trusted === "true") expect(page.json.emails.filter((e: any) => e.withheld)).toEqual([]);
       if (trusted === "false") listed.push(...page.json.emails);
       if (!page.json.has_more) break;
       after = page.json.latest_email_id;
@@ -252,6 +258,22 @@ describe("safety regressions", () => {
     expectClean(after.all);
   });
 
+  // No `for`: sender verification is then the only check there is.
+  it("without an anchor, unverified mail still reaches the agent in no response", async () => {
+    const { agent_token } = await signup();
+    const inbox = await newInbox(agent_token, {});
+    await deliver(evil(inbox.address, ANCHOR, `mx.test; dkim=fail header.d=${ANCHOR}`));
+    await deliver(evil(inbox.address, UNRELATED));
+    const before = await agentResponses(agent_token, inbox);
+    expect(before.code.json.error).toBe("ignored_other_domain");
+    expect(before.listed.map((e) => e.withheld)).toEqual(["sender_unverified", "sender_unverified"]);
+    expectClean(before.all);
+    await genuine(inbox.address);
+    const after = await agentResponses(agent_token, inbox);
+    expect(after.code.json).toMatchObject({ code: GENUINE_CODE, link: null });
+    expectClean(after.all);
+  });
+
   it("a hidden fake code and link in mail from the real sender are never returned", async () => {
     const { agent_token } = await signup();
     const inbox = await newInbox(agent_token);
@@ -264,7 +286,7 @@ describe("safety regressions", () => {
       auth: pass(ANCHOR),
       html:
         `<div style="display:none">${hidden}</div><p>Your code is ${GENUINE_CODE}</p><p>${BODY}</p>` +
-        `<span style="font-size:0">${hidden}</span><p hidden>${hidden}</p><!-- ${hidden} -->`,
+        `<span style="color:#fff">Your verification code is ${FAKE_CODE}</span><span style="font-size:0">${hidden}</span><p hidden>${hidden}</p><!-- ${hidden} -->`,
     });
     const r = await agentResponses(agent_token, inbox);
     expect(r.code.json).toMatchObject({ code: GENUINE_CODE, link: null });
