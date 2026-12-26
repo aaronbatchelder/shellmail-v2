@@ -96,11 +96,11 @@ describe("POST /api/mail/send", () => {
     expect((await send(a.token, { ...hello, to: "user@xn--exmple-cua.com" })).status).toBe(201);
   });
 
-  it("enforces the plan's daily quota, not counting failed sends", async () => {
+  it("enforces the plan's daily quota, counting a send the provider failed (it may have gone out)", async () => {
     const a = await migratedAccount({ plan: "free" });
     memoryMailer.failNext = true;
     expect((await send(a.token, hello)).status).toBe(502);
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 9; i++) {
       if (i % 5 === 0) await clearBurst();
       expect((await send(a.token, hello)).status, `send ${i}`).toBe(201);
     }

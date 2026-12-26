@@ -100,7 +100,7 @@ export async function sendMail(c: Context<AppEnv>) {
     });
     await c.env.DB.prepare("UPDATE sent_messages SET status = 'sent', provider_id = ? WHERE id = ?").bind(providerId, id).run();
   } catch (error) {
-    // A failed send does not count against the quota.
+    // Still counted against the quota (see reserveSend), but not shown as sent.
     await c.env.DB.prepare("UPDATE sent_messages SET status = 'failed' WHERE id = ?").bind(id).run();
     count("failed", reply);
     throw error;
