@@ -80,6 +80,22 @@ describe("POST /api/mail/send", () => {
     expect(memoryOutbox).toEqual([]);
   });
 
+  it("refuses control characters, loops to this server, and allows punycode TLDs", async () => {
+    const a = await migratedAccount();
+    for (const to of ["x\u0000y@example.com", "x\u0085y@example.com", "x\u2028y@example.com", "x\u007fy@example.com"]) {
+      expect((await send(a.token, { ...hello, to })).json.field, JSON.stringify(to)).toBe("to");
+    }
+    for (const subject of ["a\u2028Bcc: x", "a\u2029b", "a\u0085b", "a\u0000b", "a\tb", "a\u009bb"]) {
+      expect((await send(a.token, { ...hello, subject })).json.field, JSON.stringify(subject)).toBe("subject");
+    }
+    for (const to of ["me@shellmail.test", "x@mx.shellmail.test", "x@shellmail-try.test", "X@ShellMail.Test"]) {
+      expect((await send(a.token, { ...hello, to })).json, to).toMatchObject({ field: "to", code: "invalid_field" });
+    }
+    expect(memoryOutbox).toEqual([]);
+    expect((await send(a.token, { ...hello, to: "user@example.xn--p1ai" })).status).toBe(201);
+    expect((await send(a.token, { ...hello, to: "user@xn--exmple-cua.com" })).status).toBe(201);
+  });
+
   it("enforces the plan's daily quota, not counting failed sends", async () => {
     const a = await migratedAccount({ plan: "free" });
     memoryMailer.failNext = true;
