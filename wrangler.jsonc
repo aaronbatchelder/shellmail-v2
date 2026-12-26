@@ -24,6 +24,7 @@
       "r2_buckets": [{ "binding": "MAIL", "bucket_name": "shellmail-v2-staging-mail" }],
       "vars": {
         "DOMAIN": "v2test.shellmail.ai",
+        "MAIL_FROM": "ShellMail <noreply@shellmail.ai>",
         "TRUSTED_AUTHSERV_ID": "mx.cloudflare.net",
         "MAILER_MODE": "resend",
         "RETENTION_MAX_INBOXES": "8"
