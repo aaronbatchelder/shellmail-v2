@@ -7,11 +7,13 @@ import { createOwner, recoverOwner, verifyOwner } from "./owners";
 import { decideLink, decideNotice, sendLink, showLink, showNotice, showStart } from "./go";
 import { pollSession, sendDemo, startSession } from "./start";
 import { me } from "./me";
+import { deleteMail, listMail, readMail, updateMail } from "./v1/mail";
 import { receiveTelemetry } from "./telemetry";
 
 export const app = createApp();
 
-register(app, "GET /health", (c) => c.json({ ok: true }));
+// v1 clients read {service, status, domain} (openapi.json); ok stays for v2 monitors.
+register(app, "GET /health", (c) => c.json({ ok: true, service: "shellmail", status: "ok", domain: c.env.DOMAIN }));
 register(app, "POST /v2/telemetry", receiveTelemetry);
 register(app, "POST /v2/start", startSession);
 register(app, "POST /v2/start/poll", pollSession);
@@ -40,3 +42,9 @@ register(app, "GET /v2/inboxes/:id/code", withCodeMetrics(waitForCode));
 register(app, "GET /v2/inboxes/:id/emails", listEmails);
 register(app, "GET /v2/emails/:id/raw", rawEmail);
 register(app, "POST /v2/demo/send", sendDemo);
+
+// v1 adapter. Static /api/mail/* paths first: Hono tries matching routes in registration order.
+register(app, "GET /api/mail", listMail);
+register(app, "GET /api/mail/:id", readMail);
+register(app, "PATCH /api/mail/:id", updateMail);
+register(app, "DELETE /api/mail/:id", deleteMail);

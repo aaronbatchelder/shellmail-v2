@@ -14,6 +14,9 @@ export type Tier = "verified" | "unclaimed";
 // Deny by default: without it, an unclaimed token gets 403 claim_required.
 export type RouteRule = { auth: "none" } | { auth: "owner" } | { auth: "agent"; minProfile: Profile; unclaimed?: true };
 
+// Never `unclaimed: true`: an agent no human has approved gets nothing of v1's (and is Sandbox anyway).
+const FULL: RouteRule = { auth: "agent", minProfile: "full" };
+
 // Deny by default: a route can only be registered if it has a rule here (see src/api/app.ts).
 export const ROUTES: Record<string, RouteRule> = {
   "GET /health": { auth: "none" },
@@ -47,6 +50,11 @@ export const ROUTES: Record<string, RouteRule> = {
   "GET /v2/inboxes/:id/code": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   "GET /v2/inboxes/:id/emails": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   "POST /v2/demo/send": { auth: "agent", minProfile: "sandbox", unclaimed: true },
+  // v1-compatible paths (spec section 9): Full tokens only.
+  "GET /api/mail": FULL,
+  "GET /api/mail/:id": FULL,
+  "PATCH /api/mail/:id": FULL,
+  "DELETE /api/mail/:id": FULL,
 };
 
 // The tools a client may offer for each profile, with the routes each one calls. GET /v2/me returns them, so
