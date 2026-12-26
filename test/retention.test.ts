@@ -2,6 +2,7 @@ import { applyD1Migrations, createExecutionContext, createScheduledController, r
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import { queuePurge } from "../src/purge";
 import { runRetention } from "../src/retention";
 import { call, deliver, pass, signup } from "./helpers";
 
@@ -90,6 +91,40 @@ it("queues the leftovers of deleted inboxes when the queue is created", async ()
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
   const { results } = await env.DB.prepare("SELECT inbox_id FROM purge_queue").all();
   expect(results).toEqual([{ inbox_id: "gone" }]);
+});
+
+it("never purges a live inbox queued while the run is under way", async () => {
+  const { agent_token } = await signup();
+  const inbox = await createInbox(agent_token, { keep: true });
+  await mail(inbox.address);
+  const key = await keyOf(inbox.inbox_id);
+  // Queued just after the run has unqueued the live inboxes, as a failed late-purge check could.
+  const db = {
+    prepare: (sql: string) => {
+      const statement = env.DB.prepare(sql);
+      if (!sql.startsWith("DELETE FROM purge_queue WHERE EXISTS")) return statement;
+      return {
+        bind: (...args: unknown[]) => ({
+          run: async () => {
+            const result = await statement.bind(...args).run();
+            await queuePurge(env, inbox.inbox_id);
+            return result;
+          },
+        }),
+      };
+    },
+    batch: (statements: D1PreparedStatement[]) => env.DB.batch(statements),
+  } as unknown as D1Database;
+
+  expect(await runRetention({ ...env, DB: db })).toMatchObject({ inboxes_purged: 0, inboxes_failed: 0 });
+
+  expect(await count("purge_queue")).toBe(1);
+  expect(await count("messages WHERE inbox_id = ?", inbox.inbox_id)).toBe(1);
+  expect(await env.MAIL.head(key)).not.toBeNull();
+  expect(await count("inboxes WHERE id = ? AND deleted_at IS NULL AND expires_at IS NULL", inbox.inbox_id)).toBe(1);
+  // The next run unqueues it.
+  await runRetention(env);
+  expect(await count("purge_queue")).toBe(0);
 });
 
 it("keeps rate events long enough for the daily cap", async () => {
