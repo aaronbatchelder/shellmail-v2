@@ -19,6 +19,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "POST /v2/owners/verify": { auth: "none" },
   "POST /v2/owners/recover": { auth: "none" },
   "POST /v2/telemetry": { auth: "none" },
+  "POST /v2/start": { auth: "none" },
+  "POST /v2/start/poll": { auth: "none" },
   "POST /v2/tokens": { auth: "owner" },
   "GET /v2/tokens": { auth: "owner" },
   "DELETE /v2/tokens/:id": { auth: "owner" },

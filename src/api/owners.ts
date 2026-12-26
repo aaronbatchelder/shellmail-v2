@@ -29,10 +29,10 @@ const RESERVED_TLDS = ["invalid", "test", "example", "localhost", "local", "onio
 function reservedEmailDomain(domain: string, env: Env): boolean {
   if (RESERVED_TLDS.includes(domain.slice(domain.lastIndexOf(".") + 1))) return true;
   const extra = (env.RESERVED_EMAIL_DOMAINS ?? "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
-  return [env.DOMAIN, ...extra].some((d) => hostMatches(domain, d));
+  return [env.DOMAIN, env.TRY_DOMAIN?.trim().toLowerCase(), ...extra].some((d) => d && hostMatches(domain, d));
 }
 
-function normEmail(v: unknown, env: Env): string {
+export function normEmail(v: unknown, env: Env): string {
   const email = typeof v === "string" ? v.trim().toLowerCase() : "";
   const at = email.lastIndexOf("@");
   const domain = email.slice(at + 1);
@@ -59,7 +59,7 @@ async function rateLimitIp(c: Context<AppEnv>, name: "code" | "verify", limit: n
   await checkRate(c.env.DB, `${name}-net:${wide}`, limit * WIDE_FACTOR, HOUR);
 }
 
-async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
+export async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
   // IP first, so a blocked IP cannot go on using up other people's per-email allowance.
   await rateLimitIp(c, "code", CODE_IP_LIMIT);
   const who = await emailRateKey(rateKeySecret(c.env), email);
@@ -86,7 +86,7 @@ async function mailerBusy(db: D1Database): Promise<ApiError> {
 }
 
 // Spent in one statement, so parallel requests cannot pass the cap.
-async function takeMailBudget(c: Context<AppEnv>): Promise<void> {
+export async function takeMailBudget(c: Context<AppEnv>): Promise<void> {
   if (!(await takeRate(c.env.DB, OWNER_MAIL_KEY, ownerMailCap(c.env), DAY))) throw await mailerBusy(c.env.DB);
 }
 

@@ -12,8 +12,17 @@ export function newId(prefix: string): string {
   return `${prefix}_${randomString(16)}`;
 }
 
-export function newSecret(prefix: "smo" | "sma"): string {
+export function newSecret(prefix: "smo" | "sma" | "sms"): string {
   return `${prefix}_${randomString(32)}`;
+}
+
+// Base32 of HMAC-SHA256(key, message), `length` characters (at most 32).
+export async function hmacBase32(key: string, message: string, length = 32): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(message)));
+  let out = "";
+  for (const b of sig.slice(0, length)) out += B32[b & 31];
+  return out;
 }
 
 export function randomCode6(): string {

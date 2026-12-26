@@ -1,0 +1,191 @@
+// src/api/start.ts — the device flow folded into an agent's first call (proposal 5.3, 5.7).
+// POST /v2/start issues a session, an unclaimed owner with one Sandbox token, and optionally a demo inbox.
+// Nothing here sends mail, and nothing here ever returns an owner key.
+import type { Context } from "hono";
+import type { AppEnv } from "./app";
+import { CLIENT_HEADER, clientOf } from "../client";
+import { newId, newSecret, randomString, sha256Hex } from "../lib/crypto";
+import { domainOf } from "../lib/domains";
+import { ApiError } from "../lib/errors";
+import { clampWait, clock, readBody } from "../lib/http";
+import { DAY, HOUR, checkRate, takeRate } from "../lib/ratelimit";
+import { ipBuckets, rateKeySecret } from "../lib/ratekeys";
+import { isoIn, nowIso } from "../lib/time";
+import type { Env } from "../env";
+import { track, type Dims } from "../metrics";
+import {
+  DEMO_INBOX_TTL_MS,
+  SESSION_SECRET,
+  SESSION_TTL_MS,
+  UNCLAIMED_SETTINGS,
+  agentTokenFor,
+  cleanClient,
+  demoSender,
+  formatUserCode,
+  newUserCode,
+  placeholderEmail,
+  tryDomain,
+} from "../start";
+import { normEmail } from "./owners";
+
+const START_PER_HOUR = 3;
+const START_PER_DAY = 10;
+const START_WIDE_PER_DAY = 30;
+const DEFAULT_DEMO_DAILY_CAP = 1000;
+const POLLS_PER_MINUTE = 120;
+const POLL_INTERVAL_S = 2;
+const INSERT_ATTEMPTS = 3;
+
+export type FunnelStep = Dims<"start_funnel">["step"];
+export const funnel = (env: Env, step: FunnelStep, client: string | null) => track(env, "start_funnel", { step, client: clientOf(client ?? undefined) });
+
+function demoCap(env: Env): number {
+  const n = Number(env.START_DEMO_DAILY_CAP?.trim() || NaN);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_DEMO_DAILY_CAP;
+}
+
+const origin = (c: Context<AppEnv>) => new URL(c.req.url).origin;
+export const verifyUrl = (c: Context<AppEnv>, userCode: string) => `${origin(c)}/go/${formatUserCode(userCode)}`;
+
+// The two-letter country Cloudflare saw the request from, for the approval page. Nothing finer is kept.
+function countryOf(c: Context<AppEnv>): string | null {
+  const country = (c.req.raw as { cf?: { country?: unknown } }).cf?.country;
+  return typeof country === "string" && /^[A-Z]{2}$/.test(country) ? country : null;
+}
+
+export async function startSession(c: Context<AppEnv>) {
+  const body = await readBody(c, false);
+  const email = body.email === undefined || body.email === null ? null : normEmail(body.email, c.env);
+  if (body.demo !== undefined && body.demo !== null && typeof body.demo !== "boolean") {
+    throw new ApiError(400, "invalid_demo", "`demo` must be true or false.", "Send demo as a JSON boolean, or leave it out.");
+  }
+  const client = cleanClient(body.client) ?? cleanClient(c.req.header(CLIENT_HEADER));
+
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const { narrow, wide } = await ipBuckets(ip, rateKeySecret(c.env));
+  await checkRate(c.env.DB, `start-ip:${narrow}`, START_PER_HOUR, HOUR);
+  await checkRate(c.env.DB, `start-ip-day:${narrow}`, START_PER_DAY, DAY);
+  await checkRate(c.env.DB, `start-net-day:${wide}`, START_WIDE_PER_DAY, DAY);
+
+  const domain = tryDomain(c.env);
+  // Past the cap the session is still issued: exhausting it takes away the shortcut, never onboarding.
+  const demo = body.demo !== false && domain !== null && (await takeRate(c.env.DB, "start-demo", demoCap(c.env), DAY));
+
+  const secret = newSecret("sms");
+  const token = await agentTokenFor(secret);
+  const ownerId = newId("own");
+  const tokenId = newId("tok");
+  const sessionId = newId("ses");
+  const inboxId = newId("ibx");
+  const now = nowIso();
+  const expiresAt = isoIn(SESSION_TTL_MS);
+  const demoExpiresAt = isoIn(DEMO_INBOX_TTL_MS);
+  const db = c.env.DB;
+  const [secretHash, tokenHash, unusableKeyHash] = await Promise.all([sha256Hex(secret), sha256Hex(token), sha256Hex(newSecret("smo"))]);
+
+  let userCode = "";
+  let address = "";
+  for (let attempt = 0; ; attempt++) {
+    userCode = newUserCode();
+    address = `${randomString(10)}@${domain}`;
+    const stmts = [
+      db
+        .prepare(
+          "INSERT INTO owners (id, email, owner_key_hash, settings_json, tier, unclaimed_expires_at, origin_client, created_at) VALUES (?, ?, ?, ?, 'unclaimed', ?, ?, ?)",
+        )
+        .bind(ownerId, placeholderEmail(ownerId), unusableKeyHash, JSON.stringify(UNCLAIMED_SETTINGS), expiresAt, client, now),
+      db.prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, label, created_at) VALUES (?, ?, ?, 'sandbox', 'first run', ?)").bind(tokenId, ownerId, tokenHash, now),
+      db
+        .prepare(
+          "INSERT INTO start_sessions (id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at) " +
+            "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(sessionId, secretHash, userCode, email, ownerId, tokenId, client, countryOf(c), narrow, now, expiresAt),
+    ];
+    if (demo) {
+      // Anchored on the demo sender's domain, so wait_for_code checks the sender too.
+      stmts.push(
+        db
+          .prepare("INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, keep, expires_at, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)")
+          .bind(inboxId, ownerId, tokenId, address, domainOf(demoSender(c.env)), demoExpiresAt, now),
+      );
+    }
+    try {
+      await db.batch(stmts);
+      break;
+    } catch (error) {
+      // A user code or address drawn twice: draw again. The batch is one transaction, so nothing was kept.
+      if (attempt + 1 >= INSERT_ATTEMPTS || !(error instanceof Error && error.message.includes("UNIQUE constraint failed"))) throw error;
+    }
+  }
+
+  funnel(c.env, "start_created", client);
+  if (demo) funnel(c.env, "demo_issued", client);
+  const url = verifyUrl(c, userCode);
+  return c.json(
+    {
+      session_secret: secret,
+      user_code: formatUserCode(userCode),
+      verify_url: url,
+      expires_at: expiresAt,
+      poll_interval_s: POLL_INTERVAL_S,
+      demo: demo ? { agent_token: token, inbox_id: inboxId, address, expires_at: demoExpiresAt } : null,
+      message: demo
+        ? "Ask your human to open verify_url and approve (one click). Until then, only the demo inbox works: POST /v2/demo/send, then wait_for_code on it."
+        : "Ask your human to open verify_url and approve (one click). Then POST /v2/start/poll returns your agent token.",
+    },
+    201,
+  );
+}
+
+interface SessionRow {
+  id: string;
+  status: string;
+  expires_at: string;
+  user_code: string;
+  client: string | null;
+}
+
+const sessionGone = (code: "session_expired" | "session_denied") =>
+  new ApiError(
+    410,
+    code,
+    code === "session_expired" ? "This session has expired, or does not exist." : "The human denied this session.",
+    "POST /v2/start again.",
+  );
+
+// Marks a pending session past its expiry as expired. Only the request that changes it counts it.
+export async function expireSession(env: Env, s: SessionRow): Promise<void> {
+  const r = await env.DB.prepare("UPDATE start_sessions SET status = 'expired' WHERE id = ? AND status = 'pending'").bind(s.id).run();
+  if (r.meta.changes === 1) funnel(env, "expired_unapproved", s.client);
+}
+
+export async function pollSession(c: Context<AppEnv>) {
+  const body = await readBody(c);
+  const secret = typeof body.session_secret === "string" ? body.session_secret : "";
+  if (!SESSION_SECRET.test(secret)) {
+    throw new ApiError(400, "invalid_session_secret", "`session_secret` must be the value POST /v2/start returned.", "Send {\"session_secret\": \"sms_...\"}.");
+  }
+  const waitS = clampWait(typeof body.wait === "number" || typeof body.wait === "string" ? String(body.wait) : undefined, 0);
+  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
+  let s = await lookup.first<SessionRow>();
+  if (!s) throw sessionGone("session_expired");
+  await checkRate(c.env.DB, `poll:${s.id}`, POLLS_PER_MINUTE, 60_000);
+
+  const started = clock.now();
+  const deadline = started + waitS * 1000;
+  for (;;) {
+    if (s.status === "approved") return c.json({ status: "approved", agent_token: await agentTokenFor(secret), profile: "sandbox" });
+    if (s.status === "denied") throw sessionGone("session_denied");
+    if (s.status !== "pending" || s.expires_at <= nowIso()) {
+      await expireSession(c.env, s);
+      throw sessionGone("session_expired");
+    }
+    const now = clock.now();
+    if (now >= deadline) {
+      return c.json({ status: "pending", expires_at: s.expires_at, verify_url: verifyUrl(c, s.user_code), poll_interval_s: POLL_INTERVAL_S });
+    }
+    await clock.sleep(Math.min(POLL_INTERVAL_S * 1000, deadline - now));
+    s = (await lookup.first<SessionRow>()) ?? { ...s, status: "expired" };
+  }
+}

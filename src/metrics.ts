@@ -17,6 +17,19 @@ export const COUNT_BUCKETS = [0, 1, 10, 100, 1000, 10000, 100000] as const;
 // Client channels (src/client.ts). "other": a header we don't recognise; "none": no header.
 export const CLIENTS = ["clawhub-skill", "mcp", "cli", "sdk", "other", "none"] as const;
 
+// The no-signup first run (POST /v2/start), step by step. "expired_unapproved": a session that reached 72 h
+// without approval, counted once (by poll or by retention).
+export const FUNNEL_STEPS = [
+  "start_created",
+  "demo_issued",
+  "demo_code_sent",
+  "demo_code_returned",
+  "link_sent",
+  "approved",
+  "denied",
+  "expired_unapproved",
+] as const;
+
 export const EVENTS = {
   owner_signup: { intended_use: ["codes", "reading", "sending", "unset"], client: CLIENTS },
   owner_code_email: { purpose: ["signup", "recover"], result: ["sent", "failed", "misconfigured"] },
@@ -38,6 +51,7 @@ export const EVENTS = {
   },
   first_code: { client: CLIENTS },
   retention_run: { had_failures: BOOL },
+  start_funnel: { step: FUNNEL_STEPS, client: CLIENTS },
   telemetry_report: {
     version: [...KNOWN_VERSIONS, "other"],
     inboxes: COUNT_BUCKETS,

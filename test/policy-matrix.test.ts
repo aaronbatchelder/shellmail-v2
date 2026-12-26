@@ -42,6 +42,8 @@ const MATRIX: Record<string, Row> = {
   "POST /v2/owners/recover": open([202]),
   // Off unless TELEMETRY_RECEIVER is on (only the hosted service receives); test/telemetry-route.test.ts covers it on.
   "POST /v2/telemetry": open([404, "not_found"]),
+  "POST /v2/start": open(CREATED),
+  "POST /v2/start/poll": open([410, "session_expired"]),
   "POST /v2/tokens": ownerRoute(CREATED, CREATED),
   "GET /v2/tokens": ownerRoute(OK, OK),
   "DELETE /v2/tokens/:id": ownerRoute(OK, GONE),
@@ -62,6 +64,7 @@ const BODIES: Record<string, unknown> = {
   "POST /v2/owners/verify": { email: "new@example.com", code: "000000" },
   "POST /v2/owners/recover": { email: "new@example.com" },
   "POST /v2/telemetry": { schema: 1, version: "2.0.0", inbox_count_bucket: 1, profile_counts_bucketed: { sandbox: 1, reader: 0, full: 0 } },
+  "POST /v2/start/poll": { session_secret: `sms_${"a".repeat(32)}` },
   "POST /v2/tokens": {},
   "PUT /v2/settings": { default_ttl: "30m" },
   "POST /v2/inboxes": {},

@@ -1,0 +1,72 @@
+// src/start.ts — the pieces of the no-signup first run (POST /v2/start) that more than one module needs.
+import type { Env } from "./env";
+import { hmacBase32 } from "./lib/crypto";
+import { domainOf, hostMatches, registrableHost } from "./lib/domains";
+import { HOUR } from "./lib/ratelimit";
+import type { OwnerSettings } from "./settings";
+
+export const SESSION_TTL_MS = 72 * HOUR;
+export const DEMO_INBOX_TTL_MS = HOUR;
+export const LINK_TTL_MS = 24 * HOUR;
+
+// RFC 8628 section 6.1: consonants only, so no word can be spelled and nothing looks like a digit.
+export const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
+const USER_CODE_LENGTH = 8; // 20^8, about 34.6 bits
+
+// Rejection sampling: 240 is the largest multiple of 20 below 256, so every letter is equally likely.
+export function newUserCode(): string {
+  let out = "";
+  while (out.length < USER_CODE_LENGTH) {
+    for (const b of crypto.getRandomValues(new Uint8Array(16))) {
+      if (b < 240 && out.length < USER_CODE_LENGTH) out += USER_CODE_ALPHABET[b % 20];
+    }
+  }
+  return out;
+}
+
+export const formatUserCode = (code: string) => `${code.slice(0, 4)}-${code.slice(4)}`;
+
+// What a human may type or a link may carry: any case, with or without the dash or spaces.
+export function parseUserCode(input: string): string | null {
+  const s = input.toUpperCase().replace(/[\s-]/g, "");
+  return s.length === USER_CODE_LENGTH && [...s].every((ch) => USER_CODE_ALPHABET.includes(ch)) ? s : null;
+}
+
+export const SESSION_SECRET = /^sms_[a-z2-7]{32}$/;
+
+// The session's agent token, derived from its secret, so the server never holds it in plaintext and poll can
+// return the same token after approval. Only the session secret's holder can compute it.
+export const agentTokenFor = async (sessionSecret: string) => `sma_${await hmacBase32(sessionSecret, "shellmail-agent-token")}`;
+
+// "<channel>/<version>", as the ShellMail-Client header. Shown to the human on the approval page, so nothing
+// else (no spaces, markup or prose) is kept.
+const CLIENT_RE = /^[a-z][a-z0-9-]{0,30}\/[0-9A-Za-z.+-]{1,32}$/;
+export const cleanClient = (v: unknown): string | null => (typeof v === "string" && CLIENT_RE.test(v.trim()) ? v.trim() : null);
+
+// Fixed for every unclaimed owner: short-lived inboxes, and no body is ever written to R2.
+export const UNCLAIMED_SETTINGS: OwnerSettings = { default_ttl: "1h", max_ttl: "1h", allow_keep: false, discard_bodies: true, audit_retention_days: 3 };
+
+// owners.email is NOT NULL UNIQUE. .invalid is refused by POST /v2/owners, so nobody can sign up as one.
+export const placeholderEmail = (ownerId: string) => `unclaimed+${ownerId}@unclaimed.invalid`;
+
+// TRY_DOMAIN, if it is set to a registrable domain that is not DOMAIN or one of its subdomains (blocklists
+// record registrable domains, so a subdomain would not keep the demo's reputation apart). Else null: no demo.
+export function tryDomain(env: Env): string | null {
+  const raw = env.TRY_DOMAIN?.trim().toLowerCase();
+  const host = raw ? registrableHost(raw) : null;
+  if (!host) return null;
+  if (hostMatches(host, env.DOMAIN) || hostMatches(env.DOMAIN, host)) return null;
+  return host;
+}
+
+// The one address a demo inbox accepts mail from, and the sender of POST /v2/demo/send.
+export function demoSender(env: Env): string {
+  return (env.DEMO_FROM?.trim() || `demo@${env.DOMAIN}`).toLowerCase();
+}
+
+// Mail to an inbox on TRY_DOMAIN, or owned by an unclaimed owner, follows the demo rules.
+export const isDemoInbox = (env: Env, address: string, tier: string | null | undefined) => {
+  const t = tryDomain(env);
+  const d = domainOf(address);
+  return tier !== "verified" || (t !== null && d !== null && hostMatches(d, t));
+};
