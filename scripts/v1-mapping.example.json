@@ -1,0 +1,19 @@
+{
+  "_comment": "Copy to v1-mapping.json (git-ignored) and replace each SELECT after reading v1's schema (docs/migration.md, step 1). Each query must return exactly the columns named in scripts/lib/v1-rows.ts. Table and column names below are placeholders, not v1's.",
+  "token_format": "sha256_hex",
+  "queries": {
+    "addresses": "SELECT a.<address_col> AS address, a.<token_col> AS token, a.<recovery_col> AS recovery_email, a.<plan_col> AS plan, a.<created_col> AS created_at, NULL AS recovery_verified FROM <addresses_table> a WHERE a.<deleted_col> IS NULL",
+    "mail": "SELECT m.<id> AS id, a.<address_col> AS address, m.<from> AS from_addr, m.<from_name> AS from_name, m.<subject> AS subject, m.<text> AS body_text, m.<html> AS body_html, m.<received> AS received_at, m.<read> AS is_read, m.<archived> AS is_archived, m.<otp> AS otp_code, m.<otp_link> AS otp_link, m.<message_id> AS message_id, m.<in_reply_to> AS in_reply_to FROM <mail_table> m JOIN <addresses_table> a ON a.<id> = m.<address_id>",
+    "sent": "SELECT s.<id> AS id, a.<address_col> AS address, s.<to> AS to_addr, s.<subject> AS subject, s.<text> AS body_text, s.<html> AS body_html, s.<sent_at> AS sent_at, s.<message_id> AS message_id FROM <sent_table> s JOIN <addresses_table> a ON a.<id> = s.<address_id>",
+    "webhooks": "SELECT a.<address_col> AS address, a.<webhook_url_col> AS url, a.<webhook_secret_col> AS secret FROM <addresses_table> a WHERE a.<webhook_url_col> IS NOT NULL",
+    "held_names": "SELECT <local_col> AS local FROM <held_names_table> WHERE <held_until_col> > strftime('%s','now')"
+  },
+  "export_back": {
+    "mail_insert": "INSERT OR IGNORE INTO <mail_table> (<id>, <address_id>, <from>, <from_name>, <subject>, <text>, <html>, <received>, <otp>, <otp_link>) SELECT :id, a.<id>, :from_addr, :from_name, :subject, :body_text, :body_html, :received_at, :otp_code, :otp_link FROM <addresses_table> a WHERE a.<address_col> = :address",
+    "sent_insert": "INSERT OR IGNORE INTO <sent_table> (<id>, <address_id>, <to>, <subject>, <text>, <html>, <sent_at>, <message_id>) SELECT :id, a.<id>, :to_addr, :subject, :body_text, :body_html, :sent_at, :message_id FROM <addresses_table> a WHERE a.<address_col> = :address",
+    "delete_mail": "DELETE FROM <mail_table> WHERE <id> = :v1_id",
+    "delete_address": "DELETE FROM <addresses_table> WHERE <address_col> = :address",
+    "disable_token": "UPDATE <addresses_table> SET <token_col> = 'disabled-by-rollback:' || hex(randomblob(16)) WHERE <address_col> = :address",
+    "delete_webhook": "UPDATE <addresses_table> SET <webhook_url_col> = NULL, <webhook_secret_col> = NULL WHERE <address_col> = :address"
+  }
+}
