@@ -15,8 +15,15 @@ function isDate(match: string): boolean {
   return parts[0]!.length === 4 ? real(b, c) : real(a, b) || real(b, a);
 }
 
+// "code is 12-12-12" says what the number is, whatever it looks like.
+const TWO_TWO_TWO = /^\d{2}-\d{2}-\d{2}$/;
+const STATES_A_CODE = /\bcode[ \t]{0,3}(?:is\b[ \t]{0,3}:?|:)[ \t\r\n]{0,4}$/i;
+const STATEMENT_WINDOW = 20;
+const isDateNotStatedCode = (match: string, text: string, at: number) =>
+  isDate(match) && !(TWO_TWO_TWO.test(match) && STATES_A_CODE.test(text.slice(Math.max(0, at - STATEMENT_WINDOW), at)));
+
 // `only` narrows a rule to the matches it accepts.
-const DECOYS: { re: RegExp; only?: (match: string) => boolean }[] = [
+const DECOYS: { re: RegExp; only?: (match: string, text: string, at: number) => boolean }[] = [
   // URLs
   { re: /https?:\/\/\S+/g },
   // Links written without a scheme
@@ -24,7 +31,7 @@ const DECOYS: { re: RegExp; only?: (match: string) => boolean }[] = [
   // Email addresses
   { re: /(?<![\w.+-])[\w.+-]{1,64}@[\w.-]{1,255}/g },
   // Dates
-  { re: /(?<!\d)\d{1,4}([/.-])\d{1,2}\1\d{1,4}(?!\d)/g, only: isDate },
+  { re: /(?<!\d)\d{1,4}([/.-])\d{1,2}\1\d{1,4}(?!\d)/g, only: isDateNotStatedCode },
   // Times
   { re: /(?<!\d)\d{1,2}(:\d{2}){1,2}(?!\d)/g },
   // Phone numbers
@@ -78,10 +85,18 @@ const DECOYS: { re: RegExp; only?: (match: string) => boolean }[] = [
   // Numbered steps
   { re: /\bsteps?(?![A-Za-z0-9])[ \t:#]{0,6}\d(?:[ ,]{1,3}\d){0,9}/gi },
   // Phrase ending in code
-  { re: /\b(?:zip|postal|promo|discount|coupon|error|area|qr|source|country|dress)[ \t-]{0,3}codes?\b/gi },
+  { re: /\b(?:zip|postal|promo|discount|coupon|error|area|qr|source|country|dress|status|response|exit|return|http|tax|reason|product|item)[ \t-]{0,3}codes?\b/gi },
   // Hash number
   { re: /(?<!\bcode[ \t:]{0,4})#[ \t]?\d[\d-]{0,30}/gi },
 ];
 
 // Same length as the input, so candidate positions still index into the original text.
-export const maskDecoys = (text: string) => DECOYS.reduce((t, { re, only }) => t.replace(re, (m: string) => (only && !only(m) ? m : "~".repeat(m.length))), text);
+export const maskDecoys = (text: string) =>
+  DECOYS.reduce(
+    (t, { re, only }) =>
+      // With no groups asked for, the last two arguments are the offset and the whole string.
+      t.replace(re, (m: string, ...rest: unknown[]) =>
+        only && !only(m, rest[rest.length - 1] as string, rest[rest.length - 2] as number) ? m : "~".repeat(m.length),
+      ),
+    text,
+  );

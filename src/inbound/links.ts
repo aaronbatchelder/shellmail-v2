@@ -7,10 +7,17 @@ export interface LinkResult {
 
 const VERIFY_HINT = /verify|confirm|activate|magic|token|login|signin|sign-in|auth|reset/i;
 const BOILERPLATE = /unsubscribe|privacy|terms|preferences|legal|cookie/i;
+const UNSUBSCRIBE = /(?<![a-z])unsubscribe(?![a-z])/i; // as a whole word: tokens contain anything
 // A bare URL ends at a ")" that nothing in it opened, so "(see https://x)" and "Markdown](https://x)" work.
 // The alternatives start with different characters, except a lone "(" which is only tried when no pair fits.
 const BARE_URL = /https?:\/\/(?:[^\s<>"'()\]]|\([^\s<>"'()\]]*\)|\()+/gi;
 const TRAILING = /(?<![.,;:!?(])[.,;:!?(]+$/; // sentence punctuation
+// In a query key or value, or a subdomain label. Never the registrable domain, which may be anyone's name.
+function saysUnsubscribe(u: URL, host: string): boolean {
+  const subdomain = host.slice(0, -(baseDomain(host)?.length ?? host.length));
+  return UNSUBSCRIBE.test(subdomain) || [...u.searchParams].some(([key, value]) => UNSUBSCRIBE.test(key) || UNSUBSCRIBE.test(value));
+}
+
 // The URL parser rewrites every IPv4 spelling to dotted decimal and brackets IPv6.
 const IP_HOST = /^(\[.*\]|\d{1,3}(\.\d{1,3}){3})$/;
 
@@ -22,13 +29,15 @@ function refusal(u: URL, host: string, site: string | null): string | null {
   if (!site) return "no_sender_domain";
   // Redirect wrappers (click tracking) are not followed or decoded: they count as their own domain.
   if (baseDomain(host) !== baseDomain(site)) return "other_domain";
-  // Path only: a site can be called legalzoom.com, and tokens contain anything.
-  if (BOILERPLATE.test(u.pathname)) return "boilerplate";
+  // Other boilerplate words count in the path only: a site can be called legalzoom.com.
+  if (BOILERPLATE.test(u.pathname) || saysUnsubscribe(u, host)) return "boilerplate";
   return null;
 }
 
-// `site` is the inbox's declared domain if it has one, otherwise the sender's domain.
-export function extractLinks(hrefs: string[], text: string, site: string | null): LinkResult {
+// `site` is the inbox's declared domain if it has one, otherwise the sender's domain. `actionHrefs` are
+// those whose label says to sign in or confirm: they rank like a URL that says so.
+export function extractLinks(hrefs: string[], text: string, site: string | null, actionHrefs: string[] = []): LinkResult {
+  const actions = new Set(actionHrefs.map((raw) => URL.parse(raw)?.href));
   const bare = [...text.matchAll(BARE_URL)].map((m) => m[0].replace(TRAILING, ""));
   const out: LinkResult = { kept: [], ignored: [] };
   const seen = new Set<string>();
@@ -47,7 +56,7 @@ export function extractLinks(hrefs: string[], text: string, site: string | null)
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
     const reason = refusal(u, host, site);
     if (reason) out.ignored.push({ url, host, reason });
-    else out.kept.push({ url, host, rank: VERIFY_HINT.test(url) ? 10 : 0 });
+    else out.kept.push({ url, host, rank: actions.has(url) || VERIFY_HINT.test(url) ? 10 : 0 });
   }
   out.kept.sort((a, b) => b.rank - a.rank);
   return out;

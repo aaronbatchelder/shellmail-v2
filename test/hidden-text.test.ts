@@ -274,7 +274,7 @@ describe("cleanHtml", () => {
 
 describe("decodeEntities", () => {
   it("leaves unknown and prototype-like names alone", () => {
-    expect(decodeEntities("&constructor; &toString; &nope; &#99999999;")).toBe("&constructor; &toString; &nope; &#99999999;");
+    expect(decodeEntities("&constructor; &toString; &nope; &#99999999;")).toBe("&constructor; &toString; &nope; \uFFFD"); // as a browser shows them
   });
 });
 
@@ -338,7 +338,7 @@ describe("review findings: hidden text", () => {
     const r = await cleanHtml(
       `<div style="visibility:hidden">EVIL<p style="visibility:visible">Code 482913</p><span>EVIL</span></div>ok`,
     );
-    expect(r.text).toBe("Code 482913\nok");
+    expect(r.text).toBe("Code 482913\n\nok");
     expect(r.hiddenRemoved).toBe(1);
   });
 
@@ -393,5 +393,15 @@ describe("review findings: hidden text", () => {
 describe("cleanText paragraphs", () => {
   it("keeps one blank line between paragraphs, so flags don't read across them", () => {
     expect(cleanText("Please reply\r\n \r\n\r\nYour password is unchanged\r\nBye").text).toBe("Please reply\n\nYour password is unchanged\nBye");
+  });
+});
+
+// Held-out class D did not reproduce; these pin the behaviour.
+describe("white text on a dark background set on the same element", () => {
+  it.each(["div", "span", "td", "a", "p", "h1", "button", "body"])("is visible on a %s", async (tag) => {
+    for (const style of ["color:#fff;background:#000", "background:black;color:white", "color:#FFF !important;background:#000000 none !important"]) {
+      const r = await cleanHtml(`<${tag} style="${style}">Code 482913</${tag}>`);
+      expect(r).toMatchObject({ text: "Code 482913", hiddenRemoved: 0 });
+    }
   });
 });

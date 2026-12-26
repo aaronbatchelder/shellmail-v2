@@ -108,7 +108,7 @@ async function summarize(parsed: ParsedEmail, forDomain: string | null, env: Env
   // Fail closed: if the HTML can't be read, extract nothing, from it or anything else.
   const failed = clean.status === "parse_failed";
   if (failed) flags.push("html_unparsed");
-  const links = extractLinks(clean.links, clean.text, forDomain ?? senderDomain);
+  const links = extractLinks(clean.links, clean.text, forDomain ?? senderDomain, clean.actionLinks);
   return {
     fromAddress: truncate(parsed.fromAddress, MAX_HEADER_CHARS),
     fromName: truncate(parsed.fromName, MAX_FROM_NAME_CHARS),

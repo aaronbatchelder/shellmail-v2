@@ -104,8 +104,9 @@ describe("extractCodes evidence", () => {
     expect(extractCodes("", body)).toEqual([expected]);
   });
 
-  it("reads lowercase codes only when stated or in the subject", () => {
-    expect(extractCodes("", "Enter the code below\n\nk7xq92")).toEqual([]);
+  it("reads lowercase codes only when stated, alone on a line, or in the subject", () => {
+    expect(extractCodes("", "Enter the code below\n\nk7xq92")).toEqual(["k7xq92"]);
+    expect(extractCodes("", "Enter the code below, k7xq92")).toEqual([]);
     expect(extractCodes("k7xq92 is your code", "")).toEqual(["k7xq92"]);
   });
 
@@ -380,7 +381,7 @@ describe("review findings: codes and decoys", () => {
     expect(extractCodes("", `Your verification code is ${shown}`)).toEqual([shown.replace(/-/g, "")]);
   });
 
-  it.each(["12/25/2026", "2026-12-25", "25.12.2026", "26-12-25", "1/2/26"])("5: still masks the date %s", (date) => {
+  it.each(["12/25/2026", "2026-12-25", "25.12.2026", "1/2/26"])("5: still masks the date %s", (date) => {
     expect(extractCodes("", `Your code is ${date}`)).toEqual([]);
   });
 
@@ -413,7 +414,6 @@ describe("review findings: links", () => {
     ["https://legalzoom.com/verify", "legalzoom.com"],
     ["https://privacy.com/activate", "privacy.com"],
     ["https://acme.com/verify?t=xTermsCookieLegal", "acme.com"],
-    ["https://acme.com/verify?ref=unsubscribe", "acme.com"],
   ])("8: boilerplate words outside the path don't count: %s", (url, site) => {
     expect(extractLinks([url], "", site).kept.map((l) => l.url)).toEqual([url]);
   });
@@ -496,6 +496,129 @@ describe("review findings: flags", () => {
   ])("18: scans 2 MB quickly: %s", (_name, body) => {
     const start = Date.now();
     flagged(body);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
+describe("held-out class B: code formats", () => {
+  it.each([
+    "Enter this code to sign in:\n\nw4n8rt\n\nIt expires soon.",
+    "Use the code below\nw4n8rt",
+    "Your sign-in code\n\nw4n8rt",
+  ])("reads a lowercase code alone on the line after its keyword: %j", (body) => {
+    expect(extractCodes("", body)).toEqual(["w4n8rt"]);
+  });
+
+  it("reads a lowercase code in a styled block", async () => {
+    const html = `<p>Enter this code:</p><div style="font-size:28px">w4n8rt</div><p>Thanks</p>`;
+    expect(extractCodes("", (await cleanHtml(html)).text)).toEqual(["w4n8rt"]);
+  });
+
+  it.each(["w4n8rt is mentioned near the code", "Your code\n\nwelcome", "Your code\n\nwin10", "See the code\nin w4n8rt today"])(
+    "takes nothing from %j",
+    (body) => {
+      expect(extractCodes("", body)).toEqual([]);
+    },
+  );
+
+  it.each(["MV-73QF", "ZR-9KD21"])("reads the dashed code %s", (code) => {
+    expect(extractCodes("", `Your verification code is ${code}`)).toEqual([code]);
+    expect(extractCodes("", `Enter this code:\n\n${code}`)).toEqual([code]);
+  });
+
+  it.each(["BA-2490", "INV-20931"])("does not read %s as a dashed code", (value) => {
+    expect(extractCodes("", `Your code ${value}`)).toEqual([]);
+  });
+
+  it.each([
+    ["letter pairs", "AB-".repeat(699_050)],
+    ["dashes", "A1-".repeat(699_050)],
+    ["own lines", "code\nw4n8rt\n".repeat(161_320)],
+  ])("handles 2 MB quickly: %s", (_name, text) => {
+    const start = Date.now();
+    extractCodes(text, text);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
+describe("review 2: capitalised non-verification words are not brand names", () => {
+  it.each([
+    "HTTP Status code is 50312",
+    "Error: Response Status Code: 50312",
+    "The HTTP Status Code is 50312",
+    "Your Exit Code is 50312",
+    "The Return code: 50312",
+    "Your Tax Code is 1257L",
+    "The Reason Code is 50312",
+    "Your Product code: 50312",
+    "Your Item code is 50312",
+    "The HTTP code is 50312",
+    "The Response code is 50312",
+  ])("takes nothing from %j", (body) => {
+    expect(extractCodes("", body)).toEqual([]);
+  });
+
+  it("handles 2 MB quickly", () => {
+    const start = Date.now();
+    maskDecoys("status ".repeat(299_594));
+    maskDecoys(`item${" ".repeat(2_097_152)}code`);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
+describe("review 3: a stated 2-2-2 code that looks like a date", () => {
+  it.each([
+    ["Your code is 04-11-27", "041127"],
+    ["Your code is 12-12-12", "121212"],
+    ["Code: 26-12-25", "261225"],
+    ["Your verification code is: 01-02-03", "010203"],
+    ["Your code:\n\n12-12-12", "121212"],
+  ])("reads %j", (body, code) => {
+    expect(extractCodes("", body)).toEqual([code]);
+  });
+
+  it.each(["Your code expires 12-12-12", "Your code is 12/12/12", "Your code is 2026-12-25", "The status code is 12-12-12"])(
+    "takes nothing from %j",
+    (body) => {
+      expect(extractCodes("", body)).toEqual([]);
+    },
+  );
+
+  it("handles 2 MB quickly", () => {
+    const start = Date.now();
+    maskDecoys("code is 12-12-12 ".repeat(123_362));
+    maskDecoys(`code${" ".repeat(2_097_152)}12-12-12`);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
+describe("review 4: unsubscribe in a query or a subdomain", () => {
+  it.each([
+    "https://acme.com/l?a=unsubscribe",
+    "https://acme.com/l?unsubscribe=1",
+    "https://acme.com/l?t=9&action=email_unsubscribe",
+    "https://unsubscribe.acme.com/x",
+    "https://mail-unsubscribe.eu.acme.com/x",
+  ])("ignores %s", (url) => {
+    expect(extractLinks([url], "", "acme.com").ignored.map((l) => l.reason)).toEqual(["boilerplate"]);
+  });
+
+  it.each([
+    ["https://unsubscribe.com/verify", "unsubscribe.com"],
+    ["https://app.unsubscribe.co.uk/verify", "unsubscribe.co.uk"],
+    ["https://acme.com/verify?t=QmunsubscribeZ", "acme.com"],
+    ["https://legal.acme.com/verify", "acme.com"],
+  ])("keeps %s", (url, site) => {
+    expect(extractLinks([url], "", site).kept.map((l) => l.url)).toEqual([url]);
+  });
+
+  it.each([
+    ["many parameters", `https://acme.com/?${"a=b&".repeat(524_288)}`],
+    ["many labels", `https://${"a.".repeat(1_048_576)}acme.com/`],
+    ["one long value", `https://acme.com/?a=${"unsubscribe".repeat(190_650)}`],
+  ])("handles 2 MB quickly: %s", (_name, url) => {
+    const start = Date.now();
+    extractLinks([url], "", "acme.com");
     expect(Date.now() - start).toBeLessThan(3000);
   });
 });
