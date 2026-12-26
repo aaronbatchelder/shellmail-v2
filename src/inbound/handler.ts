@@ -15,11 +15,21 @@ import { cleanHtml, cleanText } from "./hidden-text";
 import { parseEmail, type ParsedEmail } from "./parse";
 
 export const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
-// Total held by an inbox that expires; more is refused for good. Keep inboxes have no total.
-export const MAX_INBOX_MESSAGES = 500;
-// Unverified mail only, so a flood can't hold back mail from a real sender; more is deferred.
-// Both are soft: deliveries running at the same time may go slightly over.
+// Inbox caps. All are soft: deliveries running at the same time may go slightly over.
+// Unverified mail, so that a flood of it can't hold back mail from a real sender: an inbox that expires
+// refuses more for good past a total, and every inbox defers more past an hourly rate.
+export const MAX_UNVERIFIED_HELD = 500;
 export const MAX_UNVERIFIED_PER_HOUR = 100;
+// Ceilings for every inbox, since anyone can authenticate a domain of their own. Past either, all mail is deferred.
+export const MAX_VERIFIED_PER_HOUR = 300;
+export const MAX_INBOX_MESSAGES = 2000;
+// One pass over the (inbox_id, sender_verified, received_at) index. Binds: an hour ago, inbox.
+export const INBOX_COUNTS_SQL =
+  "SELECT COUNT(*) AS total, " +
+  "COUNT(CASE WHEN sender_verified = 0 THEN 1 END) AS unverified, " +
+  "COUNT(CASE WHEN sender_verified = 0 AND received_at > ?1 THEN 1 END) AS unverified_recent, " +
+  "COUNT(CASE WHEN sender_verified = 1 AND received_at > ?1 THEN 1 END) AS verified_recent " +
+  "FROM messages WHERE inbox_id = ?2";
 // Bounds on what one message can write to D1.
 const MAX_SUBJECT_CHARS = 300;
 const MAX_FROM_NAME_CHARS = 120;
@@ -35,6 +45,13 @@ interface InboxRow {
   for_domain: string | null;
   expires_at: string | null;
   settings_json: string | null;
+}
+
+interface InboxCounts {
+  total: number;
+  unverified: number;
+  unverified_recent: number;
+  verified_recent: number;
 }
 
 interface Summary {
@@ -191,21 +208,16 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       .first<InboxRow>();
     if (!inbox) return reject("unknown_address");
     if (message.rawSize > MAX_MESSAGE_BYTES) return reject("too_large");
-    if (inbox.expires_at !== null) {
-      const held = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE inbox_id = ?").bind(inbox.id).first<number>("n");
-      if (held! >= MAX_INBOX_MESSAGES) return reject("inbox_full");
-    }
+    const held = (await env.DB.prepare(INBOX_COUNTS_SQL).bind(new Date(Date.now() - HOUR).toISOString(), inbox.id).first<InboxCounts>())!;
+    // Thrown, not rejected: the sender is told to try again later. Comes first, so a full inbox never rejects for good.
+    if (held.total >= MAX_INBOX_MESSAGES || held.verified_recent >= MAX_VERIFIED_PER_HOUR) throw new InboxBusy();
 
     const raw = await new Response(message.raw).arrayBuffer();
     const summary = await summarizeOrFailClosed(raw, inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
-    // Needs the summary to know the sender, so it comes before anything is written.
+    // These need the summary to know the sender, so they come after it and before anything is written.
     if (!summary.verified) {
-      const recent = await env.DB
-        .prepare("SELECT COUNT(*) AS n FROM messages WHERE inbox_id = ? AND sender_verified = 0 AND received_at > ?")
-        .bind(inbox.id, new Date(Date.now() - HOUR).toISOString())
-        .first<number>("n");
-      // Thrown, not rejected: the sender is told to try again later.
-      if (recent! >= MAX_UNVERIFIED_PER_HOUR) throw new InboxBusy();
+      if (inbox.expires_at !== null && held.unverified >= MAX_UNVERIFIED_HELD) return reject("inbox_full");
+      if (held.unverified_recent >= MAX_UNVERIFIED_PER_HOUR) throw new InboxBusy();
     }
     // An owner who discards bodies never has one written; extraction works from memory.
     if (!readSettings(inbox.settings_json).discard_bodies) {
