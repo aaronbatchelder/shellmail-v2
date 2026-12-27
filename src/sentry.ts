@@ -2,7 +2,7 @@
 // Error reports to Sentry, off unless SENTRY_DSN is set. A report keeps only: error type, the message
 // (scrubbed by scrubText, and only for the few types in MESSAGE_TYPES; otherwise a constant), stack frames (file, function, line, column), mechanism, request method and origin and
 // path, and the transaction name, with every non-route path segment replaced by :param, SDK, release and
-// environment. Headers (Authorization),
+// environment, and for a failed retention step its step tag and a fingerprint rebuilt from it. Headers (Authorization),
 // cookies, bodies, query strings, user, IP, tags, extras, contexts, breadcrumbs and local variables are all
 // dropped, whatever the SDK collected. captureMessage is called only with constant names.
 import * as Sentry from "@sentry/cloudflare";
@@ -82,6 +82,8 @@ const stepTag = (tags: Event["tags"]) => {
 // Allowlist: builds a new event from the few fields that may leave the Worker.
 export function scrubEvent<T extends Event>(event: T): T {
   const url = event.request?.url;
+  const tags = stepTag(event.tags);
+  const message = event.message === undefined ? undefined : scrubText(event.message);
   const clean: Event = {
     event_id: event.event_id,
     timestamp: event.timestamp,
@@ -91,8 +93,10 @@ export function scrubEvent<T extends Event>(event: T): T {
     environment: event.environment,
     sdk: event.sdk,
     transaction: event.transaction === undefined ? undefined : templateTransaction(event.transaction),
-    message: event.message === undefined ? undefined : scrubText(event.message),
-    tags: stepTag(event.tags),
+    message,
+    tags,
+    // Sentry groups by message, not tags: one issue per retention step needs this. Rebuilt, never passed on.
+    fingerprint: tags && message ? [message, tags.step] : undefined,
     exception: event.exception && { values: event.exception.values?.map(exception) },
     request: event.request && { method: event.request.method, url: url === undefined ? undefined : templateUrl(url) },
   };
@@ -122,7 +126,10 @@ export function sentryOptions(env: Env): CloudflareOptions {
     },
     // The client is shared by every invocation in an isolate (SDK 11), so Dedupe would drop a repeat of the
     // same error from the next request, such as a second mail_send_failed: alerts count those.
-    integrations: (defaults) => defaults.filter((i) => i.name !== "Dedupe"),
+    // Fetch would add sentry-trace and baggage (the DSN's public key, org id) to every outgoing request,
+    // telemetry and the mail provider included; no trace headers go out at all.
+    integrations: (defaults) => defaults.filter((i) => i.name !== "Dedupe" && i.name !== "Fetch"),
+    tracePropagationTargets: [],
     beforeBreadcrumb: () => null,
     beforeSend: (event) => scrubEvent(event),
     beforeSendTransaction: () => null,
@@ -138,6 +145,6 @@ export const report = {
     Sentry.captureException(error);
   },
   message(name: "mail_send_failed" | "mailer_misconfigured" | "retention_step_failed", tags?: { step: RetentionStep }): void {
-    Sentry.captureMessage(name, tags ? { level: "error", tags } : "error");
+    Sentry.captureMessage(name, tags ? { level: "error", tags, fingerprint: [name, tags.step] } : "error");
   },
 };
