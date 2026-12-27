@@ -131,6 +131,19 @@ describe("buildImport", () => {
     expect((await call("GET", "/api/mail", { token: TOKENS.alpha })).status).toBe(200);
   });
 
+  it("treats TRY_DOMAIN as ours: no webhook to it, and a recovery email on it is noted", async () => {
+    const rows = [{ ...addresses[1]!, recovery_email: "agent@try-shellmail.com" }];
+    const hooks = [{ address: "beta@shellmail.ai", url: "https://hooks.try-shellmail.com/x", secret: "s" }];
+    const { report } = await buildImport(
+      { addresses: rows, webhooks: hooks },
+      { token_format: "plaintext" },
+      { domain: "shellmail.test", now: NOW, tryDomain: "try-shellmail.com" },
+    );
+    expect(report.skipped).toMatchObject({ webhook_url_refused: 1 });
+    expect(report.notes).toMatchObject({ recovery_email_reserved: 1 });
+    expect(report.webhooks).toBe(0);
+  });
+
   it("on a re-run takes v1's newer token, plan and webhook, unless v2 changed them since", async () => {
     await apply((await migrate()).statements);
     // In v1 between the two runs: beta recovered a new token and moved its webhook.

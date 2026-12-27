@@ -4,7 +4,7 @@
 //
 //   node --experimental-strip-types --no-warnings scripts/migrate-v1.mjs \
 //     --source v1-copy.sqlite --mapping v1-mapping.json --domain v2test.shellmail.ai --out v2-import.sql \
-//     [--redact] [--mail-days 7] [--names-only] [--reserved-email-domains a.com,b.com]
+//     [--redact] [--mail-days 7] [--names-only] [--reserved-email-domains a.com,b.com] [--try-domain <TRY_DOMAIN>]
 //     [--test-address contract-test --test-owner you@example.com]
 //
 // Real data goes to production only: a build for any other --domain must be --redact, and a --redact build
@@ -25,7 +25,7 @@ const { values: a } = parseArgs({
   options: {
     source: { type: "string" }, mapping: { type: "string" }, domain: { type: "string" }, out: { type: "string" },
     redact: { type: "boolean", default: false }, "mail-days": { type: "string", default: "7" },
-    "names-only": { type: "boolean", default: false }, "reserved-email-domains": { type: "string" },
+    "names-only": { type: "boolean", default: false }, "reserved-email-domains": { type: "string" }, "try-domain": { type: "string" },
     "test-address": { type: "string" }, "test-owner": { type: "string" },
   },
 });
@@ -61,7 +61,7 @@ if (a["test-address"]) {
 
 const { statements, precheck, report } = await buildImport(input, mapping, {
   domain: a.domain, now: new Date().toISOString(), mailDays: Number(a["mail-days"]), redact: a.redact,
-  namesOnly: names, reservedEmailDomains: a["reserved-email-domains"],
+  namesOnly: names, reservedEmailDomains: a["reserved-email-domains"], tryDomain: a["try-domain"],
 });
 writeFileSync(a.out, statements.map(render).join("\n") + "\n", { mode: 0o600 });
 const precheckOut = `${a.out}.precheck.sql`;

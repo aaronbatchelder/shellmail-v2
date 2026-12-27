@@ -20,6 +20,7 @@ export interface MigrateOptions {
   mailDays?: number; // mail older than this is not copied (v1 kept 7 days); default 7
   redact?: boolean; // for staging: no personal data, same shape and sizes
   reservedEmailDomains?: string; // the Worker's RESERVED_EMAIL_DOMAINS
+  tryDomain?: string; // the Worker's TRY_DOMAIN (Stage A demo inboxes): ours, like domain
   namesOnly?: boolean; // only the reserved names (loaded before cutover)
 }
 
@@ -97,7 +98,7 @@ export async function buildImport(
     const redact = opts.redact && !a.synthetic;
     reserve(redact ? `user-${n + 1}` : local, "v1_live");
     if (opts.namesOnly) continue;
-    const emailProblem = ownerEmailProblem(recovery, { DOMAIN: opts.domain, RESERVED_EMAIL_DOMAINS: opts.reservedEmailDomains });
+    const emailProblem = ownerEmailProblem(recovery, { DOMAIN: opts.domain, TRY_DOMAIN: opts.tryDomain, RESERVED_EMAIL_DOMAINS: opts.reservedEmailDomains });
     if (emailProblem === "invalid") { skip("recovery_email_invalid"); continue; }
     // Migrated, so the token keeps working; but no owner key or recovery mail is ever sent there.
     if (emailProblem === "reserved") note("recovery_email_reserved");
@@ -258,7 +259,8 @@ export async function buildImport(
     const address = w.address.trim().toLowerCase();
     const inboxId = inboxes.get(address);
     if (!inboxId) { skip("webhook_without_address"); continue; }
-    if (webhookUrlProblem(w.url, opts.domain)) { skip("webhook_url_refused"); continue; }
+    // As PUT /api/webhook checks it: never into this server's zones, TRY_DOMAIN's included.
+    if (webhookUrlProblem(w.url, opts.domain, [opts.tryDomain])) { skip("webhook_url_refused"); continue; }
     const v2Address = opts.redact ? `user-${input.addresses.findIndex((a) => a.address.trim().toLowerCase() === address) + 1}@${opts.domain}` : address.replace(/@.*$/, `@${opts.domain}`);
     out.push(
       stmt(

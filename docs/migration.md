@@ -93,7 +93,8 @@ Production (at cutover, not redacted):
 ```bash
 node --experimental-strip-types --no-warnings ~/shellmail-v2/scripts/migrate-v1.mjs \
   --source v1-copy.sqlite --mapping v1-mapping.json --domain shellmail.ai --out v2-import.sql \
-  --reserved-email-domains <the Worker's RESERVED_EMAIL_DOMAINS> --test-address contract-prod --test-owner <owner email>
+  --reserved-email-domains <the Worker's RESERVED_EMAIL_DOMAINS> --try-domain <the Worker's TRY_DOMAIN, if set> \
+  --test-address contract-prod --test-owner <owner email>
 ```
 
 The report is counts only. `addresses` must equal Q2's live count minus `skipped`; every `skipped` reason needs a decision before production (`recovery_email_invalid` and `address_unsupported` addresses are not migrated and their users must be told). `notes` counts addresses that migrate but need attention: `recovery_email_reserved` (Q15) and `recovery_unverified`. The test address token is printed once on stderr; keep it for the contract run only.
