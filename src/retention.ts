@@ -1,13 +1,12 @@
 // Hourly cleanup. Each run is bounded; anything left over is picked up by the next one.
 // Safe to run again at any point. Logs carry ids, error names and counts only.
 import type { Env } from "./env";
-import { HOUR } from "./lib/ratelimit";
+import { DAY, HOUR } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
 import { clampCount, track, type Values } from "./metrics";
 import { purgeInbox } from "./purge";
 import { readSettings } from "./settings";
 
-const DAY = 24 * HOUR;
 // The longest rate limit window is a day, so rows must live at least that long.
 const RATE_EVENT_MAX_AGE = 25 * HOUR;
 const BUDGET_MS = 20_000;
