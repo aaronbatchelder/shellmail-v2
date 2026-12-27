@@ -31,7 +31,7 @@ export function getMailer(env: Env): Mailer {
         res = await fetch("https://api.resend.com/emails", {
           method: "POST",
           headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ from: `ShellMail <noreply@${env.DOMAIN}>`, to: [mail.to], subject: mail.subject, text: mail.text }),
+          body: JSON.stringify({ from: env.MAIL_FROM || `ShellMail <noreply@${env.DOMAIN}>`, to: [mail.to], subject: mail.subject, text: mail.text }),
         });
       } catch (err) {
         console.error("mail_send_failed", "network", String(err));
