@@ -12,12 +12,12 @@ import { ROUTES } from "./policy";
 import { VERSION } from "./version";
 
 const MAX_TEXT = 200;
-const ID = /\b(?:ibx|em|tok|own|ex)_[a-z0-9]+\b/gi;
+const ID = /\b(?:ibx|em|tok|own|ex|ses)_[a-z0-9]+\b/gi;
 
 // Free text from an error: whatever it says, these never leave.
 export function scrubText(s: string): string {
   return s
-    .replace(/\bsm[aot]_[A-Za-z0-9_-]+/g, "<secret>")
+    .replace(/\bsm[aost]_[A-Za-z0-9_-]+/g, "<secret>")
     .replace(/\bhttps?:\/\/\S+/gi, "<url>")
     .replace(/[^\s@<>()"']+@[^\s@<>()"']+/g, "<email>")
     .replace(ID, ":id")
@@ -72,7 +72,7 @@ const exception = (e: Exception): Exception => ({
 });
 
 // The retention steps (src/retention.ts), the only tag value an event may carry.
-export const RETENTION_STEPS = ["owner_codes", "rate_events", "audit", "inboxes"] as const;
+export const RETENTION_STEPS = ["owner_codes", "rate_events", "audit", "unclaimed", "start_sessions", "inboxes"] as const;
 export type RetentionStep = (typeof RETENTION_STEPS)[number];
 const stepTag = (tags: Event["tags"]) => {
   const step = tags?.step;
@@ -144,7 +144,7 @@ export const report = {
   error(error: unknown): void {
     Sentry.captureException(error);
   },
-  message(name: "mail_send_failed" | "mailer_misconfigured" | "retention_step_failed", tags?: { step: RetentionStep }): void {
+  message(name: "mail_send_failed" | "mailer_misconfigured" | "retention_step_failed" | "go_miss_flood", tags?: { step: RetentionStep }): void {
     Sentry.captureMessage(name, tags ? { level: "error", tags, fingerprint: [name, tags.step] } : "error");
   },
 };

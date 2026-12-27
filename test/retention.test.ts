@@ -44,7 +44,7 @@ it("purges expired inboxes, old codes, rate events and old audit entries", async
 
   const summary = await runRetention(env);
 
-  expect(summary).toEqual({ inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 1, rate_events_deleted: 1, audit_deleted: 1 });
+  expect(summary).toEqual({ inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 1, rate_events_deleted: 1, audit_deleted: 1, unclaimed_purged: 0, sessions_deleted: 0 });
   expect((await env.DB.prepare("SELECT deleted_at FROM inboxes WHERE id = ?").bind(inbox.inbox_id).first<any>()).deleted_at).toBeTruthy();
   expect(await env.MAIL.head(key)).toBeNull();
   expect(await env.MAIL.head(keptKey)).not.toBeNull();
@@ -56,7 +56,7 @@ it("purges expired inboxes, old codes, rate events and old audit entries", async
   expect(await count("audit_log WHERE action = 'owner.signup'")).toBe(1);
 
   // Running again finds nothing left to do.
-  expect(await runRetention(env)).toEqual({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 });
+  expect(await runRetention(env)).toEqual({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0, unclaimed_purged: 0, sessions_deleted: 0 });
 });
 
 it("finishes purging a queued deleted inbox that still holds mail", async () => {
@@ -318,5 +318,5 @@ it("runs from the scheduled handler and logs counts only", async () => {
   await waitOnExecutionContext(ctx);
 
   expect(await count("rate_events")).toBe(0);
-  expect(logged).toHaveBeenCalledWith("retention_run", JSON.stringify({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 1, audit_deleted: 0 }));
+  expect(logged).toHaveBeenCalledWith("retention_run", JSON.stringify({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 1, audit_deleted: 0, unclaimed_purged: 0, sessions_deleted: 0 }));
 });

@@ -67,8 +67,12 @@ function parseSite(value: unknown): string {
   return site;
 }
 
-// Inserts the inbox under a fresh random address. The cap is checked in the same statement as the
-// insert, so parallel requests cannot all slip under it.
+// An agent added to an existing account by a sign-in link (src/api/go.ts) holds at most this many live
+// inboxes until its owner confirms it from the notice, or for 24 hours.
+const PROBATION_INBOXES = 3;
+
+// Inserts the inbox under a fresh random address. The caps (the owner's, and a probated token's) are checked
+// in the same statement as the insert, so parallel requests cannot all slip under them.
 async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<InboxRow, "address">): Promise<InboxRow> {
   for (let attempt = 0; attempt < ADDRESS_ATTEMPTS; attempt++) {
     // Base32 (a-z, 2-7): never contains '+'.
@@ -77,11 +81,15 @@ async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<Inbo
       const res = await c.env.DB
         .prepare(
           "INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, keep, expires_at, created_at) " +
-            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?9",
+            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?9 " +
+            "AND (NOT EXISTS (SELECT 1 FROM tokens WHERE id = ?3 AND probation_until > ?8) " +
+            "OR (SELECT COUNT(*) FROM inboxes WHERE (created_by_token = ?3 OR assigned_token = ?3) AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?10)",
         )
-        .bind(row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at, MAX_ACTIVE_INBOXES_PER_OWNER)
+        .bind(row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at, MAX_ACTIVE_INBOXES_PER_OWNER, PROBATION_INBOXES)
         .run();
       if (!res.meta.changes) {
+        await checkProbation(c, tokenId); // which cap it was
+
         throw new ApiError(429, "too_many_inboxes", `This owner already has ${MAX_ACTIVE_INBOXES_PER_OWNER} active inboxes.`, "Delete inboxes you no longer need, or wait for them to expire.");
       }
       return row;
@@ -91,6 +99,25 @@ async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<Inbo
     }
   }
   throw new ApiError(503, "address_unavailable", "Could not allocate an address.", "Try again.");
+}
+
+async function checkProbation(c: Context<AppEnv>, tokenId: string): Promise<void> {
+  const now = nowIso();
+  const row = await c.env.DB
+    .prepare(
+      "SELECT (SELECT COUNT(*) FROM inboxes WHERE (created_by_token = ?1 OR assigned_token = ?1) AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?2)) AS live " +
+        "FROM tokens WHERE id = ?1 AND probation_until > ?2",
+    )
+    .bind(tokenId, now)
+    .first<{ live: number }>();
+  if (row && row.live >= PROBATION_INBOXES) {
+    throw new ApiError(
+      403,
+      "probation_limit",
+      `This agent was added to its owner's account less than 24 hours ago and may hold ${PROBATION_INBOXES} inboxes until the owner confirms it.`,
+      "Delete an inbox you no longer need, or ask your human to confirm this agent from the email ShellMail sent them.",
+    );
+  }
 }
 
 export async function createInbox(c: Context<AppEnv>) {

@@ -9,6 +9,7 @@ import { nowIso } from "../lib/time";
 import { isSynthetic, track } from "../metrics";
 import { purgeInbox, queuePurge } from "../purge";
 import { readSettings } from "../settings";
+import { demoSenderAccepted, isDemoInbox } from "../start";
 import { readAuthResults, verifySender } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
 import { scanFlags } from "./flags";
@@ -17,6 +18,9 @@ import { cleanHtml, cleanText } from "./hidden-text";
 import { parseEmail, type ParsedEmail } from "./parse";
 
 export const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
+// Demo inboxes (POST /v2/start): only our own demo mail, a few small messages, never a body stored.
+export const MAX_DEMO_MESSAGE_BYTES = 64 * 1024;
+export const MAX_DEMO_MESSAGES = 3;
 // Inbox caps. All are soft: deliveries running at the same time may go slightly over.
 // Unverified mail, so that a flood of it can't hold back mail from a real sender: an inbox that expires
 // refuses more for good past a total, and every inbox defers more past an hourly rate.
@@ -44,6 +48,7 @@ const REJECT_MESSAGE = "Address not accepted";
 interface InboxRow {
   id: string;
   owner_id: string;
+  tier: string;
   for_domain: string | null;
   expires_at: string | null;
   settings_json: string | null;
@@ -163,6 +168,34 @@ async function store(
   await db.batch(stmts);
 }
 
+// POST /v2/demo/send: the demo message is written into the demo inbox through the same store() as inbound
+// mail, so no real mail is sent. Its sender is ours by construction, marked verified-demo. Returns false if
+// the inbox already holds its MAX_DEMO_MESSAGES.
+export async function writeDemoMessage(env: Env, inbox: { id: string; ownerId: string }, from: string, code: string): Promise<boolean> {
+  const held = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE inbox_id = ?").bind(inbox.id).first<number>("n");
+  if ((held ?? 0) >= MAX_DEMO_MESSAGES) return false;
+  const subject = "Your ShellMail demo code";
+  const text = `Your ShellMail demo verification code is ${code}. It shows that your agent's inbox receives mail and reads codes.`;
+  const summary: Summary = {
+    fromAddress: from,
+    fromName: "ShellMail Demo",
+    subject,
+    messageId: `<${newId("em")}@shellmail-demo>`,
+    inReplyTo: null,
+    senderDomain: domainOf(from),
+    verified: true,
+    auth: { source: "verified-demo" },
+    flags: [],
+    codes: extractCodes(subject, text),
+    links: { kept: [], ignored: [] },
+  };
+  const messageId = newId("em");
+  await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: nowIso(), size: text.length, r2Key: null }, summary);
+  await audit(env.DB, { ownerId: inbox.ownerId, action: "email.received", target: messageId, result: "ok", detail: { sender_site: senderSite(summary.senderDomain), sender_verified: true, flags: [], demo: true } });
+  track(env, "email_received", { outcome: "stored", verified: true, unparsed: false, flagged: false, synthetic: false });
+  return true;
+}
+
 // Parses and summarizes, failing closed: mail we can't process is kept as unparsed with nothing extracted.
 async function summarizeOrFailClosed(raw: ArrayBuffer, recipient: string, receivedAt: Date, forDomain: string | null, env: Env, ids: { message_id: string; inbox_id: string }): Promise<Summary> {
   const failClosed = (event: string, error: unknown) => {
@@ -209,7 +242,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
   const recipientDomain = domainOf(address);
   // The inbox's owner once known, so the canary's refused and deferred mail is marked synthetic too.
   let ownerId: string | null = null;
-  const reject = (reason: "unknown_address" | "too_large" | "inbox_full") => {
+  const reject = (reason: "unknown_address" | "too_large" | "inbox_full" | "sender") => {
     console.warn("email_rejected", JSON.stringify({ recipient_domain: recipientDomain, reason }));
     track(env, "email_received", { outcome: `rejected_${reason}` as const, verified: false, unparsed: false, flagged: false, synthetic: isSynthetic(env, ownerId) });
     message.setReject(REJECT_MESSAGE);
@@ -221,27 +254,31 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     const now = nowIso();
     const inbox = await env.DB
       .prepare(
-        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, o.settings_json FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
+        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, o.settings_json, o.tier FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
           "WHERE i.address = ? AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)",
       )
       .bind(address, now)
       .first<InboxRow>();
     if (!inbox) return reject("unknown_address");
     ownerId = inbox.owner_id;
-    if (message.rawSize > MAX_MESSAGE_BYTES) return reject("too_large");
+    const demo = isDemoInbox(env, address, inbox.tier);
+    if (message.rawSize > (demo ? MAX_DEMO_MESSAGE_BYTES : MAX_MESSAGE_BYTES)) return reject("too_large");
     const held = (await env.DB.prepare(INBOX_COUNTS_SQL).bind(new Date(Date.now() - HOUR).toISOString(), inbox.id).first<InboxCounts>())!;
+    if (demo && held.total >= MAX_DEMO_MESSAGES) return reject("inbox_full");
     // Thrown, not rejected: the sender is told to try again later. Comes first, so a full inbox never rejects for good.
     if (held.total >= MAX_INBOX_MESSAGES || held.verified_recent >= MAX_VERIFIED_PER_HOUR) throw new InboxBusy();
 
     const raw = await new Response(message.raw).arrayBuffer();
     const summary = await summarizeOrFailClosed(raw, address, new Date(now), inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
     // These need the summary to know the sender, so they come after it and before anything is written.
+    // A demo inbox takes only verified mail from our demo sender, so it is worth nothing to anyone else.
+    if (demo && !(summary.verified && demoSenderAccepted(env, summary.fromAddress))) return reject("sender");
     if (!summary.verified) {
       if (inbox.expires_at !== null && held.unverified >= MAX_UNVERIFIED_HELD) return reject("inbox_full");
       if (held.unverified_recent >= MAX_UNVERIFIED_PER_HOUR) throw new InboxBusy();
     }
     // An owner who discards bodies never has one written; extraction works from memory.
-    if (!readSettings(inbox.settings_json).discard_bodies) {
+    if (!demo && !readSettings(inbox.settings_json).discard_bodies) {
       r2Key = `${inbox.id}/${messageId}.eml`;
       await env.MAIL.put(r2Key, raw);
     }

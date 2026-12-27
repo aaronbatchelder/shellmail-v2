@@ -5,6 +5,7 @@ import { DAY, HOUR } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
 import { clampCount, track, type Values } from "./metrics";
 import { purgeInbox } from "./purge";
+import { funnel } from "./api/start";
 import { report, type RetentionStep } from "./sentry";
 import { readSettings } from "./settings";
 
@@ -26,6 +27,9 @@ export interface RetentionSummary {
   codes_deleted: number;
   rate_events_deleted: number;
   audit_deleted: number;
+  // Logged, not recorded as values (retentionValues picks only the fields in VALUES.retention_run).
+  unclaimed_purged: number;
+  sessions_deleted: number;
 }
 
 // The values recorded for a run, picked by name, so a field added to RetentionSummary later can't make the
@@ -151,9 +155,110 @@ async function purgeInboxes(env: Env, deadline: number, summary: RetentionSummar
   }
 }
 
+// Unclaimed owners (POST /v2/start) past their 72 h, or denied: their inboxes are purged, then the owner and
+// everything that names it are deleted. Every delete is guarded by the owner still being unclaimed and
+// expired, so an owner approved in between keeps all of it.
+const MAX_UNCLAIMED = 100;
+const UNCLAIMED_DUE = "EXISTS (SELECT 1 FROM owners WHERE id = ?1 AND tier = 'unclaimed' AND unclaimed_expires_at <= ?2)";
+const OWNER_INBOXES = "SELECT id FROM inboxes WHERE owner_id = ?1";
+
+async function purgeUnclaimed(env: Env, deadline: number, summary: RetentionSummary): Promise<void> {
+  const now = nowIso();
+  const due = await env.DB
+    .prepare(
+      "SELECT id FROM owners WHERE tier = 'unclaimed' AND unclaimed_expires_at <= ? AND EXISTS (SELECT 1 FROM inboxes i WHERE i.owner_id = owners.id) " +
+        "ORDER BY random() LIMIT ?",
+    )
+    .bind(now, Math.min(MAX_UNCLAIMED, inboxLimit(env.RETENTION_MAX_INBOXES)))
+    .all<{ id: string }>();
+  let failuresInARow = 0;
+  for (const { id } of due.results) {
+    if (Date.now() >= deadline || failuresInARow >= MAX_FAILURES_IN_A_ROW) return;
+    try {
+      const inboxes = await env.DB.prepare("SELECT id FROM inboxes WHERE owner_id = ? AND deleted_at IS NULL").bind(id).all<{ id: string }>();
+      for (const inbox of inboxes.results) await purgeInbox(env, inbox.id);
+      const pending = await env.DB.prepare("SELECT client FROM start_sessions WHERE owner_id = ? AND status = 'pending'").bind(id).all<{ client: string | null }>();
+      const db = env.DB;
+      const results = await db.batch([
+        db.prepare(`DELETE FROM owner_codes WHERE purpose = 'link' AND session_id IN (SELECT id FROM start_sessions WHERE owner_id = ?1) AND ${UNCLAIMED_DUE}`).bind(id, now),
+        db.prepare(`DELETE FROM start_sessions WHERE owner_id = ?1 AND ${UNCLAIMED_DUE}`).bind(id, now),
+        db.prepare(`DELETE FROM audit_log WHERE owner_id = ?1 AND ${UNCLAIMED_DUE}`).bind(id, now),
+        db.prepare(`DELETE FROM purge_queue WHERE inbox_id IN (${OWNER_INBOXES}) AND ${UNCLAIMED_DUE}`).bind(id, now),
+        // Purged above; these catch mail that arrived since, so the rows below can go.
+        db.prepare(`DELETE FROM extractions WHERE message_id IN (SELECT id FROM messages WHERE inbox_id IN (${OWNER_INBOXES})) AND ${UNCLAIMED_DUE}`).bind(id, now),
+        db.prepare(`DELETE FROM messages WHERE inbox_id IN (${OWNER_INBOXES}) AND ${UNCLAIMED_DUE}`).bind(id, now),
+        db.prepare(`DELETE FROM inboxes WHERE owner_id = ?1 AND ${UNCLAIMED_DUE}`).bind(id, now),
+        db.prepare(`DELETE FROM tokens WHERE owner_id = ?1 AND ${UNCLAIMED_DUE}`).bind(id, now),
+        db.prepare("DELETE FROM owners WHERE id = ?1 AND tier = 'unclaimed' AND unclaimed_expires_at <= ?2").bind(id, now),
+      ]);
+      if (results.at(-1)!.meta.changes) {
+        summary.unclaimed_purged++;
+        summary.sessions_deleted += results[1]!.meta.changes;
+        for (const s of pending.results) funnel(env, "expired_unapproved", s.client);
+      }
+      failuresInARow = 0;
+    } catch (error) {
+      failuresInARow++;
+      console.error("retention_unclaimed_failed", JSON.stringify({ owner_id: id, error: errorName(error) }));
+    }
+  }
+}
+
+// Unclaimed owners that never had an inbox (no demo): nothing to purge in R2, so they go in bulk, in a fixed
+// number of statements, far more per run than those with inboxes.
+const MAX_UNCLAIMED_BULK = 1000;
+const BULK_DUE =
+  "SELECT id FROM owners WHERE id IN (SELECT value FROM json_each(?1)) AND tier = 'unclaimed' AND unclaimed_expires_at <= ?2 " +
+  "AND NOT EXISTS (SELECT 1 FROM inboxes i WHERE i.owner_id = owners.id)";
+
+async function purgeUnclaimedBulk(env: Env, summary: RetentionSummary): Promise<void> {
+  const now = nowIso();
+  const db = env.DB;
+  const due = await db
+    .prepare(
+      "SELECT id FROM owners WHERE tier = 'unclaimed' AND unclaimed_expires_at <= ? AND NOT EXISTS (SELECT 1 FROM inboxes i WHERE i.owner_id = owners.id) LIMIT ?",
+    )
+    .bind(now, MAX_UNCLAIMED_BULK)
+    .all<{ id: string }>();
+  if (!due.results.length) return;
+  const ids = JSON.stringify(due.results.map((r) => r.id));
+  const [pending, , sessions, , , owners] = await db.batch([
+    db.prepare(`SELECT client FROM start_sessions WHERE status = 'pending' AND owner_id IN (${BULK_DUE})`).bind(ids, now),
+    db.prepare(`DELETE FROM owner_codes WHERE purpose = 'link' AND session_id IN (SELECT id FROM start_sessions WHERE owner_id IN (${BULK_DUE}))`).bind(ids, now),
+    db.prepare(`DELETE FROM start_sessions WHERE owner_id IN (${BULK_DUE})`).bind(ids, now),
+    db.prepare(`DELETE FROM audit_log WHERE owner_id IN (${BULK_DUE})`).bind(ids, now),
+    db.prepare(`DELETE FROM tokens WHERE owner_id IN (${BULK_DUE})`).bind(ids, now),
+    db.prepare(`DELETE FROM owners WHERE id IN (${BULK_DUE})`).bind(ids, now),
+  ]);
+  summary.unclaimed_purged += owners!.meta.changes;
+  summary.sessions_deleted += sessions!.meta.changes;
+  for (const s of pending!.results as { client: string | null }[]) funnel(env, "expired_unapproved", s.client);
+}
+
+// Sessions past their 72 h whose owner stays (approved ones), and any left over: they and their links go.
+async function deleteSessions(env: Env, summary: RetentionSummary): Promise<void> {
+  const now = nowIso();
+  const db = env.DB;
+  const [pending, , deletedSessions] = await db.batch([
+    db.prepare("SELECT client FROM start_sessions WHERE expires_at <= ? AND status = 'pending'").bind(now),
+    db.prepare("DELETE FROM owner_codes WHERE purpose = 'link' AND session_id IN (SELECT id FROM start_sessions WHERE expires_at <= ?)").bind(now),
+    db.prepare("DELETE FROM start_sessions WHERE expires_at <= ?").bind(now),
+  ]);
+  summary.sessions_deleted += deletedSessions!.meta.changes;
+  for (const s of pending!.results as { client: string | null }[]) funnel(env, "expired_unapproved", s.client);
+}
+
 export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQueries = AUDIT_QUERIES } = {}): Promise<RetentionSummary> {
   const start = Date.now();
-  const summary: RetentionSummary = { inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 };
+  const summary: RetentionSummary = {
+    inboxes_purged: 0,
+    inboxes_failed: 0,
+    codes_deleted: 0,
+    rate_events_deleted: 0,
+    audit_deleted: 0,
+    unclaimed_purged: 0,
+    sessions_deleted: 0,
+  };
   // One failing step must not stop the others.
   let stepFailed = false;
   const step = async (name: RetentionStep, run: () => Promise<void>) => {
@@ -176,6 +281,11 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
   });
   // Audit goes before the purges, which can use up the query allowance, but gets only a quarter of the time.
   await step("audit", () => pruneAudit(env.DB, auditQueries, start + budgetMs / 4, summary));
+  await step("unclaimed", async () => {
+    await purgeUnclaimedBulk(env, summary);
+    await purgeUnclaimed(env, start + budgetMs / 2, summary);
+  });
+  await step("start_sessions", () => deleteSessions(env, summary));
   await step("inboxes", () => purgeInboxes(env, start + budgetMs, summary));
 
   console.log("retention_run", JSON.stringify(summary));

@@ -6,7 +6,11 @@ import { nowIso } from "./lib/time";
 export type Profile = "sandbox" | "reader" | "full";
 const RANK: Record<Profile, number> = { sandbox: 0, reader: 1, full: 2 };
 
-export type RouteRule = { auth: "none" } | { auth: "owner" } | { auth: "agent"; minProfile: Profile };
+export type Tier = "verified" | "unclaimed";
+
+// `unclaimed: true` lets a token whose owner has not been approved by a human (POST /v2/start) use the route.
+// Deny by default: without it, an unclaimed token gets 403 claim_required.
+export type RouteRule = { auth: "none" } | { auth: "owner" } | { auth: "agent"; minProfile: Profile; unclaimed?: true };
 
 // Deny by default: a route can only be registered if it has a rule here (see src/api/app.ts).
 export const ROUTES: Record<string, RouteRule> = {
@@ -15,6 +19,15 @@ export const ROUTES: Record<string, RouteRule> = {
   "POST /v2/owners/verify": { auth: "none" },
   "POST /v2/owners/recover": { auth: "none" },
   "POST /v2/telemetry": { auth: "none" },
+  "POST /v2/start": { auth: "none" },
+  "POST /v2/start/poll": { auth: "none" },
+  // HTML pages for the human (src/api/go.ts).
+  "GET /go/:code": { auth: "none" },
+  "POST /go/:code": { auth: "none" },
+  "GET /go/link/:token": { auth: "none" },
+  "POST /go/link/:token": { auth: "none" },
+  "GET /go/notice/:token": { auth: "none" },
+  "POST /go/notice/:token": { auth: "none" },
   "POST /v2/tokens": { auth: "owner" },
   "GET /v2/tokens": { auth: "owner" },
   "DELETE /v2/tokens/:id": { auth: "owner" },
@@ -24,15 +37,16 @@ export const ROUTES: Record<string, RouteRule> = {
   "GET /v2/audit": { auth: "owner" },
   "GET /v2/emails/:id/raw": { auth: "owner" },
   "POST /v2/inboxes": { auth: "agent", minProfile: "sandbox" },
-  "GET /v2/inboxes": { auth: "agent", minProfile: "sandbox" },
-  "DELETE /v2/inboxes/:id": { auth: "agent", minProfile: "sandbox" },
-  "GET /v2/inboxes/:id/code": { auth: "agent", minProfile: "sandbox" },
-  "GET /v2/inboxes/:id/emails": { auth: "agent", minProfile: "sandbox" },
+  "GET /v2/inboxes": { auth: "agent", minProfile: "sandbox", unclaimed: true },
+  "DELETE /v2/inboxes/:id": { auth: "agent", minProfile: "sandbox", unclaimed: true },
+  "GET /v2/inboxes/:id/code": { auth: "agent", minProfile: "sandbox", unclaimed: true },
+  "GET /v2/inboxes/:id/emails": { auth: "agent", minProfile: "sandbox", unclaimed: true },
+  "POST /v2/demo/send": { auth: "agent", minProfile: "sandbox", unclaimed: true },
 };
 
 export type Principal =
   | { kind: "owner"; ownerId: string }
-  | { kind: "agent"; ownerId: string; tokenId: string; profile: Profile }
+  | { kind: "agent"; ownerId: string; tokenId: string; profile: Profile; tier: Tier }
   | { kind: "anonymous" }
   | { kind: "invalid" };
 
@@ -43,20 +57,35 @@ export async function authenticate(db: D1Database, header: string | undefined): 
   const secret = m[1];
   const hash = await sha256Hex(secret);
   if (secret.startsWith("smo_")) {
-    const row = await db.prepare("SELECT id FROM owners WHERE owner_key_hash = ?").bind(hash).first<{ id: string }>();
+    // An unclaimed owner's key hash is random and never handed out; it is refused here all the same.
+    const row = await db.prepare("SELECT id FROM owners WHERE owner_key_hash = ? AND tier = 'verified'").bind(hash).first<{ id: string }>();
     return row ? { kind: "owner", ownerId: row.id } : { kind: "invalid" };
   }
   if (secret.startsWith("sma_")) {
     const row = await db
-      .prepare("SELECT id, owner_id, profile FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
-      .bind(hash)
-      .first<{ id: string; owner_id: string; profile: Profile }>();
+      // An unclaimed owner's token ends at its expiry, whether or not retention has purged it yet.
+      .prepare(
+        "SELECT t.id, t.owner_id, t.profile, o.tier FROM tokens t JOIN owners o ON o.id = t.owner_id WHERE t.token_hash = ?1 AND t.revoked_at IS NULL " +
+          "AND (o.tier = 'verified' OR o.unclaimed_expires_at > ?2)",
+      )
+      .bind(hash, nowIso())
+      .first<{ id: string; owner_id: string; profile: Profile; tier: Tier }>();
     if (!row) return { kind: "invalid" };
     await db.prepare("UPDATE tokens SET last_used_at = ? WHERE id = ?").bind(nowIso(), row.id).run();
-    return { kind: "agent", ownerId: row.owner_id, tokenId: row.id, profile: row.profile };
+    return { kind: "agent", ownerId: row.owner_id, tokenId: row.id, profile: row.profile, tier: row.tier };
   }
   return { kind: "invalid" };
 }
+
+// app.ts adds the session's verify_url to next_step when it can find one.
+export const claimRequired = (verifyUrl?: string) =>
+  new ApiError(
+    403,
+    "claim_required",
+    "This agent has not been approved by its human yet, so only the demo inbox works.",
+    verifyUrl ? `Ask your human to open ${verifyUrl} and approve this agent.` : "Ask your human to open the verify_url from POST /v2/start and approve this agent.",
+    verifyUrl ? { verify_url: verifyUrl } : {},
+  );
 
 export function authorize(rule: RouteRule, p: Principal): void {
   if (rule.auth === "none") return;
@@ -74,6 +103,8 @@ export function authorize(rule: RouteRule, p: Principal): void {
     if (!(RANK[p.profile] >= RANK[rule.minProfile])) {
       throw new ApiError(403, "not_in_profile", `This tool needs the ${rule.minProfile} profile; this token has ${p.profile}.`, "Ask your owner to change this token's profile.", { required_profile: rule.minProfile });
     }
+    // Written as "allowed only if", so an unknown tier is refused everywhere.
+    if (!(p.tier === "verified" || (p.tier === "unclaimed" && rule.unclaimed === true))) throw claimRequired();
     return;
   }
   if (rule.auth === "owner") return;

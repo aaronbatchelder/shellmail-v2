@@ -2,6 +2,7 @@
 
 - Apply D1 migrations 0007 and 0008 before deploying the Worker: it reads and writes `messages.sender_site` and `purge_queue`.
 - Messages stored before 0007 have no `sender_site`, so an inbox with an anchor (`for`, or `from_domain`) withholds them.
+- Apply migrations 0010 and 0011 before deploying Stage A (the no-signup first run): the Worker reads `owners.tier` on every agent request and writes `start_sessions` and `owner_codes.session_id`.
 
 ## Owner signup gate
 
@@ -13,3 +14,32 @@
 - Rows written before this change hold raw IPs and emails (`code-ip:<ip>`, `verify-ip:<ip>`, `code:<email>`, `code-day:<email>`); retention deletes them within 25 hours of the deploy.
 - Owner code mail has a global budget: optional var `OWNER_MAIL_DAILY_CAP` (default 80, leaving headroom under Resend Free's 100 a day) caps code emails across all owners in any rolling 24 hours. At the cap, signup and recover answer `503 mailer_busy` with `retry_after_hours` and "Try again in N hours.". On Resend Pro, raise it (for example to 1500). A slot is spent just before each send, so a send that then fails still counts. Recover spends one whether or not the account exists, so the budget left over does not reveal accounts.
 - `POST /v2/tokens` is limited per owner: 20 an hour (`429 rate_limited`) and at most 50 live (unrevoked) tokens (`429 too_many_tokens`). Owners already over 50 keep their tokens but cannot mint more until they revoke some.
+
+## No-signup first run (Stage A)
+
+`POST /v2/start`, `POST /v2/start/poll`, the `/go/*` approval pages and `POST /v2/demo/send` (spec section 4; proposal `docs/research/2026-12-26-no-signup-inbox-proposal.md`). Stage B (anonymous inboxes for real sites, `SANDBOX_MODE=open`) is not built.
+
+Settings (all optional):
+
+| Var | Default | What it does |
+|---|---|---|
+| `TRY_DOMAIN` | unset | The registrable domain for demo inboxes. Unset, or not a registrable domain apart from `DOMAIN` (a subdomain of it, or a parent, is refused): no demo inbox, and `/v2/start` still issues sessions. It must be its own Cloudflare zone with Email Routing sending every address to this Worker. Also refused as an owner email, with its subdomains. |
+| `START_DEMO_DAILY_CAP` | 1000 | Demo inboxes issued in any 24 hours. Past it, sessions come with `demo: null`. |
+| `START_HOURLY_CAP` | 200 | Sessions `POST /v2/start` issues in any hour, across all callers. Past it, `503 start_busy`. |
+| `DEMO_FROM` | `demo@DOMAIN` | The From of the message `POST /v2/demo/send` writes into a demo inbox, and the only From a demo inbox accepts by mail (verified, exact match). No mail is sent for the demo, so it needs no Resend setup, but it must not be the owner-code sender (`MAIL_FROM`): that one must never reach a demo inbox. On staging, where `MAIL_FROM` is `noreply@shellmail.ai`, set it to e.g. `demo@shellmail.ai`. |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET` | unset | Turnstile on the page that sends sign-in links, on approvals from another browser, and on keeping an agent from the owner notice (`wrangler secret put TURNSTILE_SECRET`). Answers must carry the request's hostname and the page's action (`go-link`, `go-approve`, `go-notice`), so create the widget for the hostname that serves `/go`. |
+
+**Turnstile decision.** The sign-in link page needs both Turnstile keys. Without them it works only with `MAILER_MODE=memory` (tests, local dev). With a real mailer and no keys it **fails closed**: `GET /go/:code` answers `503` saying sign-in by link is unavailable, and its POST sends nothing. `POST /v2/start` and `/v2/start/poll` still work, and `POST /v2/owners` is the way to sign up. We chose that over a fallback because the page is the one place a script could make us email arbitrary addresses; self-hosters can create a free Turnstile widget for their hostname.
+
+Limits:
+
+- `POST /v2/start`: 3 an hour and 10 a day per /32 or /64, 30 a day per /24 or /48 (HMAC keys, as for owner codes), and `START_HOURLY_CAP` across all callers.
+- `POST /v2/start/poll`: 120 a minute per session, counting only polls that answer at once (`wait=0`, or a session no longer pending); a pending long-poll writes no rate row. Sessions last 72 hours.
+- Sign-in links: the owner-code limits (5 an hour and 10 a day per email identity, 20 an hour per narrow network, 80 per wide) and `OWNER_MAIL_DAILY_CAP`, which link mail and owner notices share with code mail. A link lasts 24 hours and allows 5 POSTs. One live link per email, and one email per session: once a link was sent, links to another email are refused (`409`). The link is stored before it is mailed.
+- Per user code: 10 attempts a day (link requests, failed Turnstile checks included, and approve or deny decisions). Codes or links that match nothing: 30 an hour per /24 or /48, then `429`; and 2,000 an hour across everyone, then `503` for all, with a `go_abuse` count and one Sentry `go_miss_flood` message an hour.
+- Approving with an email that already has an owner is held to that owner's token limits (20 an hour, 50 live), needs the code typed from the owner's agent, and needs the mail budget for the notice to the owner (else `503`, nothing approved). The added token holds at most 3 live inboxes for 24 hours or until the owner keeps it from the notice; the notice link (30 days) can revoke it by POST.
+- Demo inbox: 1 per session, 1 hour, 3 messages, 64 KB, never a body in R2. `POST /v2/demo/send` writes its message directly (marked `verified-demo`), sending no mail; by mail it accepts only the demo sender.
+
+Retention runs two more steps, `unclaimed` and `start_sessions` (both reported to Sentry by name on failure): unclaimed owners past 72 hours (or denied) lose their inboxes, mail, links, sessions, audit rows, tokens and owner row. Those that never had an inbox go in bulk, up to 1,000 a run in six statements; those with a demo inbox at most 100 and `RETENTION_MAX_INBOXES` a run. Expired sessions of approved owners go with their links.
+
+Funnel counters: the `start_funnel` event (steps `start_created`, `demo_issued`, `demo_code_sent`, `demo_code_returned`, `link_sent`, `approved`, `denied`, `expired_unapproved`, by client channel), `owner_code_email` purposes `link` and `notice`, and `go_abuse{miss_flood}`. The weekly readout prints a "First run" line.

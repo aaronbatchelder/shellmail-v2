@@ -21,6 +21,8 @@ import { isoIn, nowIso } from "../lib/time";
 const LOCAL_RE = /^[a-z0-9#$&'*+\-./=?^_`{|}~]{1,64}$/;
 const INTENDED_USES = ["codes", "reading", "sending"] as const;
 type Purpose = "signup" | "recover";
+// The 6-digit codes verify reads. Magic links (purpose 'link', src/api/go.ts) share the table but not this path.
+const CODE_PURPOSES = "purpose IN ('signup', 'recover')";
 
 // Special-use and private TLDs (RFC 2606, 6761, 6762, 7686; ICANN's .internal) and .arpa: no public mailbox.
 const RESERVED_TLDS = ["invalid", "test", "example", "localhost", "local", "onion", "internal", "arpa"];
@@ -29,10 +31,10 @@ const RESERVED_TLDS = ["invalid", "test", "example", "localhost", "local", "onio
 function reservedEmailDomain(domain: string, env: Env): boolean {
   if (RESERVED_TLDS.includes(domain.slice(domain.lastIndexOf(".") + 1))) return true;
   const extra = (env.RESERVED_EMAIL_DOMAINS ?? "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
-  return [env.DOMAIN, ...extra].some((d) => hostMatches(domain, d));
+  return [env.DOMAIN, env.TRY_DOMAIN?.trim().toLowerCase(), ...extra].some((d) => d && hostMatches(domain, d));
 }
 
-function normEmail(v: unknown, env: Env): string {
+export function normEmail(v: unknown, env: Env): string {
   const email = typeof v === "string" ? v.trim().toLowerCase() : "";
   const at = email.lastIndexOf("@");
   const domain = email.slice(at + 1);
@@ -59,7 +61,7 @@ async function rateLimitIp(c: Context<AppEnv>, name: "code" | "verify", limit: n
   await checkRate(c.env.DB, `${name}-net:${wide}`, limit * WIDE_FACTOR, HOUR);
 }
 
-async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
+export async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> {
   // IP first, so a blocked IP cannot go on using up other people's per-email allowance.
   await rateLimitIp(c, "code", CODE_IP_LIMIT);
   const who = await emailRateKey(rateKeySecret(c.env), email);
@@ -86,7 +88,7 @@ async function mailerBusy(db: D1Database, cap: number): Promise<ApiError> {
 }
 
 // Spent in one statement, so parallel requests cannot pass the cap.
-async function takeMailBudget(c: Context<AppEnv>): Promise<void> {
+export async function takeMailBudget(c: Context<AppEnv>): Promise<void> {
   const cap = ownerMailCap(c.env);
   if (!(await takeRate(c.env.DB, OWNER_MAIL_KEY, cap, DAY))) throw await mailerBusy(c.env.DB, cap);
 }
@@ -171,16 +173,16 @@ export async function verifyOwner(c: Context<AppEnv>) {
   // Spend an attempt before comparing, in one statement, so parallel guesses cannot pass the limit of 5.
   const now = nowIso();
   const live = await c.env.DB
-    .prepare("UPDATE owner_codes SET attempts = attempts + 1 WHERE email = ? AND expires_at > ? AND attempts < 5 RETURNING code_hash")
+    .prepare(`UPDATE owner_codes SET attempts = attempts + 1 WHERE email = ? AND ${CODE_PURPOSES} AND expires_at > ? AND attempts < 5 RETURNING code_hash`)
     .bind(email, now)
     .all<{ code_hash: string }>();
   const hash = await sha256Hex(code);
   const hit = live.results.find((r) => safeEqual(r.code_hash, hash));
   if (!hit) throw invalid;
   // Only the request that deletes the row may use the code.
-  const claimed = await c.env.DB.prepare("DELETE FROM owner_codes WHERE email = ? AND code_hash = ?").bind(email, hit.code_hash).run();
+  const claimed = await c.env.DB.prepare(`DELETE FROM owner_codes WHERE email = ? AND ${CODE_PURPOSES} AND code_hash = ?`).bind(email, hit.code_hash).run();
   if (!claimed.meta.changes) throw invalid;
-  await c.env.DB.prepare("DELETE FROM owner_codes WHERE email = ?").bind(email).run();
+  await c.env.DB.prepare(`DELETE FROM owner_codes WHERE email = ? AND ${CODE_PURPOSES}`).bind(email).run();
 
   const ownerKey = newSecret("smo");
   const ownerKeyHash = await sha256Hex(ownerKey);

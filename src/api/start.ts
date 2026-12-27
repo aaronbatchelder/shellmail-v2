@@ -1,0 +1,260 @@
+// src/api/start.ts — the device flow folded into an agent's first call (proposal 5.3, 5.7).
+// POST /v2/start issues a session, an unclaimed owner with one Sandbox token, and optionally a demo inbox.
+// Nothing here sends mail, and nothing here ever returns an owner key.
+import type { Context } from "hono";
+import type { AppEnv } from "./app";
+import { CLIENT_HEADER, clientOf } from "../client";
+import { newId, newSecret, randomCode6, randomString, sha256Hex } from "../lib/crypto";
+import { domainOf } from "../lib/domains";
+import { ApiError } from "../lib/errors";
+import { clampWait, clock, readBody } from "../lib/http";
+import { DAY, HOUR, checkRate, takeRate } from "../lib/ratelimit";
+import { ipBuckets, rateKeySecret } from "../lib/ratekeys";
+import { isoIn, nowIso } from "../lib/time";
+import type { Env } from "../env";
+import { track, type Dims } from "../metrics";
+import {
+  DEMO_INBOX_TTL_MS,
+  SESSION_SECRET,
+  SESSION_TTL_MS,
+  UNCLAIMED_SETTINGS,
+  agentTokenFor,
+  cleanClient,
+  demoSender,
+  formatUserCode,
+  maskEmail,
+  newUserCode,
+  ownerSender,
+  placeholderEmail,
+  tryDomain,
+} from "../start";
+import { writeDemoMessage } from "../inbound/handler";
+import { agentOf } from "./inboxes";
+
+const START_PER_HOUR = 3;
+const START_PER_DAY = 10;
+const START_WIDE_PER_DAY = 30;
+const DEFAULT_DEMO_DAILY_CAP = 1000;
+const POLLS_PER_MINUTE = 120;
+const POLL_INTERVAL_S = 2;
+const INSERT_ATTEMPTS = 3;
+
+export type FunnelStep = Dims<"start_funnel">["step"];
+export const funnel = (env: Env, step: FunnelStep, client: string | null) => track(env, "start_funnel", { step, client: clientOf(client ?? undefined) });
+
+const DEFAULT_START_HOURLY_CAP = 200;
+function startHourlyCap(env: Env): number {
+  const n = Number(env.START_HOURLY_CAP?.trim() || NaN);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_START_HOURLY_CAP;
+}
+
+function demoCap(env: Env): number {
+  const n = Number(env.START_DEMO_DAILY_CAP?.trim() || NaN);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_DEMO_DAILY_CAP;
+}
+
+const origin = (c: Context<AppEnv>) => new URL(c.req.url).origin;
+export const verifyUrl = (c: Context<AppEnv>, userCode: string) => `${origin(c)}/go/${formatUserCode(userCode)}`;
+
+// The two-letter country Cloudflare saw the request from, for the approval page. Nothing finer is kept.
+function countryOf(c: Context<AppEnv>): string | null {
+  const country = (c.req.raw as { cf?: { country?: unknown } }).cf?.country;
+  return typeof country === "string" && /^[A-Z]{2}$/.test(country) ? country : null;
+}
+
+export async function startSession(c: Context<AppEnv>) {
+  const body = await readBody(c, false);
+  // An `email` from the agent is ignored: the human types their own on the page, so an agent can never
+  // steer the sign-in link to a mailbox it reads.
+  if (body.demo !== undefined && body.demo !== null && typeof body.demo !== "boolean") {
+    throw new ApiError(400, "invalid_demo", "`demo` must be true or false.", "Send demo as a JSON boolean, or leave it out.");
+  }
+  const client = cleanClient(body.client) ?? cleanClient(c.req.header(CLIENT_HEADER));
+
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const { narrow, wide } = await ipBuckets(ip, rateKeySecret(c.env));
+  await checkRate(c.env.DB, `start-ip:${narrow}`, START_PER_HOUR, HOUR);
+  await checkRate(c.env.DB, `start-ip-day:${narrow}`, START_PER_DAY, DAY);
+  await checkRate(c.env.DB, `start-net-day:${wide}`, START_WIDE_PER_DAY, DAY);
+  // Across all callers: each session writes an owner, a token and a session row, so the whole service is capped.
+  if (!(await takeRate(c.env.DB, "start-global", startHourlyCap(c.env), HOUR))) {
+    throw new ApiError(503, "start_busy", "Too many agents are starting right now.", "Wait up to 60 minutes and POST /v2/start again.");
+  }
+
+  const domain = tryDomain(c.env);
+  // Past the cap the session is still issued: exhausting it takes away the shortcut, never onboarding.
+  const demo = body.demo !== false && domain !== null && (await takeRate(c.env.DB, "start-demo", demoCap(c.env), DAY));
+
+  const secret = newSecret("sms");
+  const token = await agentTokenFor(secret);
+  const ownerId = newId("own");
+  const tokenId = newId("tok");
+  const sessionId = newId("ses");
+  const inboxId = newId("ibx");
+  const now = nowIso();
+  const expiresAt = isoIn(SESSION_TTL_MS);
+  const demoExpiresAt = isoIn(DEMO_INBOX_TTL_MS);
+  const db = c.env.DB;
+  const [secretHash, tokenHash, unusableKeyHash] = await Promise.all([sha256Hex(secret), sha256Hex(token), sha256Hex(newSecret("smo"))]);
+
+  let userCode = "";
+  let address = "";
+  for (let attempt = 0; ; attempt++) {
+    userCode = newUserCode();
+    address = `${randomString(10)}@${domain}`;
+    const stmts = [
+      db
+        .prepare(
+          "INSERT INTO owners (id, email, owner_key_hash, settings_json, tier, unclaimed_expires_at, origin_client, created_at) VALUES (?, ?, ?, ?, 'unclaimed', ?, ?, ?)",
+        )
+        .bind(ownerId, placeholderEmail(ownerId), unusableKeyHash, JSON.stringify(UNCLAIMED_SETTINGS), expiresAt, client, now),
+      db.prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, label, created_at) VALUES (?, ?, ?, 'sandbox', 'first run', ?)").bind(tokenId, ownerId, tokenHash, now),
+      db
+        .prepare(
+          "INSERT INTO start_sessions (id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at) " +
+            "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(sessionId, secretHash, userCode, null, ownerId, tokenId, client, countryOf(c), narrow, now, expiresAt),
+    ];
+    if (demo) {
+      // Anchored on the demo sender's domain, so wait_for_code checks the sender too.
+      stmts.push(
+        db
+          .prepare("INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, keep, expires_at, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)")
+          .bind(inboxId, ownerId, tokenId, address, domainOf(demoSender(c.env)), demoExpiresAt, now),
+      );
+    }
+    try {
+      await db.batch(stmts);
+      break;
+    } catch (error) {
+      // A user code or address drawn twice: draw again. The batch is one transaction, so nothing was kept.
+      if (attempt + 1 >= INSERT_ATTEMPTS || !(error instanceof Error && error.message.includes("UNIQUE constraint failed"))) throw error;
+    }
+  }
+
+  funnel(c.env, "start_created", client);
+  if (demo) funnel(c.env, "demo_issued", client);
+  const url = verifyUrl(c, userCode);
+  return c.json(
+    {
+      session_secret: secret,
+      user_code: formatUserCode(userCode),
+      verify_url: url,
+      expires_at: expiresAt,
+      poll_interval_s: POLL_INTERVAL_S,
+      demo: demo ? { agent_token: token, inbox_id: inboxId, address, expires_at: demoExpiresAt } : null,
+      message:
+        "Ask your human to open verify_url and approve, and show them user_code: the page asks them to check it. " +
+        "Once approved, POST /v2/start/poll returns approved_by (masked): tell your human which account you joined. " +
+        (demo ? "Until then, only the demo inbox works: POST /v2/demo/send, then wait_for_code on it." : "Until then, poll for your agent token."),
+    },
+    201,
+  );
+}
+
+interface SessionRow {
+  id: string;
+  status: string;
+  expires_at: string;
+  user_code: string;
+  client: string | null;
+  email: string | null;
+}
+
+const sessionGone = (code: "session_expired" | "session_denied") =>
+  new ApiError(
+    410,
+    code,
+    code === "session_expired" ? "This session has expired, or does not exist." : "The human denied this session.",
+    "POST /v2/start again.",
+  );
+
+// Marks a pending session past its expiry as expired. Only the request that changes it counts it.
+export async function expireSession(env: Env, s: SessionRow): Promise<void> {
+  const r = await env.DB.prepare("UPDATE start_sessions SET status = 'expired' WHERE id = ? AND status = 'pending'").bind(s.id).run();
+  if (r.meta.changes === 1) funnel(env, "expired_unapproved", s.client);
+}
+
+export async function pollSession(c: Context<AppEnv>) {
+  const body = await readBody(c);
+  const secret = typeof body.session_secret === "string" ? body.session_secret : "";
+  if (!SESSION_SECRET.test(secret)) {
+    throw new ApiError(400, "invalid_session_secret", "`session_secret` must be the value POST /v2/start returned.", "Send {\"session_secret\": \"sms_...\"}.");
+  }
+  const waitS = clampWait(typeof body.wait === "number" || typeof body.wait === "string" ? String(body.wait) : undefined, 0);
+  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client, email FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
+  let s = await lookup.first<SessionRow>();
+  if (!s) throw sessionGone("session_expired");
+  // Only polls that answer at once are counted: a pending long-poll holds its request for at least one poll
+  // interval, so it limits itself, and a row per long-poll would only fill rate_events.
+  if (waitS === 0 || s.status !== "pending") await checkRate(c.env.DB, `poll:${s.id}`, POLLS_PER_MINUTE, 60_000);
+
+  const started = clock.now();
+  const deadline = started + waitS * 1000;
+  for (;;) {
+    if (s.status === "approved") {
+      // Who approved, masked, so the agent can check with its human that it joined their account.
+      const by = s.email ? maskEmail(s.email) : null;
+      return c.json({
+        status: "approved",
+        agent_token: await agentTokenFor(secret),
+        profile: "sandbox",
+        approved_by: by,
+        message: `Approved by ${by ?? "your human"}. Tell your human this address; if it is not theirs, stop using this token and POST /v2/start again.`,
+      });
+    }
+    if (s.status === "denied") throw sessionGone("session_denied");
+    if (s.status !== "pending" || s.expires_at <= nowIso()) {
+      await expireSession(c.env, s);
+      throw sessionGone("session_expired");
+    }
+    const now = clock.now();
+    if (now >= deadline) {
+      return c.json({ status: "pending", expires_at: s.expires_at, verify_url: verifyUrl(c, s.user_code), poll_interval_s: POLL_INTERVAL_S });
+    }
+    await clock.sleep(Math.min(POLL_INTERVAL_S * 1000, deadline - now));
+    s = (await lookup.first<SessionRow>()) ?? { ...s, status: "expired" };
+  }
+}
+
+// Puts a code from the demo sender into the session's demo inbox, once per session. No mail is sent, so it
+// never spends the owner-mail budget (src/inbound/handler.ts writeDemoMessage).
+export async function sendDemo(c: Context<AppEnv>) {
+  const p = agentOf(c);
+  const domain = tryDomain(c.env);
+  const now = nowIso();
+  const row = domain
+    ? await c.env.DB
+        .prepare(
+          "SELECT s.id, s.client, s.demo_sent_at, i.id AS inbox_id, i.address FROM start_sessions s JOIN inboxes i ON i.created_by_token = s.token_id " +
+            "WHERE s.token_id = ? AND i.owner_id = ? AND i.deleted_at IS NULL AND i.expires_at > ? AND i.address LIKE '%@' || ? LIMIT 1",
+        )
+        // A host name has no LIKE wildcards in it (src/lib/domains.ts).
+        .bind(p.tokenId, p.ownerId, now, domain)
+        .first<{ id: string; client: string | null; demo_sent_at: string | null; inbox_id: string; address: string }>()
+    : null;
+  if (!row) throw new ApiError(404, "not_found", "This token has no live demo inbox.", "Demo inboxes come from POST /v2/start and last an hour; start again for a new one.");
+  const alreadySent = () => new ApiError(429, "demo_already_sent", "The demo code was already sent for this session.", `Call wait_for_code on ${row.inbox_id}.`);
+  if (row.demo_sent_at) throw alreadySent();
+  if (demoSender(c.env) === ownerSender(c.env)) {
+    console.error("demo_sender_misconfigured");
+    throw new ApiError(503, "demo_unavailable", "This server cannot send demo mail right now.", "Ask whoever runs it to set DEMO_FROM to an address other than MAIL_FROM.");
+  }
+  const claimed = await c.env.DB.prepare("UPDATE start_sessions SET demo_sent_at = ? WHERE id = ? AND demo_sent_at IS NULL").bind(now, row.id).run();
+  if (!claimed.meta.changes) throw alreadySent();
+  let written = false;
+  try {
+    written = await writeDemoMessage(c.env, { id: row.inbox_id, ownerId: p.ownerId }, demoSender(c.env), randomCode6());
+  } finally {
+    // Not written, so it may be tried again.
+    if (!written) await c.env.DB.prepare("UPDATE start_sessions SET demo_sent_at = NULL WHERE id = ? AND demo_sent_at = ?").bind(row.id, now).run();
+  }
+  if (!written) throw new ApiError(409, "demo_inbox_full", "The demo inbox already holds as many messages as it can.", `Call wait_for_code on ${row.inbox_id}.`);
+  funnel(c.env, "demo_code_sent", row.client);
+  c.set("auditTarget", row.inbox_id);
+  return c.json(
+    { status: "sent", inbox_id: row.inbox_id, next_step: `Call wait_for_code on ${row.inbox_id} (GET /v2/inboxes/${row.inbox_id}/code?wait=30). It arrives within seconds.` },
+    202,
+  );
+}

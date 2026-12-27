@@ -13,6 +13,7 @@ export default defineConfig(async () => {
             TEST_MIGRATIONS: migrations,
             MAILER_MODE: "memory",
             DOMAIN: "shellmail.test",
+            TRY_DOMAIN: "shellmail-try.test",
             TRUSTED_AUTHSERV_ID: "mx.test",
             RATE_KEY_SECRET: "test-rate-key",
           },
