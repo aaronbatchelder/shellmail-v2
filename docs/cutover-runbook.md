@@ -109,5 +109,5 @@ The order matters: v2 stops changing first, then the export is built and applied
 - [ ] Remove v1's Resend webhook and disable v1's Worker (keep its code; it is the published v1).
 - [ ] v1's database still holds every user's mail and tokens as of cutover. Delete it, or keep an encrypted export for ___ days and then delete it (decision D11).
 - [ ] `v1_reserved_names` stays (D10): the names are never handed out.
-- [ ] Delete the work directory: `v1-copy.*`, `v2-import*.sql*`, `v2-names.sql`, `v2-copy.*`, `r2-objects/`, `export-back.sql*`, `v1-mapping.json`.
+- [ ] Delete the work directory: `v1-copy.*`, `v2-import*.sql*`, `v2-names.sql`, `v2-copy.*`, `r2-objects/`, `export-back.sql*`, `v1-mapping.json`, `redact.key`.
 - [ ] Publishing client packages 2.0.0 (spec section 13.5) may now go ahead; it is phase 4.

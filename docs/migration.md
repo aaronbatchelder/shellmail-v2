@@ -80,10 +80,11 @@ node --experimental-strip-types --no-warnings ~/shellmail-v2/scripts/migrate-v1.
   --source v1-copy.sqlite --mapping v1-mapping.json --domain shellmail.ai --names-only --out v2-names.sql
 ```
 
-Staging (redacted: no address, email, token, subject, body, message id, sender domain or link host survives; sizes and grouping do):
+Staging (redacted: no address, email, token, subject, body, message id, v1 mail id, sender domain or link host survives, and codes keep only their shape; sizes and grouping do). Every stand-in is an HMAC under a key you make once and keep in the work directory, so the staging delta run gets the same stand-ins and nobody without the key can test a guess against them:
 
 ```bash
-node --experimental-strip-types --no-warnings ~/shellmail-v2/scripts/migrate-v1.mjs \
+openssl rand -hex 32 > redact.key && chmod 600 redact.key       # once; reuse for every staging build
+MIGRATE_REDACT_KEY=$(cat redact.key) node --experimental-strip-types --no-warnings ~/shellmail-v2/scripts/migrate-v1.mjs \
   --source v1-copy.sqlite --mapping v1-mapping.json --domain v2test.shellmail.ai --out v2-import-staging.sql \
   --redact --reserved-email-domains shellmail.ai --test-address contract-test --test-owner <owner email>
 ```

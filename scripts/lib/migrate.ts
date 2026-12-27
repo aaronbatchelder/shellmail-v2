@@ -5,7 +5,7 @@
 // A collision with data v2 made itself (an address or token hash already taken) is a hard failure: the
 // statement aborts the run instead of being skipped. buildImport also returns read-only pre-checks that
 // count such collisions before anything is applied.
-import { randomString, sha256B32, sha256Hex, stableId } from "../../src/lib/crypto.ts";
+import { hmacBase32, randomString, sha256Hex, stableId } from "../../src/lib/crypto.ts";
 import { baseDomain, domainOf } from "../../src/lib/domains.ts";
 import { ownerEmailProblem } from "../../src/lib/owner-email.ts";
 import { threadIdOf } from "../../src/lib/threads.ts";
@@ -19,6 +19,10 @@ export interface MigrateOptions {
   now: string;
   mailDays?: number; // mail older than this is not copied (v1 kept 7 days); default 7
   redact?: boolean; // for staging: no personal data, same shape and sizes
+  // With redact: the secret every stand-in is an HMAC under (at least 32 characters). The same key gives the
+  // same stand-ins, so a staging delta run matches the first; without it nobody can test a guess (a known
+  // Message-ID, say) against the redacted data.
+  redactKey?: string;
   reservedEmailDomains?: string; // the Worker's RESERVED_EMAIL_DOMAINS
   tryDomain?: string; // the Worker's TRY_DOMAIN (Stage A demo inboxes): ours, like domain
   namesOnly?: boolean; // only the reserved names (loaded before cutover)
@@ -57,10 +61,8 @@ function isoOf(v: string | number | null | undefined): string | null {
 
 // Replaces every character but whitespace, so redacted bodies keep their size and line structure.
 const blank = (s: string | null) => (s === null ? null : Array.from(s, (ch) => (/\s/.test(ch) ? ch : "x")).join(""));
-// A stand-in that keeps equality (same input, same output) and nothing else.
-const hashed = async (prefix: string, v: string) => `${prefix}-${await sha256B32(`redact:${v}`, 12)}`;
-const redactId = async (id: string | null) => (id ? `<${await hashed("m", id.toLowerCase())}@redacted.invalid>` : null);
-const redactDomain = async (d: string | null) => (d ? `${await hashed("d", d)}.invalid` : null);
+// Digits become 0 and letters X, so a redacted code keeps its length and shape and nothing else.
+const redactCode = (code: string) => code.replace(/\d/g, "0").replace(/\p{L}/gu, "X");
 
 // NUL cannot be stored in a rendered SQL literal (scripts/lib/sql.ts drops it), so it is dropped here,
 // before any length is measured: a body cut into pieces must have the same length rendered as counted.
@@ -75,12 +77,18 @@ export async function buildImport(
   opts: MigrateOptions,
 ): Promise<{ statements: Stmt[]; precheck: Stmt[]; report: Report }> {
   input = { ...input, mail: input.mail?.map(noNul), sent: input.sent?.map(noNul), webhooks: input.webhooks?.map(noNul) };
+  if (opts.redact && (opts.redactKey ?? "").length < 32) throw new Error("redact needs a redactKey of at least 32 characters");
+  // A stand-in that keeps equality (same input, same output) and nothing else.
+  const hashed = async (prefix: string, v: string) => `${prefix}-${(await hmacBase32(opts.redactKey!, `${prefix}:${v}`, 12)).toLowerCase()}`;
+  const redactId = async (id: string | null) => (id ? `<${await hashed("m", id.toLowerCase())}@redacted.invalid>` : null);
+  const redactDomain = async (d: string | null) => (d ? `${await hashed("d", d)}.invalid` : null);
   const out: Stmt[] = [];
   const report: Report = { addresses: 0, owners: 0, plans: {}, mail: 0, sent: 0, webhooks: 0, reserved_names: 0, chunked_bodies: 0, skipped: {}, notes: {} };
   const skip = (why: string) => (report.skipped[why] = (report.skipped[why] ?? 0) + 1);
   const note = (why: string) => (report.notes[why] = (report.notes[why] ?? 0) + 1);
   const owners = new Map<string, string>(); // v1 recovery email -> v2 owner email
   const inboxes = new Map<string, string>(); // v1 address -> inbox id
+  const v2Addresses = new Map<string, string>(); // v1 address -> its v2 address (user-N when redacted)
   const names = new Set<string>();
   const ours = { addresses: [] as string[], inboxIds: [] as string[], unverified: [] as { email: string; ownerId: string }[] };
   const mailCutoff = new Date(Date.parse(opts.now) - (opts.mailDays ?? V1_MESSAGE_TTL_DAYS) * 86_400_000).toISOString();
@@ -121,6 +129,7 @@ export async function buildImport(
     const tokenId = await stableId("tok", v1Address);
     const inboxId = await stableId("ibx", v1Address);
     inboxes.set(v1Address, inboxId);
+    v2Addresses.set(v1Address, address);
     ours.addresses.push(address);
     ours.inboxIds.push(inboxId);
     if (!verified) ours.unverified.push({ email, ownerId });
@@ -184,15 +193,21 @@ export async function buildImport(
     const inboxId = inboxes.get(m.address.trim().toLowerCase());
     const received = isoOf(m.received_at);
     if (!inboxId) { skip("mail_without_address"); continue; }
-    seen.push(m.id);
+    // v1's own mail id, as v1_bodies, tombstones and the delta run hold it: a stand-in when redacted.
+    const v1Id = opts.redact ? await hashed("v1m", m.id) : m.id;
+    seen.push(v1Id);
     if (!received) { skip("mail_bad_date"); continue; }
     if (received < mailCutoff) { skip("mail_older_than_ttl"); continue; }
-    const id = await stableId("em", m.id);
+    // Redacted, every id is derived from the stand-in, so none can be matched against a known v1 id.
+    const id = await stableId("em", v1Id);
     const realDomain = m.from_addr ? domainOf(m.from_addr.toLowerCase()) : null;
     const senderDomain = opts.redact ? await redactDomain(realDomain) : realDomain;
     const from = opts.redact ? (m.from_addr ? `sender@${senderDomain ?? "example.invalid"}` : null) : m.from_addr?.toLowerCase() ?? null;
-    // From v1's own headers, so a reply that arrives after cutover joins the same conversation.
-    const threadId = await threadIdOf({ inReplyTo: m.in_reply_to, messageId: m.message_id }, id);
+    // From v1's own headers, so a reply that arrives after cutover joins the same conversation. Redacted:
+    // from the keyed stand-ins, so no thread id can be matched against a known Message-ID.
+    const messageIdHeader = opts.redact ? await redactId(m.message_id) : m.message_id;
+    const inReplyTo = opts.redact ? await redactId(m.in_reply_to) : m.in_reply_to;
+    const threadId = await threadIdOf({ inReplyTo, messageId: messageIdHeader }, id);
     const site = senderDomain && (opts.redact ? senderDomain : baseDomain(senderDomain));
     out.push(
       stmt(
@@ -202,8 +217,8 @@ export async function buildImport(
           // Nor does a message the user deleted in v2.
           "AND NOT EXISTS (SELECT 1 FROM v1_deletions d WHERE d.kind = 'mail' AND d.ref = ?)",
         id, received, from, opts.redact ? (m.from_name ? "Sender" : null) : m.from_name, opts.redact ? `Subject ${n + 1}` : m.subject,
-        opts.redact ? await redactId(m.message_id) : m.message_id, opts.redact ? await redactId(m.in_reply_to) : m.in_reply_to,
-        threadId, senderDomain, site, m.is_read ? received : null, m.is_archived ? received : null, inboxId, m.id,
+        messageIdHeader, inReplyTo,
+        threadId, senderDomain, site, m.is_read ? received : null, m.is_archived ? received : null, inboxId, v1Id,
       ),
       // Re-run: v1's read and archive marks, unless the user changed them in v2 since.
       stmt(
@@ -212,21 +227,21 @@ export async function buildImport(
         m.is_read ? 1 : 0, received, m.is_archived ? 1 : 0, received, id,
       ),
     );
-    const code = m.otp_code && (opts.redact ? m.otp_code.replace(/\d/g, "0") : m.otp_code);
-    if (code) out.push(stmt("INSERT OR IGNORE INTO extractions (id, message_id, kind, value, rank) SELECT ?, m.id, 'code', ?, 1 FROM messages m WHERE m.id = ?", await stableId("ex", `${m.id}:code`), code, id));
+    const code = m.otp_code && (opts.redact ? redactCode(m.otp_code) : m.otp_code);
+    if (code) out.push(stmt("INSERT OR IGNORE INTO extractions (id, message_id, kind, value, rank) SELECT ?, m.id, 'code', ?, 1 FROM messages m WHERE m.id = ?", await stableId("ex", `${v1Id}:code`), code, id));
     if (m.otp_link) {
       let host: string | null = null;
       try { host = new URL(m.otp_link).hostname; } catch { /* not a URL: no link */ }
       if (host && opts.redact) host = await redactDomain(host);
       const link = host && (opts.redact ? `https://${host}/redacted` : m.otp_link);
-      if (link) out.push(stmt("INSERT OR IGNORE INTO extractions (id, message_id, kind, value, host, rank) SELECT ?, m.id, 'link', ?, ?, 1 FROM messages m WHERE m.id = ?", await stableId("ex", `${m.id}:link`), link, host, id));
+      if (link) out.push(stmt("INSERT OR IGNORE INTO extractions (id, message_id, kind, value, host, rank) SELECT ?, m.id, 'link', ?, ?, 1 FROM messages m WHERE m.id = ?", await stableId("ex", `${v1Id}:link`), link, host, id));
     }
     // Bodies longer than one statement allows are appended piece by piece. Each piece applies only while the
     // stored text has exactly the length before it, so a second run appends nothing.
     const bodyText = opts.redact ? blank(m.body_text) : m.body_text;
     const text = chunks(bodyText ?? "");
     const html = chunks((opts.redact ? blank(m.body_html) : m.body_html) ?? "");
-    out.push(stmt("INSERT OR IGNORE INTO v1_bodies (message_id, v1_id, body_text, body_html) SELECT m.id, ?, ?, ? FROM messages m WHERE m.id = ?", m.id, m.body_text === null ? null : text[0]!, m.body_html === null ? null : html[0]!, id));
+    out.push(stmt("INSERT OR IGNORE INTO v1_bodies (message_id, v1_id, body_text, body_html) SELECT m.id, ?, ?, ? FROM messages m WHERE m.id = ?", v1Id, m.body_text === null ? null : text[0]!, m.body_html === null ? null : html[0]!, id));
     for (const [column, parts, present] of [["body_text", text, m.body_text !== null], ["body_html", html, m.body_html !== null]] as const) {
       if (!present) continue;
       let length = Array.from(parts[0]!).length;
@@ -280,7 +295,7 @@ export async function buildImport(
     const sentAt = isoOf(s.sent_at);
     if (!inboxId) { skip("sent_without_address"); continue; }
     if (!sentAt || sentAt < mailCutoff) { skip("sent_older_than_ttl"); continue; }
-    const id = await stableId("snt", s.id);
+    const id = await stableId("snt", opts.redact ? await hashed("v1s", s.id) : s.id);
     const messageId = s.message_id ?? `<${id}@${opts.domain}>`;
     out.push(
       stmt(
@@ -288,7 +303,7 @@ export async function buildImport(
           `SELECT ?, i.assigned_token, i.owner_id, i.id, ?, ?, ?, ?, ?, ?, 'sent', ? ${LIVE} AND i.assigned_token IS NOT NULL`,
         id, opts.redact ? "recipient@example.invalid" : s.to_addr, opts.redact ? `Sent ${n + 1}` : s.subject ?? "",
         opts.redact ? blank(s.body_text) : s.body_text, opts.redact ? blank(s.body_html) : s.body_html,
-        opts.redact ? (await redactId(messageId))! : messageId, await threadIdOf({ messageId }, id), sentAt, inboxId,
+        opts.redact ? (await redactId(messageId))! : messageId, await threadIdOf({ messageId: opts.redact ? await redactId(messageId) : messageId }, id), sentAt, inboxId,
       ),
     );
     report.sent++;
@@ -300,7 +315,7 @@ export async function buildImport(
     if (!inboxId) { skip("webhook_without_address"); continue; }
     // As PUT /api/webhook checks it: never into this server's zones, TRY_DOMAIN's included.
     if (webhookUrlProblem(w.url, opts.domain, [opts.tryDomain])) { skip("webhook_url_refused"); continue; }
-    const v2Address = opts.redact ? `user-${input.addresses.findIndex((a) => a.address.trim().toLowerCase() === address) + 1}@${opts.domain}` : address.replace(/@.*$/, `@${opts.domain}`);
+    const v2Address = v2Addresses.get(address)!;
     out.push(
       stmt(
         // Re-run: v1's newer URL and secret win unless the user changed or deleted the webhook in v2.

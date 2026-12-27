@@ -8,7 +8,8 @@
 //     [--test-address contract-test --test-owner you@example.com]
 //
 // Real data goes to production only: a build for any other --domain must be --redact, and a --redact build
-// for shellmail.ai is refused. --names-only (production only) writes just the v1_reserved_names rows, loaded
+// for shellmail.ai is refused. --redact reads its key from MIGRATE_REDACT_KEY (at least 32 characters; keep
+// it for the staging delta run, which must use the same one). --names-only (production only) writes just the v1_reserved_names rows, loaded
 // before cutover.
 // Besides --out it writes <out>.precheck.sql: read-only counts that must all be 0 before the import is applied.
 // Prints a report of counts only. The output file holds token hashes and (unless --redact) mail: it is
@@ -33,6 +34,8 @@ for (const k of ["source", "mapping", "domain", "out"]) if (!a[k]) throw new Err
 const PRODUCTION_DOMAIN = "shellmail.ai";
 if (a.domain === PRODUCTION_DOMAIN && a.redact) throw new Error("--redact is for staging; production keeps the data");
 if (a.domain !== PRODUCTION_DOMAIN && !a.redact) throw new Error(`real v1 data goes to ${PRODUCTION_DOMAIN} only: add --redact for --domain ${a.domain}`);
+const redactKey = process.env.MIGRATE_REDACT_KEY;
+if (a.redact && (redactKey ?? "").length < 32) throw new Error("--redact needs MIGRATE_REDACT_KEY (at least 32 characters, for example: openssl rand -hex 32)");
 if (a["names-only"] && a["test-address"]) throw new Error("--test-address makes no sense with --names-only");
 // Staging holds the redacted names (user-N), reserved by its own import; real v1 names never go there.
 if (a["names-only"] && a.domain !== PRODUCTION_DOMAIN) throw new Error(`--names-only is for ${PRODUCTION_DOMAIN}: a staging import reserves its own redacted names`);
@@ -60,7 +63,7 @@ if (a["test-address"]) {
 }
 
 const { statements, precheck, report } = await buildImport(input, mapping, {
-  domain: a.domain, now: new Date().toISOString(), mailDays: Number(a["mail-days"]), redact: a.redact,
+  domain: a.domain, now: new Date().toISOString(), mailDays: Number(a["mail-days"]), redact: a.redact, redactKey: a.redact ? redactKey : undefined,
   namesOnly: names, reservedEmailDomains: a["reserved-email-domains"], tryDomain: a["try-domain"],
 });
 writeFileSync(a.out, statements.map(render).join("\n") + "\n", { mode: 0o600 });

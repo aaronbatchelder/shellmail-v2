@@ -8,12 +8,13 @@ import { sha256Hex } from "../src/lib/crypto";
 import { call, signup } from "./helpers";
 import { NOW, TOKENS, addresses, mail, sent, webhooks } from "./fixtures/v1-rows";
 
+const REDACT_KEY = "test-redaction-key-0123456789abcdef";
 const apply = (statements: Stmt[]) => env.DB.batch(statements.map((s) => env.DB.prepare(s.sql).bind(...s.params)));
 const migrate = (o: { redact?: boolean; format?: "plaintext" | "sha256_hex"; rows?: typeof addresses; hooks?: typeof webhooks; namesOnly?: boolean } = {}) =>
   buildImport(
     { addresses: o.rows ?? addresses, mail, sent, webhooks: o.hooks ?? webhooks, held_names: [{ local: "held-name" }] },
     { token_format: o.format ?? "plaintext" },
-    { domain: "shellmail.test", now: NOW, redact: o.redact, namesOnly: o.namesOnly },
+    { domain: "shellmail.test", now: NOW, redact: o.redact, namesOnly: o.namesOnly, redactKey: o.redact ? REDACT_KEY : undefined },
   );
 // Each pre-check returns one row { check_name, n }.
 const precheck = async (stmts: Stmt[]) =>
@@ -258,6 +259,44 @@ describe("NUL characters", () => {
     const st = (await env.DB.prepare("SELECT body FROM search_text").first<{ body: string }>())!.body;
     expect(st.startsWith("ss\n")).toBe(true);
     expect(st.slice(st.lastIndexOf("\n") + 1)).toBe("ab" + "z".repeat(19_998));
+  });
+});
+
+describe("redaction", () => {
+  const build = (key: string | undefined, extra: { mail?: typeof mail; webhooks?: typeof webhooks; addresses?: typeof addresses } = {}) =>
+    buildImport(
+      { addresses: extra.addresses ?? addresses, mail: extra.mail ?? mail, webhooks: extra.webhooks ?? [] },
+      { token_format: "plaintext" },
+      { domain: "shellmail.test", now: NOW, redact: true, redactKey: key },
+    );
+
+  it("needs a key of at least 32 characters", async () => {
+    await expect(build(undefined)).rejects.toThrow(/redactKey/);
+    await expect(build("short")).rejects.toThrow(/redactKey/);
+  });
+
+  it("hides letters in codes, v1's mail ids, and keys thread ids so a known Message-ID cannot be matched", async () => {
+    const rows = [{ ...mail[0]!, otp_code: "AB12cd" }];
+    await apply((await build(REDACT_KEY, { mail: rows })).statements);
+    expect(await env.DB.prepare("SELECT value FROM extractions WHERE kind = 'code'").first()).toEqual({ value: "XX00XX" });
+    const b = (await env.DB.prepare("SELECT v1_id FROM v1_bodies").first<{ v1_id: string }>())!.v1_id;
+    expect(b).not.toBe("m1");
+    const { stableId } = await import("../src/lib/crypto");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE id = ?").bind(await stableId("em", "m1")).first()).toEqual({ n: 0 });
+    const t1 = (await env.DB.prepare("SELECT thread_id FROM messages").first<{ thread_id: string }>())!.thread_id;
+    const { threadIdOf } = await import("../src/lib/threads");
+    expect(t1).not.toBe(await threadIdOf({ messageId: "<m1@github.com>", inReplyTo: null }, "x"));
+    const other = await build("another-redaction-key-0123456789abcdef", { mail: rows });
+    const sql = other.statements.map(render).join("\n");
+    expect(sql).not.toContain(t1);
+  });
+
+  it("names the test address's webhook after the address it really has", async () => {
+    const test = { address: "contract-test@shellmail.test", token: "sm_test000000000000000000000000001", recovery_email: "t@example.com", plan: "reef", created_at: null, recovery_verified: 1, synthetic: true };
+    const hooks = [{ address: "contract-test@shellmail.test", url: "https://hooks.example.com/t", secret: "s" }];
+    await apply((await build(REDACT_KEY, { addresses: [...addresses, test], mail: [], webhooks: hooks })).statements);
+    const { stableId } = await import("../src/lib/crypto");
+    expect(await env.DB.prepare("SELECT id FROM webhooks").first()).toEqual({ id: await stableId("whk", "contract-test@shellmail.test") });
   });
 });
 

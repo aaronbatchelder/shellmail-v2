@@ -32,7 +32,9 @@ writeFileSync(mapping, JSON.stringify({
 
 const run = (...args) => {
   const out = join(dir, `out-${Math.random().toString(36).slice(2)}.sql`);
-  const r = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/migrate-v1.mjs", "--source", source, "--mapping", mapping, "--out", out, ...args], { encoding: "utf8" });
+  const r = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/migrate-v1.mjs", "--source", source, "--mapping", mapping, "--out", out, ...args], {
+    encoding: "utf8", env: { ...process.env, MIGRATE_REDACT_KEY: "cli-test-redaction-key-0123456789abcdef" },
+  });
   return { ...r, out };
 };
 
@@ -67,6 +69,14 @@ test("--names-only writes only the reserved names, live and held", () => {
     "INSERT OR IGNORE INTO v1_reserved_names (local, reason) VALUES ('alpha', 'v1_live');",
     "INSERT OR IGNORE INTO v1_reserved_names (local, reason) VALUES ('was-alpha2', 'v1_held');",
   ]);
+});
+
+test("a redacted build needs MIGRATE_REDACT_KEY", () => {
+  const r = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/migrate-v1.mjs", "--source", source, "--mapping", mapping, "--out", join(dir, "nokey.sql"), "--domain", "v2test.shellmail.ai", "--redact"], {
+    encoding: "utf8", env: { ...process.env, MIGRATE_REDACT_KEY: "" },
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /MIGRATE_REDACT_KEY/);
 });
 
 test("--names-only is for production only: staging's names come from its redacted import (user-N)", () => {
