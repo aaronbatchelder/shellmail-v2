@@ -242,6 +242,15 @@ describe("owner-mail budget", () => {
     expect(r.json.next_step).toBe("Try again in 3 hours.");
   });
 
+  it("after the cap is lowered below the mail already sent, says when the window is back under the new cap", async () => {
+    // 10 mails 23.5 hours ago, 10 more 2 hours ago; the cap is now 5. Room returns only once the first 15 age out.
+    await seed(10, new Date(Date.now() - 23.5 * 3_600_000).toISOString());
+    await seed(10, new Date(Date.now() - 2 * 3_600_000).toISOString());
+    const r = await start("lowered@example.com", { env: { OWNER_MAIL_DAILY_CAP: "5" } });
+    expect(r.status).toBe(503);
+    expect(r.json).toMatchObject({ error: "mailer_busy", retry_after_hours: 22 });
+  });
+
   it("follows OWNER_MAIL_DAILY_CAP", async () => {
     const cap = { OWNER_MAIL_DAILY_CAP: "2" };
     expect((await start("c1@example.com", { env: cap })).status).toBe(202);
@@ -366,6 +375,8 @@ describe("owner emails that only look different", () => {
     "x@shellmail.ai(c)",
     "x@shellmail.ai%gmail.com",
     "x%gmail.com@shellmail.ai",
+    "shellmail.ai!x@gmail.com", // UUCP bang path
+    "x!y@example.com",
     "x@xn--shellmail-.ai",
     "x@-shellmail.ai",
     "x@shellmail..ai",
