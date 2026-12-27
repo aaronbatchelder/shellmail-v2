@@ -80,3 +80,21 @@ it("marks the canary's deferred, refused and failed mail synthetic, as well as i
   await send(mail);
   expect(m.of("email_received").map((d) => [d[0], d[4]])).toEqual([["stored", "true"], ["rejected_too_large", "true"], ["deferred", "true"]]);
 });
+
+it("does not count the canary's mail as a forgery", async () => {
+  const { agent_token } = await signup("canary2@example.com");
+  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: { for: "acme.com" } })).json as { inbox_id: string; address: string };
+  const owner = (await env.DB.prepare("SELECT owner_id FROM inboxes WHERE id = ?").bind(inbox.inbox_id).first<{ owner_id: string }>())!.owner_id;
+  const canaryEnv = { ...env, CANARY_OWNER_ID: owner } as Env;
+  const bytes = new TextEncoder().encode(rawEmail({ from: "a@acme.com", to: inbox.address, subject: "Code", text: "Your code is 111111" }));
+  const message = {
+    from: "a@acme.com", to: inbox.address, headers: new Headers(), raw: new Response(bytes).body!,
+    rawSize: bytes.byteLength, setReject() {}, async forward() {}, async reply() {},
+  } as unknown as ForwardableEmailMessage;
+  const m = captureMetrics();
+  const ctx = createExecutionContext();
+  await worker.email(message, canaryEnv, ctx);
+  await waitOnExecutionContext(ctx);
+  expect(m.of("email_received").map((d) => d[4])).toEqual(["true"]);
+  expect(m.of("forgery_caught")).toEqual([]);
+});
