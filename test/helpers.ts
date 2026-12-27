@@ -32,9 +32,14 @@ export async function signup(email = "owner@example.com"): Promise<{ owner_key: 
 export const pass = (domain: string) =>
   `mx.test; dkim=pass header.d=${domain}; spf=pass smtp.mailfrom=${domain}; dmarc=pass header.from=${domain}`;
 
-export function rawEmail(o: { from: string; fromName?: string; to: string; subject: string; html?: string; text?: string; auth?: string; extraHeaders?: string[] }): string {
+export const dkimSignature = (domain: string) => `v=1; a=rsa-sha256; d=${domain}; s=s1; b=x`;
+
+export function rawEmail(o: { from: string; fromName?: string; to: string; subject: string; html?: string; text?: string; auth?: string; extraHeaders?: string[]; dkim?: string[] }): string {
   const lines: string[] = [];
   if (o.auth) lines.push(`Authentication-Results: ${o.auth}`);
+  // A message the server passed for DKIM carries the matching signature. `dkim` overrides the signers.
+  const signers = o.dkim ?? [...(o.auth ?? "").matchAll(/dkim=pass header\.d=([^\s;]+)/g)].map((m) => m[1]!);
+  lines.push(...signers.map((d) => `DKIM-Signature: ${dkimSignature(d)}`));
   if (o.extraHeaders) lines.push(...o.extraHeaders);
   lines.push(
     `From: ${o.fromName ? `"${o.fromName}" ` : ""}<${o.from}>`,
@@ -53,14 +58,28 @@ export function rawEmail(o: { from: string; fromName?: string; to: string; subje
 }
 
 export async function deliver(o: Parameters<typeof rawEmail>[0]): Promise<{ rejected: string | null }> {
-  const bytes = new TextEncoder().encode(rawEmail(o));
+  return deliverRaw(o.to, rawEmail(o), { from: o.from });
+}
+
+// Delivers a hand-built message. `rawSize` can be overstated to exercise the size limit;
+// `read` says whether the handler touched the body.
+export async function deliverRaw(
+  to: string,
+  source: string,
+  opts: { from?: string; rawSize?: number } = {},
+): Promise<{ rejected: string | null; read: boolean }> {
+  const bytes = new TextEncoder().encode(source);
   let rejected: string | null = null;
+  let read = false;
   const message = {
-    from: o.from,
-    to: o.to,
+    from: opts.from ?? "envelope@sender.test",
+    to,
     headers: new Headers(),
-    raw: new Response(bytes).body!,
-    rawSize: bytes.byteLength,
+    get raw() {
+      read = true;
+      return new Response(bytes).body!;
+    },
+    rawSize: opts.rawSize ?? bytes.byteLength,
     setReject(reason: string) { rejected = reason; },
     async forward() {},
     async reply() {},
@@ -68,5 +87,5 @@ export async function deliver(o: Parameters<typeof rawEmail>[0]): Promise<{ reje
   const ctx = createExecutionContext();
   await worker.email(message, env, ctx);
   await waitOnExecutionContext(ctx);
-  return { rejected };
+  return { rejected, read };
 }

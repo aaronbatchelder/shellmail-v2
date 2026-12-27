@@ -6,6 +6,9 @@ function cleanHost(s: string): string | null {
   return HOST_RE.test(h) ? h : null;
 }
 
+// A lower-case ASCII (or punycode) host name with a TLD.
+export const isValidHost = (host: string) => HOST_RE.test(host);
+
 // Accepts a bare host or a URL. Uses the URL parser so tricks like "https://acme.com:x@evil.io" resolve to evil.io.
 export function normalizeDomain(input: string): string | null {
   const s = input.trim();
@@ -53,4 +56,10 @@ export function baseDomain(host: string): string {
     if (MULTI_PART_SUFFIXES.has(labels.slice(i + 1).join("."))) return labels.slice(i).join(".");
   }
   return labels.slice(-2).join(".");
+}
+
+// A valid host that one party can register, i.e. not a TLD or a shared suffix like co.uk or github.io.
+export function registrableHost(input: string): string | null {
+  const h = cleanHost(input);
+  return h && !MULTI_PART_SUFFIXES.has(h) ? h : null;
 }
