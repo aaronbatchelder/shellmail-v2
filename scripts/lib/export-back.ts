@@ -48,7 +48,32 @@ export interface ExportReport {
   mail_without_body: number;
   sent: number;
   deletions: number;
+  bodies_cut: number; // mail or sent mail whose HTML was left out, or text cut, to fit one statement
   skipped_templates: string[];
+}
+
+// D1 refuses statements over 100 KB; the rest of a statement is small, so a body is cut to fit under this.
+const MAX_STATEMENT_BYTES = 90_000;
+const utf8 = (s: string) => new TextEncoder().encode(s).byteLength;
+
+// fill(), with the body made to fit one statement: first without the HTML, then with the text cut to the
+// longest start that fits. `cut` says whether either happened.
+function fitted(template: string, values: Record<string, Param>): { sql: string; cut: boolean } {
+  let sql = fill(template, values);
+  if (utf8(sql) <= MAX_STATEMENT_BYTES) return { sql, cut: false };
+  const v: Record<string, Param> = { ...values, body_html: null };
+  sql = fill(template, v);
+  if (utf8(sql) <= MAX_STATEMENT_BYTES) return { sql, cut: true };
+  const points = Array.from(typeof v.body_text === "string" ? v.body_text : "");
+  let [lo, hi] = [0, points.length];
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (utf8(fill(template, { ...v, body_text: points.slice(0, mid).join("") })) <= MAX_STATEMENT_BYTES) lo = mid;
+    else hi = mid - 1;
+  }
+  sql = fill(template, { ...v, body_text: v.body_text === null ? null : points.slice(0, lo).join("") });
+  if (utf8(sql) > MAX_STATEMENT_BYTES) throw new Error("a mail_insert or sent_insert statement is over 100 KB even without a body");
+  return { sql, cut: true };
 }
 
 // Fills :name parameters. Every name must be known, so a typo in a template fails here, not in v1's database.
@@ -69,7 +94,7 @@ export async function buildExportBack(
   templates: NonNullable<Mapping["export_back"]>,
 ): Promise<{ sql: string[]; mustRecover: string[]; report: ExportReport }> {
   const sql: string[] = [];
-  const report: ExportReport = { tokens_disabled: 0, mail: 0, mail_without_body: 0, sent: 0, deletions: 0, skipped_templates: [] };
+  const report: ExportReport = { tokens_disabled: 0, mail: 0, mail_without_body: 0, sent: 0, deletions: 0, bodies_cut: 0, skipped_templates: [] };
   const deleted = new Set(input.deletions.filter((d) => d.kind === "address").map((d) => d.ref));
   // An address deleted in v2 must not come back to life in v1, token and all: without delete_address there is
   // no statement that removes it, so refuse rather than leave its token working.
@@ -85,7 +110,24 @@ export async function buildExportBack(
     sql.push(fill(templates.disable_token!, { address }));
     report.tokens_disabled++;
   }
+  // Deletions next, before any best-effort insert: if one of those fails in v1, a deleted address is already
+  // gone. Nothing is exported below for an address deleted here.
+  for (const d of input.deletions) {
+    const template = d.kind === "mail" ? templates.delete_mail : d.kind === "address" ? templates.delete_address : d.kind === "webhook" ? templates.delete_webhook : undefined;
+    if (!template) {
+      if (!report.skipped_templates.includes(`delete_${d.kind}`)) report.skipped_templates.push(`delete_${d.kind}`);
+      continue;
+    }
+    sql.push(fill(template, d.kind === "mail" ? { v1_id: d.ref } : { address: d.ref }));
+    report.deletions++;
+  }
+  const insert = (template: string, values: Record<string, Param>) => {
+    const f = fitted(template, values);
+    if (f.cut) report.bodies_cut++;
+    sql.push(f.sql);
+  };
   for (const m of input.mail) {
+    if (deleted.has(m.address)) continue;
     let text: string | null = null;
     let html: string | null = null;
     if (m.raw) {
@@ -99,29 +141,20 @@ export async function buildExportBack(
     } else {
       report.mail_without_body++;
     }
-    sql.push(fill(templates.mail_insert, {
+    insert(templates.mail_insert, {
       id: m.id, address: m.address, from_addr: m.from_address, from_name: m.from_name, subject: m.subject,
       body_text: text, body_html: html, received_at: m.received_at, otp_code: m.otp_code, otp_link: m.otp_link,
-    }));
+    });
     report.mail++;
   }
   if (input.sent.length && !templates.sent_insert) report.skipped_templates.push("sent_insert");
   for (const s of templates.sent_insert ? input.sent : []) {
-    sql.push(fill(templates.sent_insert!, {
+    if (deleted.has(s.address)) continue;
+    insert(templates.sent_insert!, {
       id: s.id, address: s.address, to_addr: s.to_address, subject: s.subject, body_text: s.body_text,
       body_html: s.body_html, sent_at: s.created_at, message_id: s.message_id_header,
-    }));
+    });
     report.sent++;
-  }
-  // Deletions last, so mail exported above for a deleted address goes too.
-  for (const d of input.deletions) {
-    const template = d.kind === "mail" ? templates.delete_mail : d.kind === "address" ? templates.delete_address : d.kind === "webhook" ? templates.delete_webhook : undefined;
-    if (!template) {
-      if (!report.skipped_templates.includes(`delete_${d.kind}`)) report.skipped_templates.push(`delete_${d.kind}`);
-      continue;
-    }
-    sql.push(fill(template, d.kind === "mail" ? { v1_id: d.ref } : { address: d.ref }));
-    report.deletions++;
   }
   return { sql, mustRecover, report };
 }
@@ -139,8 +172,13 @@ export const EXPORT_QUERIES = {
     "SELECT s.id, i.address, s.to_address, s.subject, s.body_text, s.body_html, s.created_at, s.message_id_header FROM sent_messages s " +
     "JOIN inboxes i ON i.id = s.inbox_id WHERE i.origin = 'v1' AND s.created_at >= ? AND s.status != 'failed' ORDER BY s.created_at",
   // Every tombstone, whatever its time: v1_deletions holds only what users deleted in v2, and one written
-  // between a delta run and the cutover time must reach v1 too.
-  deletions: "SELECT kind, ref FROM v1_deletions ORDER BY deleted_at",
+  // between a delta run and the cutover time must reach v1 too. Also every migrated address deleted another
+  // way (DELETE /v2/owner/inboxes/:id writes no tombstone), or still being purged (expired, not yet marked
+  // deleted: a migrated address never expires otherwise). Once each, oldest first.
+  deletions:
+    "SELECT kind, ref FROM (SELECT kind, ref, deleted_at FROM v1_deletions " +
+    "UNION ALL SELECT 'address', address, COALESCE(deleted_at, expires_at) FROM inboxes WHERE origin = 'v1' AND (deleted_at IS NOT NULL OR expires_at IS NOT NULL)) " +
+    "GROUP BY kind, ref ORDER BY MIN(deleted_at), kind, ref",
   // Every migrated address, deleted or not, for v1TokenPairs.
   v1_addresses: "SELECT address FROM inboxes WHERE origin = 'v1' ORDER BY address",
   // Bind: JSON [{"a": address, "t": migrated token id}] from v1TokenPairs.
