@@ -90,41 +90,50 @@ export async function createToken(c: Context<AppEnv>) {
   const token = newSecret("sma");
   const id = newId("tok");
   const now = nowIso();
+  const tokenHash = await sha256Hex(token);
   // Count and insert in one statement, so parallel requests cannot pass the cap.
-  const insertToken = c.env.DB
-    .prepare(
-      "INSERT INTO tokens (id, owner_id, token_hash, profile, send_quota_daily, label, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 " +
-        "WHERE (SELECT COUNT(*) FROM tokens WHERE owner_id = ?2 AND revoked_at IS NULL) < ?8",
-    )
-    .bind(id, owner, await sha256Hex(token), profile, quota, label, now, MAX_LIVE_TOKENS);
+  const INSERT_TOKEN =
+    "INSERT INTO tokens (id, owner_id, token_hash, profile, send_quota_daily, label, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 " +
+    "WHERE (SELECT COUNT(*) FROM tokens WHERE owner_id = ?2 AND revoked_at IS NULL) < ?8";
   if (profile === "sandbox") {
-    if (!(await insertToken.run()).meta.changes) throw tooManyTokens();
+    const made = await c.env.DB.prepare(INSERT_TOKEN).bind(id, owner, tokenHash, profile, quota, label, now, MAX_LIVE_TOKENS).run();
+    if (!made.meta.changes) throw tooManyTokens();
     c.set("auditTarget", id);
     return c.json({ id, token, profile, label, message: "Store this token now; it is not shown again." }, 201);
   }
-  // Full: the token gets a persistent address of its own, which the v1 paths act on.
+  // Full: the token gets a persistent address of its own, which the v1 paths act on. Every condition the
+  // inbox needs is on the token's insert too, so a refusal writes neither row: nothing to clean up after.
   const inboxId = newId("ibx");
   for (let attempt = 0; attempt < 4; attempt++) {
     const name = local ?? randomString(10);
     const address = `${name}@${c.env.DOMAIN}`;
     try {
-      const [made, inbox] = await c.env.DB.batch([
-        insertToken,
+      const [made] = await c.env.DB.batch([
+        c.env.DB
+          .prepare(
+            `${INSERT_TOKEN} AND NOT EXISTS (SELECT 1 FROM v1_reserved_names WHERE local = ?9) ` +
+              "AND (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?7)) < ?10",
+          )
+          .bind(id, owner, tokenHash, profile, quota, label, now, MAX_LIVE_TOKENS, name, MAX_ACTIVE_INBOXES_PER_OWNER),
         c.env.DB
           .prepare(
             "INSERT INTO inboxes (id, owner_id, assigned_token, address, keep, expires_at, created_at) " +
-              "SELECT ?1, ?2, ?3, ?4, 1, NULL, ?5 WHERE EXISTS (SELECT 1 FROM tokens WHERE id = ?3) " +
-              "AND NOT EXISTS (SELECT 1 FROM v1_reserved_names WHERE local = ?7) " +
-              "AND (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?5)) < ?6",
+              "SELECT ?1, ?2, ?3, ?4, 1, NULL, ?5 WHERE EXISTS (SELECT 1 FROM tokens WHERE id = ?3)",
           )
-          .bind(inboxId, owner, id, address, now, MAX_ACTIVE_INBOXES_PER_OWNER, name),
+          .bind(inboxId, owner, id, address, now),
       ]);
-      if (!made!.meta.changes) throw tooManyTokens();
-      if (!inbox!.meta.changes) {
-        await c.env.DB.prepare("DELETE FROM tokens WHERE id = ?").bind(id).run();
-        const held = await c.env.DB.prepare("SELECT 1 FROM v1_reserved_names WHERE local = ?").bind(name).first();
-        if (held && local) throw new ApiError(409, "address_taken", "That address is taken.", "Pick another name, or send \"auto\".");
-        if (held) continue;
+      if (!made!.meta.changes) {
+        // Which condition it was: the token cap first, then the name, then the inbox cap.
+        const why = (await c.env.DB
+          .prepare(
+            "SELECT (SELECT COUNT(*) FROM tokens WHERE owner_id = ?1 AND revoked_at IS NULL) >= ?2 AS tokens_full, " +
+              "EXISTS (SELECT 1 FROM v1_reserved_names WHERE local = ?3) AS held",
+          )
+          .bind(owner, MAX_LIVE_TOKENS, name)
+          .first<{ tokens_full: number; held: number }>())!;
+        if (why.tokens_full) throw tooManyTokens();
+        if (why.held && local) throw new ApiError(409, "address_taken", "That address is taken.", "Pick another name, or send \"auto\".");
+        if (why.held) continue;
         throw new ApiError(429, "too_many_inboxes", `This owner already has ${MAX_ACTIVE_INBOXES_PER_OWNER} active inboxes.`, "Delete inboxes you no longer need, or wait for them to expire.");
       }
       c.set("auditTarget", id);
@@ -147,7 +156,7 @@ export async function updateToken(c: Context<AppEnv>) {
   const body = await readBody(c);
   const t = await c.env.DB
     .prepare(
-      "SELECT t.profile, t.v1_plan, t.probation_until > ?3 AS on_probation, (SELECT COUNT(*) FROM inboxes i WHERE i.assigned_token = t.id AND i.keep = 1 AND i.deleted_at IS NULL) AS addresses " +
+      "SELECT t.profile, t.v1_plan, t.probation_until > ?3 AS on_probation, (SELECT COUNT(*) FROM inboxes i WHERE i.assigned_token = t.id AND i.keep = 1 AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?3)) AS addresses " +
         "FROM tokens t WHERE t.id = ?1 AND t.owner_id = ?2 AND t.revoked_at IS NULL",
     )
     .bind(id, owner, nowIso())

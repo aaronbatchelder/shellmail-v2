@@ -20,6 +20,16 @@ it("records each retention run with its counts", async () => {
   ]);
 });
 
+it("records a run as having failures when a step fails, not only when an inbox purge does", async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const failing = { ...env, DB: { prepare: () => { throw new Error("D1 down"); } } } as unknown as typeof env;
+  const m = captureMetrics();
+  const s = await runRetention(failing);
+  expect(s.inboxes_failed).toBe(0);
+  expect(m.of("retention_run")).toEqual([["true"]]);
+});
+
 it("writes a retention point the vocabulary accepts, never a rejected one", async () => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

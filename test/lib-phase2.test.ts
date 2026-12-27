@@ -58,6 +58,11 @@ describe("replyHeaders", () => {
     expect(replyHeaders({ messageId: "<bad id>\r\nBcc: x@y.z", inReplyTo: null, references: "junk <ok@x>" })).toEqual({ inReplyTo: null, references: null });
     expect(replyHeaders({ messageId: "<p2@x>", inReplyTo: null, references: "junk <a b> <ok@x>" })).toEqual({ inReplyTo: "<p2@x>", references: "<ok@x> <p2@x>" });
     expect(replyHeaders({ messageId: null, inReplyTo: null, references: null })).toEqual({ inReplyTo: null, references: null });
+    // Only printable US-ASCII: no controls (NEL ends a line for some mail software), DEL or non-ASCII.
+    for (const bad of ["<id\u0085Bcc:x@y.z>", "<id\u0001@x>", "<id\u007f@x>", "<idé@x>", "<id\u2028@x>"]) {
+      expect(replyHeaders({ messageId: bad, inReplyTo: null, references: null }), JSON.stringify(bad)).toEqual({ inReplyTo: null, references: null });
+      expect(replyHeaders({ messageId: "<p2@x>", inReplyTo: null, references: `${bad} <ok@x>` }).references).toBe("<ok@x> <p2@x>");
+    }
     const long = Array.from({ length: 40 }, (_, i) => `<id-${i}-${"x".repeat(30)}@example.com>`).join(" ");
     const r = replyHeaders({ messageId: "<last@x>", inReplyTo: null, references: long })!;
     expect(r.references!.length).toBeLessThanOrEqual(900);

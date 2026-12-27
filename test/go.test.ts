@@ -109,7 +109,9 @@ describe("POST /go/:code sends a magic link", () => {
     expect(verify.mock.calls.map((c) => [c[1], c[2]])).toEqual([["bad", "203.0.113.5"], ["good", "203.0.113.5"]]);
     expect(memoryOutbox).toHaveLength(1);
     expect(memoryOutbox[0]!.to).toBe("human@example.com");
-    expect(memoryOutbox[0]!.text).toContain(s.user_code);
+    // Never the code: an existing owner must read it from their own agent (consent phishing).
+    expect(memoryOutbox[0]!.text).not.toContain(s.user_code);
+    expect(memoryOutbox[0]!.text).not.toContain(s.user_code.replace("-", ""));
     expect(linkPath("human@example.com")).toMatch(/^\/go\/link\/[a-z2-7]{32}$/);
     const row = await env.DB.prepare("SELECT email, purpose, session_id, attempts FROM owner_codes").first<any>();
     expect(row).toEqual({ email: "human@example.com", purpose: "link", session_id: expect.stringMatching(/^ses_/), attempts: 0 });
@@ -278,7 +280,10 @@ describe("/go/link/:token approves or denies", () => {
   it("approving with an existing owner's email adds the agent without touching that owner's key", async () => {
     const { owner_key } = await signup("h@example.com");
     const before = await env.DB.prepare("SELECT id, owner_key_hash FROM owners WHERE email = 'h@example.com'").first<{ id: string; owner_key_hash: string }>();
+    memoryOutbox.length = 0;
     const { session, link } = await startAndLink("h@example.com", { client: "cli/2.0.0" });
+    // The link mail never carries the code the owner has to type.
+    expect(memoryOutbox.map((m) => m.text).join("\n")).not.toContain(session.user_code);
     const r = await approve(link, {}, { confirm_code: session.user_code });
     expect(r.status).toBe(200);
     expect(r.text).toContain("Added agent");
