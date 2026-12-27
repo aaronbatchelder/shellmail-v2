@@ -159,7 +159,9 @@ async function activateReplacement(db: D1Database, tokenId: string, oldId: strin
   return results.at(-1)!.results.length === 1;
 }
 
-export async function authenticate(db: D1Database, header: string | undefined): Promise<Principal> {
+// `frozen` (WRITES_FROZEN=on): authentication writes nothing. A replacement's first use would revoke the v1
+// token and move its address, so it is refused; and no use is recorded.
+export async function authenticate(db: D1Database, header: string | undefined, { frozen = false } = {}): Promise<Principal> {
   if (!header) return { kind: "anonymous" };
   const m = /^Bearer\s+(\S+)$/i.exec(header.trim());
   if (!m) return { kind: "invalid" };
@@ -174,8 +176,9 @@ export async function authenticate(db: D1Database, header: string | undefined): 
   if (!prefix) return { kind: "invalid" };
   const row = await findToken(db, secret, SCHEMES_FOR[prefix]);
   if (!row) return { kind: "invalid" };
+  if (row.replaces_token_id && frozen) throw new ApiError(503, "writes_frozen", "This server is not taking changes right now.", "Try again later.");
   if (row.replaces_token_id && !(await activateReplacement(db, row.id, row.replaces_token_id))) return { kind: "invalid" };
-  await db.prepare("UPDATE tokens SET last_used_at = ? WHERE id = ?").bind(nowIso(), row.id).run();
+  if (!frozen) await db.prepare("UPDATE tokens SET last_used_at = ? WHERE id = ?").bind(nowIso(), row.id).run();
   return { kind: "agent", ownerId: row.owner_id, tokenId: row.id, profile: row.profile, tier: row.tier };
 }
 

@@ -4,7 +4,7 @@
 // URL). Logs only pass/fail, the failing step, the latency and the attempts: never a token, key, address or code.
 
 export interface CanaryEnv {
-  CANARY_MODE: string; // "fresh" or "fixed"
+  CANARY_MODE: string; // "fresh", "fixed" or "v1"
   API_BASE: string;
   FROM_ADDRESS: string;
   FROM_DOMAIN: string;
@@ -12,13 +12,17 @@ export interface CanaryEnv {
   CANARY_AGENT_TOKEN?: string;
   RESEND_API_KEY?: string;
   HEARTBEAT_URL?: string;
+  // v1 mode (after cutover): a migrated-style Full sm_ token and its address. The check goes through the v1
+  // path old clients use, GET /api/mail/otp.
+  CANARY_V1_TOKEN?: string;
+  V1_ADDRESS?: string;
 }
 
 export type Stage = "config" | "create" | "cursor" | "send" | "wait" | "untrusted" | "match" | "delete" | "heartbeat" | "internal";
 
 export interface CanaryResult {
   ok: boolean;
-  mode: "fresh" | "fixed";
+  mode: Mode;
   stage: Stage | null;
   latency_ms: number | null;
   attempts: number;
@@ -33,6 +37,8 @@ export interface Deps {
   sleep: (ms: number) => Promise<void>;
   timeout: (ms: number) => AbortSignal;
 }
+
+type Mode = "fresh" | "fixed" | "v1";
 
 const RESEND_URL = "https://api.resend.com/emails";
 const WAIT_S = 60;
@@ -84,14 +90,49 @@ async function request(
   return { status: res.status, json };
 }
 
-const configured = (env: CanaryEnv, mode: "fresh" | "fixed") =>
-  Boolean(env.CANARY_AGENT_TOKEN && env.RESEND_API_KEY && env.HEARTBEAT_URL && env.API_BASE && env.FROM_DOMAIN && env.FROM_ADDRESS) &&
-  (mode === "fresh" || Boolean(env.FIXED_INBOX_ID));
+const configured = (env: CanaryEnv, mode: Mode) =>
+  Boolean(env.RESEND_API_KEY && env.HEARTBEAT_URL && env.API_BASE && env.FROM_DOMAIN && env.FROM_ADDRESS) &&
+  (mode === "v1" ? Boolean(env.CANARY_V1_TOKEN && env.V1_ADDRESS) : Boolean(env.CANARY_AGENT_TOKEN) && (mode === "fresh" || Boolean(env.FIXED_INBOX_ID)));
 
 // One check. Returns the failing stage (null on success) and the send-to-fetch latency.
 type Outcome = { stage: Stage | null; latency: number | null; deleteFailed: boolean };
 
-async function check(env: CanaryEnv, mode: "fresh" | "fixed", deps: Deps): Promise<Outcome> {
+const V1_WAIT_MS = 30_000;
+
+// v1 mode: mail the Full token's own address and fetch the code with GET /api/mail/otp, as v1 clients do, then
+// delete that email so the address stays small. Passes only for this run's code from a verified sender.
+async function checkV1(env: CanaryEnv, deps: Deps): Promise<Outcome> {
+  const headers = { Authorization: `Bearer ${env.CANARY_V1_TOKEN}`, "Content-Type": "application/json" };
+  let latency: number | null = null;
+  try {
+    const code = deps.code();
+    const since = new Date(deps.now() - 1000).toISOString();
+    await request(deps, "send", RESEND_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: env.FROM_ADDRESS, to: [env.V1_ADDRESS], subject: "ShellMail canary", text: `Your ShellMail verification code is ${code}.` }),
+    });
+    const sentAt = deps.now();
+    const query = `since=${encodeURIComponent(since)}&from=${encodeURIComponent(env.FROM_DOMAIN)}&timeout=${V1_WAIT_MS}`;
+    let r: { json: any } = { json: null };
+    for (let i = 0; i < 2 && !r.json?.found; i++) {
+      r = await request(deps, "wait", `${env.API_BASE}/api/mail/otp?${query}`, { method: "GET", headers }, [200], V1_WAIT_MS + REQUEST_TIMEOUT_MS);
+    }
+    if (!r.json?.found) throw new Failed("wait");
+    if (r.json.sender_verified !== true) throw new Failed("untrusted");
+    latency = deps.now() - sentAt;
+    if (r.json.code !== code) throw new Failed("match");
+    const id = String(r.json.email_id ?? "");
+    const deleteFailed = !/^em_[a-z2-7]{16}$/.test(id) ||
+      (await request(deps, "delete", `${env.API_BASE}/api/mail/${id}`, { method: "DELETE", headers }).then(() => false, () => true));
+    return { stage: null, latency, deleteFailed };
+  } catch (error) {
+    return { stage: error instanceof Failed ? error.stage : "internal", latency, deleteFailed: false };
+  }
+}
+
+async function check(env: CanaryEnv, mode: Mode, deps: Deps): Promise<Outcome> {
+  if (mode === "v1") return checkV1(env, deps);
   const headers = { Authorization: `Bearer ${env.CANARY_AGENT_TOKEN}`, "Content-Type": "application/json" };
   const api = (stage: Stage, method: string, path: string, opts: { body?: unknown; ok?: number[]; wait?: number } = {}) =>
     request(
@@ -181,7 +222,7 @@ async function check(env: CanaryEnv, mode: "fresh" | "fixed", deps: Deps): Promi
 }
 
 export async function runCanary(env: CanaryEnv, deps: Deps = defaultDeps): Promise<CanaryResult> {
-  const mode = env.CANARY_MODE === "fixed" ? "fixed" : "fresh";
+  const mode: Mode = env.CANARY_MODE === "fixed" ? "fixed" : env.CANARY_MODE === "v1" ? "v1" : "fresh";
   let outcome: Outcome = { stage: "config", latency: null, deleteFailed: false };
   let attempts = 0;
   if (configured(env, mode)) {

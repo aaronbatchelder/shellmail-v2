@@ -29,6 +29,9 @@ export interface Env {
   RESEND_WEBHOOK_SECRET?: string;
   // Outbound (src/outbound.ts). "on" refuses every send (kill switch).
   SEND_DISABLED?: string;
+  // "on": every write on /api/* and /v2/* answers 503 writes_frozen, reads still work. For a rollback to v1
+  // (docs/cutover-runbook.md, R1): nothing changes in v2 while the export back is built and applied.
+  WRITES_FROZEN?: string;
   // Most sends in any 24 hours by all of one owner's tokens (default 200), and by the whole service (default 500).
   SEND_OWNER_DAILY_CAP?: string;
   SEND_GLOBAL_DAILY_CAP?: string;

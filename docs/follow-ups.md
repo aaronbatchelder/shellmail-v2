@@ -41,3 +41,18 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - The owner-mail budget is one global bucket: one requester spread over many /48s (or many IPv4 /24s) can still use it up and lock out real signups for up to a day. That is the intended trade (a busy 503 instead of a Resend bill or block); the device flow and Turnstile (proposal 5.3) are the real fix. Watch for `mailer_busy` in logs.
 - Rate-limit order: each passing check records its event before the next check runs, so a request refused by a later check (wide IP bucket, per-email, mail budget, live-token cap) still spends the earlier ones. Same as before this change; tighten only if it matters.
 - Still open from 5.1's neighbours: `verifyOwner` on an existing email rotates the owner key (recovery semantics), and retention never purges `owners` rows.
+
+## Phase 2 (v1 adapter, Outbound, migration)
+- A keep inbox still defers all mail at 2,000 held messages. Migrated addresses keep 7 days of mail, which bounds it in practice; count-based eviction stays open (a flood could then flush real mail instead).
+- `GET /api/mail/:id` parses the raw message on every read (postal-mime). Fine at v1's volume; cache the parsed text in D1 if reads grow.
+- Search reaches bodies through `search_text` (first 20,000 lowercased characters of the visible text part, for Full-token keep inboxes only) and `instr`, which scans. Fine at v1's volume; move to FTS5 if search gets slow.
+- `v1_reserved_names` is permanent: a name freed by a v1 user is never reusable. Revisit if a user asks for their old name back (an owner-run delete of the row).
+- Webhook deliveries are one attempt with no retry queue; add Queues-based retries with the owner webhooks of phase 4.
+- Resend: confirm in staging that a custom `Message-ID` header is kept (threading of replies to sent mail depends on it).
+- Recover replacements: a pending replacement token is cleaned up only by a later recover, a delete, or a revoke. Add a 7-day expiry if pending rows pile up.
+- Unsuspending a token after bounces is an operator SQL update (`UPDATE tokens SET send_suspended_at = NULL WHERE id = ?`); give it an owner or operator endpoint if it is ever needed twice.
+- `GET /v2/emails/{id}/raw` answers `body_discarded` for mail copied from v1, which has no raw message; say "copied from v1" instead.
+- Stage A: `GET /v2/me` refuses unclaimed tokens (`claim_required`). If v2 clients need to ask an unclaimed token what it may do before approval, add `unclaimed: true` to its rule and have `toolsFor` return only the demo tools for that tier.
+- llms.txt mentions "content filtering" for v1; v2 has nothing by that name (it has hidden-text removal, flags and sender checks). Decide whether the phrase maps to those or needs a feature; not built in Phase 2.
+- Recover misses pause recovery for everyone after 20 a day (`503 recover_busy`): someone who wants to block recovery can, for a day at a time. Move to a per-network miss budget if that is ever abused.
+- Rollback R7 copies mail that reached v2 between the copy and the switch with a second export run; a v2 that keeps receiving after R6 has no such pass (it stops getting mail at the switch).
