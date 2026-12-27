@@ -96,15 +96,23 @@ async function findToken(db: D1Database, secret: string, schemes: readonly strin
 
 // The first use of a token POST /api/recover issued: it takes over the old token's address and webhook, and
 // the old token (and any other replacement for it) stops working. One batch, so the address is never left
-// without a token; running it twice (two first requests at once) changes nothing more.
-async function activateReplacement(db: D1Database, tokenId: string, oldId: string): Promise<void> {
+// without a token. Every step holds only while this token is still a live replacement for oldId, and that
+// mark is cleared last: a replacement revoked meanwhile, or one that lost to another, changes nothing and is
+// refused. Running it twice (two first requests with the same token) changes nothing more.
+const STILL_REPLACING = "EXISTS (SELECT 1 FROM tokens WHERE id = ?1 AND replaces_token_id = ?2 AND revoked_at IS NULL)";
+
+async function activateReplacement(db: D1Database, tokenId: string, oldId: string): Promise<boolean> {
   const now = nowIso();
-  await db.batch([
-    db.prepare("UPDATE tokens SET replaces_token_id = NULL WHERE id = ? AND replaces_token_id = ?").bind(tokenId, oldId),
-    db.prepare("UPDATE inboxes SET assigned_token = ?1 WHERE assigned_token = ?2 AND keep = 1").bind(tokenId, oldId),
-    db.prepare("UPDATE webhooks SET token_id = ?1, v2_changed_at = ?3 WHERE token_id = ?2").bind(tokenId, oldId, now),
-    db.prepare("UPDATE tokens SET revoked_at = ?1, v2_changed_at = ?1 WHERE (id = ?2 OR (replaces_token_id = ?2 AND id != ?3)) AND revoked_at IS NULL").bind(now, oldId, tokenId),
+  const results = await db.batch([
+    db.prepare(`UPDATE inboxes SET assigned_token = ?1 WHERE assigned_token = ?2 AND keep = 1 AND ${STILL_REPLACING}`).bind(tokenId, oldId),
+    db.prepare(`UPDATE webhooks SET token_id = ?1, v2_changed_at = ?3 WHERE token_id = ?2 AND ${STILL_REPLACING}`).bind(tokenId, oldId, now),
+    db
+      .prepare(`UPDATE tokens SET revoked_at = ?3, v2_changed_at = ?3 WHERE (id = ?2 OR (replaces_token_id = ?2 AND id != ?1)) AND revoked_at IS NULL AND ${STILL_REPLACING}`)
+      .bind(tokenId, oldId, now),
+    db.prepare("UPDATE tokens SET replaces_token_id = NULL WHERE id = ?1 AND replaces_token_id = ?2 AND revoked_at IS NULL").bind(tokenId, oldId),
+    db.prepare("SELECT 1 FROM tokens WHERE id = ? AND revoked_at IS NULL").bind(tokenId),
   ]);
+  return results.at(-1)!.results.length === 1;
 }
 
 export async function authenticate(db: D1Database, header: string | undefined): Promise<Principal> {
@@ -122,7 +130,7 @@ export async function authenticate(db: D1Database, header: string | undefined): 
   if (!prefix) return { kind: "invalid" };
   const row = await findToken(db, secret, SCHEMES_FOR[prefix]);
   if (!row) return { kind: "invalid" };
-  if (row.replaces_token_id) await activateReplacement(db, row.id, row.replaces_token_id);
+  if (row.replaces_token_id && !(await activateReplacement(db, row.id, row.replaces_token_id))) return { kind: "invalid" };
   await db.prepare("UPDATE tokens SET last_used_at = ? WHERE id = ?").bind(nowIso(), row.id).run();
   return { kind: "agent", ownerId: row.owner_id, tokenId: row.id, profile: row.profile, tier: row.tier };
 }
