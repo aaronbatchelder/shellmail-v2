@@ -1,6 +1,7 @@
 // src/mailer.ts
 import type { Env } from "./env";
 import { ApiError } from "./lib/errors";
+import { report } from "./sentry";
 
 export interface OutgoingMail {
   to: string;
@@ -21,6 +22,7 @@ export function getMailer(env: Env): Mailer {
   }
   if (!env.RESEND_API_KEY) {
     console.error("mailer_misconfigured");
+    report.message("mailer_misconfigured");
     throw new ApiError(503, "mailer_unavailable", "This server cannot send email right now.", "Ask whoever runs it to set RESEND_API_KEY.");
   }
   return {
@@ -35,11 +37,13 @@ export function getMailer(env: Env): Mailer {
         });
       } catch (err) {
         console.error("mail_send_failed", "network", String(err));
+        report.message("mail_send_failed");
         throw failed;
       }
       if (!res.ok) {
         // Status only: the response body and our request can both carry the code or address.
         console.error("mail_send_failed", res.status);
+        report.message("mail_send_failed");
         throw failed;
       }
     },

@@ -25,6 +25,9 @@ export interface Env {
   // Opt-in weekly telemetry from a self-hosted deployment (src/telemetry.ts): "on" to enable.
   TELEMETRY?: string;
   TELEMETRY_URL?: string;
+  // Hosted only: "on" to receive telemetry at POST /v2/telemetry (a 404 otherwise; src/api/telemetry.ts).
+  TELEMETRY_RECEIVER?: string;
   // Hosted only: salt for hashing a telemetry sender's IP for rate limiting (src/api/telemetry.ts).
+  // Without it there is no per-sender limit, only the global one.
   TELEMETRY_IP_SALT?: string;
 }
