@@ -130,7 +130,7 @@ async function findToken(db: D1Database, secret: string, schemes: readonly strin
   return null;
 }
 
-// The first use of a token POST /api/recover issued: it takes over the old token's address and webhook, and
+// The first use of a token POST /api/recover issued: it takes over the old token's address, webhook and sends, and
 // the old token (and any other replacement for it) stops working. One batch, so the address is never left
 // without a token. Every step holds only while this token is still a live replacement for oldId, and that
 // mark is cleared last: a replacement revoked meanwhile, or one that lost to another, changes nothing and is
@@ -142,6 +142,8 @@ async function activateReplacement(db: D1Database, tokenId: string, oldId: strin
   const results = await db.batch([
     db.prepare(`UPDATE inboxes SET assigned_token = ?1 WHERE assigned_token = ?2 AND keep = 1 AND ${STILL_REPLACING}`).bind(tokenId, oldId),
     db.prepare(`UPDATE webhooks SET token_id = ?1, v2_changed_at = ?3 WHERE token_id = ?2 AND ${STILL_REPLACING}`).bind(tokenId, oldId, now),
+    // Its sends too: they count toward the daily quota and the bounce window, and late bounces suspend the live token.
+    db.prepare(`UPDATE sent_messages SET token_id = ?1 WHERE token_id = ?2 AND ${STILL_REPLACING}`).bind(tokenId, oldId),
     db
       .prepare(`UPDATE tokens SET revoked_at = ?3, v2_changed_at = ?3 WHERE (id = ?2 OR (replaces_token_id = ?2 AND id != ?1)) AND revoked_at IS NULL AND ${STILL_REPLACING}`)
       .bind(tokenId, oldId, now),
