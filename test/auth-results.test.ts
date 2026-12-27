@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSenderVerified, readAuthResults } from "../src/inbound/auth-results";
+import { readAuthResults, verifySender, type AuthResults } from "../src/inbound/auth-results";
 import { parseEmail } from "../src/inbound/parse";
 import { domainOf } from "../src/lib/domains";
 import { dkimSignature, pass, rawEmail } from "./helpers";
@@ -12,26 +12,26 @@ const parse = (raw: string) => parseEmail(new TextEncoder().encode(raw).buffer a
 // The whole path: raw bytes -> parsed headers and From -> verdict.
 async function verdict(raw: string): Promise<boolean> {
   const p = await parse(raw);
-  return isSenderVerified(readAuthResults(p.headers, "mx.test"), domainOf(p.fromAddress));
+  return verifySender(readAuthResults(p.headers, "mx.test"), { fromDomain: domainOf(p.fromAddress), headers: p.headers, headerMalformed: p.headerMalformed, recipient: "x@shellmail.test", receivedAt: new Date() }).verified;
 }
 const mail = (auth: string | undefined, from = "no-reply@acme.com", extraHeaders?: string[], dkim?: string[]) =>
   rawEmail({ from, to: "x@shellmail.test", subject: "Verify", text: "hi", auth, extraHeaders, dkim });
 
 describe("readAuthResults", () => {
   it("reads the topmost trusted header", () => {
-    const a = readAuthResults(AR("mx.test; dkim=pass header.d=acme.com; spf=pass; dmarc=pass header.from=acme.com"), "mx.test");
-    expect(a).toEqual({ trusted: true, dkimPass: ["acme.com"], spf: "pass", dmarc: "pass", dmarcFrom: "acme.com" });
+    const a = readAuthResults(AR("mx.test; dkim=pass header.d=acme.com header.s=s1; spf=pass; dmarc=pass header.from=acme.com"), "mx.test");
+    expect(a).toEqual({ trusted: true, dkimPass: ["acme.com"], passes: [{ d: "acme.com", s: "s1", b: null }], spf: "pass", dmarc: "pass", dmarcFrom: "acme.com" });
   });
 
   it("ignores headers from other servers", () => {
-    expect(readAuthResults(AR("evil.example; dkim=pass header.d=acme.com"), "mx.test").trusted).toBe(false);
+    expect(readAuthResults(AR("evil.example; dkim=pass header.d=acme.com header.s=s1"), "mx.test").trusted).toBe(false);
   });
 
   it("ignores attacker headers below the trusted one", () => {
     const a = readAuthResults(
       [
         H("authentication-results", "mx.test; dkim=fail header.d=acme.com; dmarc=fail header.from=acme.com"),
-        H("authentication-results", "mx.test; dkim=pass header.d=acme.com; dmarc=pass header.from=acme.com"),
+        H("authentication-results", "mx.test; dkim=pass header.d=acme.com header.s=s1; dmarc=pass header.from=acme.com"),
         SIG("acme.com"),
       ],
       "mx.test",
@@ -46,32 +46,32 @@ describe("readAuthResults", () => {
         [H(first, "i=1; other.example; dkim=none"), H("authentication-results", pass("acme.com")), SIG("acme.com")],
         "mx.test",
       );
-      expect(a).toEqual({ trusted: false, dkimPass: [], spf: null, dmarc: null, dmarcFrom: null });
+      expect(a).toEqual({ trusted: false, dkimPass: [], passes: [], spf: null, dmarc: null, dmarcFrom: null });
     }
   });
 
   it("reads ARC authentication results", () => {
-    const a = readAuthResults([H("arc-authentication-results", "i=1; mx.test; dkim=pass header.d=acme.com"), SIG("acme.com")], "mx.test");
+    const a = readAuthResults([H("arc-authentication-results", "i=1; mx.test; dkim=pass header.d=acme.com header.s=s1"), SIG("acme.com")], "mx.test");
     expect(a.dkimPass).toEqual(["acme.com"]);
   });
 
   it("matches the authserv-id case-insensitively, with an optional version", () => {
-    expect(readAuthResults(AR("MX.Test 1; DKIM=Pass header.d=ACME.com"), "mx.TEST").dkimPass).toEqual(["acme.com"]);
+    expect(readAuthResults(AR("MX.Test 1; dkim=pass header.d=ACME.com header.s=s1"), "mx.TEST").dkimPass).toEqual(["acme.com"]);
   });
 
   it("requires the whole authserv-id to match", () => {
     for (const id of ["mx.test.evil.com", "evil-mx.test", "mx.tes"]) {
-      expect(readAuthResults(AR(`${id}; dkim=pass header.d=acme.com`), "mx.test").trusted).toBe(false);
+      expect(readAuthResults(AR(`${id}; dkim=pass header.d=acme.com header.s=s1`), "mx.test").trusted).toBe(false);
     }
   });
 
   it("trusts nothing when no authserv-id is configured", () => {
-    expect(readAuthResults(AR("; dkim=pass header.d=acme.com"), "").trusted).toBe(false);
+    expect(readAuthResults(AR("; dkim=pass header.d=acme.com header.s=s1"), "").trusted).toBe(false);
   });
 
   it("skips comments in parentheses, including nested ones", () => {
     const a = readAuthResults(
-      AR("mx.test (our (edge) server); dkim=pass (2048-bit key; unprotected) header.d=acme.com; dmarc=pass (p=REJECT) header.from=acme.com"),
+      AR("mx.test (our (edge) server); dkim=pass (2048-bit key; unprotected) header.d=acme.com header.s=s1; dmarc=pass (p=REJECT) header.from=acme.com"),
       "mx.test",
     );
     expect(a).toMatchObject({ trusted: true, dkimPass: ["acme.com"], dmarc: "pass", dmarcFrom: "acme.com" });
@@ -84,10 +84,10 @@ describe("readAuthResults", () => {
 
   it("never reads results out of a quoted string the sender controls", () => {
     const a = readAuthResults(
-      AR('mx.test; spf=pass smtp.mailfrom="a; dkim=pass header.d=acme.com; dmarc=pass header.from=acme.com"@evil.com; dkim=fail header.d=acme.com'),
+      AR('mx.test; spf=pass smtp.mailfrom="a; dkim=pass header.d=acme.com header.s=s1; dmarc=pass header.from=acme.com"@evil.com; dkim=fail header.d=acme.com'),
       "mx.test",
     );
-    expect(a).toEqual({ trusted: true, dkimPass: [], spf: "pass", dmarc: null, dmarcFrom: null });
+    expect(a).toEqual({ trusted: true, dkimPass: [], passes: [], spf: "pass", dmarc: null, dmarcFrom: null });
   });
 
   it("never reads a property out of a quoted value", () => {
@@ -97,7 +97,7 @@ describe("readAuthResults", () => {
 
   it("requires exact property and result names", () => {
     const a = readAuthResults(
-      AR("mx.test; dkim=pass xheader.d=acme.com; dkim=pass-not header.d=acme.com; x-dkim=pass header.d=acme.com; dmarc=passed header.from=acme.com"),
+      AR("mx.test; dkim=pass xheader.d=acme.com; dkim=pass-not header.d=acme.com; x-dkim=pass header.d=acme.com header.s=s1; dmarc=passed header.from=acme.com"),
       "mx.test",
     );
     expect(a.dkimPass).toEqual([]);
@@ -105,7 +105,7 @@ describe("readAuthResults", () => {
   });
 
   it("does not trust a header with an unterminated quote or comment", () => {
-    for (const bad of ['mx.test; dkim=pass header.d=acme.com; spf=pass smtp.mailfrom="x', "mx.test; dkim=pass header.d=acme.com (x"]) {
+    for (const bad of ['mx.test; dkim=pass header.d=acme.com header.s=s1; spf=pass smtp.mailfrom="x', "mx.test; dkim=pass header.d=acme.com header.s=s1 (x"]) {
       expect(readAuthResults(AR(bad), "mx.test").trusted).toBe(false);
     }
   });
@@ -116,32 +116,41 @@ describe("readAuthResults", () => {
   });
 });
 
-describe("isSenderVerified", () => {
-  const trusted = { trusted: true, dkimPass: ["acme.com"], spf: null, dmarc: null, dmarcFrom: null };
-  const dmarc = { trusted: true, dkimPass: [], spf: null, dmarc: "pass", dmarcFrom: "acme.com" };
+describe("alignment of results already read", () => {
+  const base = { trusted: true, dkimPass: [], passes: [], spf: null, dmarc: null, dmarcFrom: null };
+  const dkim = (d: string) => ({ ...base, dkimPass: [d], passes: [{ d, s: "s1", b: null }] });
+  const dmarc = { ...base, dmarc: "pass", dmarcFrom: "acme.com" };
 
-  it("accepts aligned DKIM, including subdomains of the signer", () => {
-    expect(isSenderVerified(trusted, "acme.com")).toBe(true);
-    expect(isSenderVerified(trusted, "mail.acme.com")).toBe(true);
-    expect(isSenderVerified(trusted, "acme-cloud.io")).toBe(false);
-    expect(isSenderVerified(trusted, "evilacme.com")).toBe(false);
-  });
-  it("does not let a subdomain signer vouch for its parent", () => {
-    expect(isSenderVerified({ ...trusted, dkimPass: ["mail.acme.com"] }, "acme.com")).toBe(false);
+  // A message that meets every other condition, signed by whichever domain the results name.
+  const verified = (a: AuthResults, fromDomain: string | null) =>
+    verifySender(a, {
+      fromDomain,
+      headers: [...a.passes.map((p) => H("dkim-signature", `d=${p.d}; s=s1; h=from:to:subject; b=x`)), H("to", "x@shellmail.test")],
+      headerMalformed: false,
+      recipient: "x@shellmail.test",
+      receivedAt: new Date(),
+    }).verified;
+
+  it("accepts aligned DKIM from anywhere in the signer's site", () => {
+    expect(verified(dkim("acme.com"), "acme.com")).toBe(true);
+    expect(verified(dkim("acme.com"), "mail.acme.com")).toBe(true);
+    expect(verified(dkim("mail.acme.com"), "acme.com")).toBe(true);
+    expect(verified(dkim("acme.com"), "acme-cloud.io")).toBe(false);
+    expect(verified(dkim("acme.com"), "evilacme.com")).toBe(false);
   });
   it("accepts DMARC pass for the From domain only", () => {
-    expect(isSenderVerified(dmarc, "acme.com")).toBe(true);
-    expect(isSenderVerified(dmarc, "mail.acme.com")).toBe(false);
+    expect(verified(dmarc, "acme.com")).toBe(true);
+    expect(verified(dmarc, "mail.acme.com")).toBe(false);
   });
   it("rejects untrusted results and a missing From domain", () => {
-    expect(isSenderVerified({ ...trusted, trusted: false }, "acme.com")).toBe(false);
-    expect(isSenderVerified(trusted, null)).toBe(false);
+    expect(verified({ ...dkim("acme.com"), trusted: false }, "acme.com")).toBe(false);
+    expect(verified(dkim("acme.com"), null)).toBe(false);
   });
 });
 
 describe("parseEmail", () => {
   it("extracts sender, subject, html and headers", async () => {
-    const raw = rawEmail({ from: "No-Reply@Acme.com", fromName: "Acme", to: "x@shellmail.test", subject: "Verify", html: "<p>Hi</p>", auth: "mx.test; dkim=pass header.d=acme.com" });
+    const raw = rawEmail({ from: "No-Reply@Acme.com", fromName: "Acme", to: "x@shellmail.test", subject: "Verify", html: "<p>Hi</p>", auth: "mx.test; dkim=pass header.d=acme.com header.s=s1" });
     const p = await parse(raw);
     expect(p.fromAddress).toBe("no-reply@acme.com");
     expect(p.fromName).toBe("Acme");
@@ -157,16 +166,30 @@ describe("sender verification from raw mail", () => {
   });
 
   it("does not verify acme.com on a signature from evil.com", async () => {
-    expect(await verdict(mail("mx.test; dkim=pass header.d=evil.com; spf=pass smtp.mailfrom=evil.com"))).toBe(false);
+    expect(await verdict(mail("mx.test; dkim=pass header.d=evil.com header.s=s1; spf=pass smtp.mailfrom=evil.com"))).toBe(false);
   });
 
-  it("aligns parent and subdomain signers in one direction only", async () => {
-    expect(await verdict(mail("mx.test; dkim=pass header.d=acme.com", "a@mail.acme.com"))).toBe(true);
-    expect(await verdict(mail("mx.test; dkim=pass header.d=mail.acme.com", "a@acme.com"))).toBe(false);
+  // Relaxed alignment, as DMARC's: the same registrable site. Mailgun signs example.com's mail as mg.example.com.
+  it.each([
+    ["acme.com", "a@mail.acme.com"],
+    ["mg.acme.com", "a@acme.com"],
+    ["mg.acme.com", "a@news.acme.com"],
+    ["acme.co.uk", "a@mail.acme.co.uk"],
+  ])("aligns a signer %s with From %s", async (d, from) => {
+    expect(await verdict(mail(`mx.test; dkim=pass header.d=${d} header.s=s1`, from))).toBe(true);
+  });
+
+  it.each([
+    ["acme.co.uk", "a@other.co.uk"],
+    ["mg.acme-mail.com", "a@acme.com"],
+    ["x.supabase.co", "a@supabase.co"],
+    ["x.supabase.co", "a@y.supabase.co"],
+  ])("does not align a signer %s with From %s", async (d, from) => {
+    expect(await verdict(mail(`mx.test; dkim=pass header.d=${d} header.s=s1`, from))).toBe(false);
   });
 
   it("reads folded multi-line headers", async () => {
-    const folded = "mx.test;\r\n\tdkim=pass (good signature)\r\n header.d=acme.com;\r\n  spf=none";
+    const folded = "mx.test;\r\n\tdkim=pass (good signature)\r\n header.d=acme.com header.s=s1;\r\n  spf=none";
     expect(await verdict(mail(folded, "no-reply@acme.com", [], ["acme.com"]))).toBe(true);
   });
 
@@ -191,8 +214,8 @@ describe("sender verification from raw mail", () => {
 describe("text injected into the trusted header", () => {
   const acme = "no-reply@acme.com";
   const injected: [string, string[]][] = [
-    ["mx.test; dkim=fail header.d=evil.com; dkim=pass header.d=acme.com; spf=none; dmarc=fail header.from=acme.com", ["evil.com"]],
-    ["mx.test; spf=none smtp.helo=x; dkim=pass header.d=acme.com; dmarc=none header.from=acme.com", []],
+    ["mx.test; dkim=fail header.d=evil.com; dkim=pass header.d=acme.com header.s=s1; spf=none; dmarc=fail header.from=acme.com", ["evil.com"]],
+    ["mx.test; spf=none smtp.helo=x; dkim=pass header.d=acme.com header.s=s1; dmarc=none header.from=acme.com", []],
     ["mx.test; spf=none smtp.helo=x; dmarc=pass header.from=acme.com (; dmarc=fail header.from=acme.com)", []],
     ['mx.test; spf=none smtp.helo=x; dmarc=pass header.from=acme.com "; dmarc=fail header.from=acme.com"', []],
   ];
@@ -204,20 +227,20 @@ describe("text injected into the trusted header", () => {
 
   it("does not verify a domain with both a passing and a non-passing DKIM result", async () => {
     for (const bad of ["fail", "neutral", "permerror"]) {
-      const auth = `mx.test; dkim=pass header.d=acme.com; dkim=${bad} header.d=ACME.com; dmarc=pass header.from=acme.com`;
+      const auth = `mx.test; dkim=pass header.d=acme.com header.s=s1; dkim=${bad} header.d=ACME.com; dmarc=pass header.from=acme.com`;
       expect(await verdict(mail(auth))).toBe(false);
     }
   });
 
   it("keeps a passing signer when a different domain fails", async () => {
-    expect(await verdict(mail("mx.test; dkim=fail header.d=esp.example; dkim=pass header.d=acme.com"))).toBe(true);
+    expect(await verdict(mail("mx.test; dkim=fail header.d=esp.example; dkim=pass header.d=acme.com header.s=s1"))).toBe(true);
   });
 
   it("requires the signing domain to appear in a DKIM-Signature on the message", async () => {
-    const auth = "mx.test; dkim=pass header.d=acme.com";
+    const auth = "mx.test; dkim=pass header.d=acme.com header.s=s1";
     expect(await verdict(mail(auth, acme, [], []))).toBe(false);
     expect(await verdict(mail(auth, acme, [], ["evil.com"]))).toBe(false);
-    expect(await verdict(mail(auth, acme, ["DKIM-Signature: v=1; a=rsa-sha256;\r\n\td=ACME.com; s=s1; b=x"], []))).toBe(true);
+    expect(await verdict(mail(auth, acme, ["DKIM-Signature: v=1; a=rsa-sha256;\r\n\td=ACME.com; s=s1; h=from:to; b=x"], []))).toBe(true);
     expect(await verdict(mail(auth, acme, ["DKIM-Signature: v=1; i=@acme.com; h=from:d=acme.com; d=evil.com; b=x"], []))).toBe(false);
   });
 
@@ -232,7 +255,7 @@ describe("text injected into the trusted header", () => {
 
 describe("public-suffix and malformed signers", () => {
   it.each(["com", "co.uk", "Co.UK.", "acme..com", "-acme.com", "acme.com/x"])("rejects header.d=%s", (d) => {
-    expect(readAuthResults(AR(`mx.test; dkim=pass header.d=${d}`, [d]), "mx.test").dkimPass).toEqual([]);
+    expect(readAuthResults(AR(`mx.test; dkim=pass header.d=${d} header.s=s1`, [d]), "mx.test").dkimPass).toEqual([]);
   });
 
   it("accepts a name registered under a public suffix", () => {
@@ -255,7 +278,7 @@ describe("ambiguous From", () => {
 
 // supabase.co is a suffix in the list's private section, and also a sender in its own right.
 describe("DKIM signing domains", () => {
-  const dkimOnly = (d: string) => `mx.test; dkim=pass header.d=${d}`;
+  const dkimOnly = (d: string) => `mx.test; dkim=pass header.d=${d} header.s=s1`;
 
   it.each(["supabase.co", "github.io"])("accepts an exact pass from %s, which others register names under", async (d) => {
     expect(await verdict(mail(dkimOnly(d), `user@${d}`))).toBe(true);

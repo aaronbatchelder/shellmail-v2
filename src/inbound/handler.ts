@@ -8,7 +8,7 @@ import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
 import { purgeInbox, queuePurge } from "../purge";
 import { readSettings } from "../settings";
-import { isSenderVerified, readAuthResults } from "./auth-results";
+import { readAuthResults, verifySender } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
 import { scanFlags } from "./flags";
 import { cleanHtml, cleanText } from "./hidden-text";
@@ -94,10 +94,10 @@ const unparsed = (): Summary => ({
   links: { kept: [], ignored: [] },
 });
 
-async function summarize(parsed: ParsedEmail, forDomain: string | null, env: Env): Promise<Summary> {
+async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, forDomain: string | null, env: Env): Promise<Summary> {
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
   const senderDomain = domainOf(parsed.fromAddress);
-  const verified = isSenderVerified(auth, senderDomain);
+  const { verified, reason, subjectUnsigned } = verifySender(auth, { fromDomain: senderDomain, headers: parsed.headers, headerMalformed: parsed.headerMalformed, recipient, receivedAt });
   // HTML is what a reader sees; text/plain is used only when there is none.
   const clean = parsed.html ? await cleanHtml(parsed.html) : cleanText(parsed.text ?? "");
   const flags = scanFlags({ subject: parsed.subject, fromName: parsed.fromName, body: clean.text }, clean.hiddenRemoved, verified);
@@ -108,15 +108,16 @@ async function summarize(parsed: ParsedEmail, forDomain: string | null, env: Env
   return {
     fromAddress: truncate(parsed.fromAddress, MAX_HEADER_CHARS),
     fromName: truncate(parsed.fromName, MAX_FROM_NAME_CHARS),
-    subject: truncate(parsed.subject, MAX_SUBJECT_CHARS),
+    // Not stored when unsigned, so no view can show it.
+    subject: subjectUnsigned ? null : truncate(parsed.subject, MAX_SUBJECT_CHARS),
     messageId: truncate(parsed.messageId, MAX_HEADER_CHARS),
     inReplyTo: truncate(parsed.inReplyTo, MAX_HEADER_CHARS),
     senderDomain,
     verified,
     // <style> rules trip on ordinary preheaders, so this is recorded but is not a flag.
-    auth: clean.styleRulesHide ? { ...auth, style_rules_hide: true } : auth,
+    auth: { ...auth, ...(reason && { unverified_reason: reason }), ...(clean.styleRulesHide && { style_rules_hide: true }) },
     flags,
-    codes: failed ? [] : extractCodes(parsed.subject, clean.text),
+    codes: failed ? [] : extractCodes(subjectUnsigned ? "" : parsed.subject, clean.text),
     links: failed ? { kept: [], ignored: [] } : { kept: storable(links.kept), ignored: storable(rankIgnored(links.ignored)) },
   };
 }
@@ -161,7 +162,7 @@ async function store(
 }
 
 // Parses and summarizes, failing closed: mail we can't process is kept as unparsed with nothing extracted.
-async function summarizeOrFailClosed(raw: ArrayBuffer, forDomain: string | null, env: Env, ids: { message_id: string; inbox_id: string }): Promise<Summary> {
+async function summarizeOrFailClosed(raw: ArrayBuffer, recipient: string, receivedAt: Date, forDomain: string | null, env: Env, ids: { message_id: string; inbox_id: string }): Promise<Summary> {
   const failClosed = (event: string, error: unknown) => {
     console.warn(event, JSON.stringify({ ...ids, error: errorName(error) }));
     return unparsed();
@@ -173,7 +174,7 @@ async function summarizeOrFailClosed(raw: ArrayBuffer, forDomain: string | null,
     return failClosed("email_parse_failed", error);
   }
   try {
-    return await summarize(parsed, forDomain, env);
+    return await summarize(parsed, recipient, receivedAt, forDomain, env);
   } catch (error) {
     return failClosed("email_summarize_failed", error);
   }
@@ -227,7 +228,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     if (held.total >= MAX_INBOX_MESSAGES || held.verified_recent >= MAX_VERIFIED_PER_HOUR) throw new InboxBusy();
 
     const raw = await new Response(message.raw).arrayBuffer();
-    const summary = await summarizeOrFailClosed(raw, inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
+    const summary = await summarizeOrFailClosed(raw, address, new Date(now), inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
     // These need the summary to know the sender, so they come after it and before anything is written.
     if (!summary.verified) {
       if (inbox.expires_at !== null && held.unverified >= MAX_UNVERIFIED_HELD) return reject("inbox_full");

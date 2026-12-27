@@ -30,9 +30,9 @@ export async function signup(email = "owner@example.com"): Promise<{ owner_key: 
 }
 
 export const pass = (domain: string) =>
-  `mx.test; dkim=pass header.d=${domain}; spf=pass smtp.mailfrom=${domain}; dmarc=pass header.from=${domain}`;
+  `mx.test; dkim=pass header.d=${domain} header.s=s1; spf=pass smtp.mailfrom=${domain}; dmarc=pass header.from=${domain}`;
 
-export const dkimSignature = (domain: string) => `v=1; a=rsa-sha256; d=${domain}; s=s1; b=x`;
+export const dkimSignature = (domain: string) => `v=1; a=rsa-sha256; d=${domain}; s=s1; h=from:to:subject:date; b=x`;
 
 export function rawEmail(o: { from: string; fromName?: string; to: string; subject: string; html?: string; text?: string; auth?: string; extraHeaders?: string[]; dkim?: string[] }): string {
   const lines: string[] = [];
