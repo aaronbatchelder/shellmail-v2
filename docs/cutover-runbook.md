@@ -6,7 +6,7 @@ Times are UTC. Write each one down as you go: `FREEZE_AT` and `CUTOVER_AT` are n
 
 ## A. Before (T-7 days or more)
 
-- [ ] A1. Staging rehearsal passed (plan Task 22): migration report reviewed, pre-check all 0, contract runner all PASS with `--allow-send --allow-destroy`, the published v1 clients (B5) work against staging, `docs/staging-report-phase2.md` committed.
+- [ ] A1. Staging rehearsal passed (plan Task 22): migration report reviewed, pre-check all 0, contract runner all PASS with `--allow-send --send-to <an outside mailbox you read> --receive-manual --allow-destroy` (v2 refuses mail to its own domains, so the test address no longer mails itself: you send the two emails the runner asks for), the published v1 clients (B5) work against staging, `docs/staging-report-phase2.md` committed.
 - [ ] A2. **Inventory v1's surface** (dashboard, read-only). How is v1 attached to shellmail.ai: Workers route(s) ___, a Workers custom domain ___, or Pages ___? List every path v1 serves under `/api/*` (from v1's published docs plus anything the dashboard's route list or analytics show): ___. Any `/api/*` path not in docs/v1-contract.md would go to v2 and 404 there: decide each one (serve it, or keep a route to v1) before C6.
 - [ ] A3. **Routing plan written down** (filled in from A2), exact patterns, for both `shellmail.ai` and `www.shellmail.ai`:
   - to v2: `shellmail.ai/api/*`, `shellmail.ai/v2/*`, `shellmail.ai/health`, `shellmail.ai/internal/*`, and the same four on `www.shellmail.ai` if www serves v1's API today (otherwise www is left alone);
@@ -66,7 +66,7 @@ Times are UTC. Write each one down as you go: `FREEZE_AT` and `CUTOVER_AT` are n
   - Email Routing catch-all → Worker `shellmail-v2`.
   - Workers routes to `shellmail-v2`: `shellmail.ai/api/*`, `shellmail.ai/v2/*`, `shellmail.ai/health`, `shellmail.ai/internal/*` (+ www per A3). The more specific routes win over v1's `shellmail.ai/*`.
 - [ ] C7. Delta: rebuild `v2-names.sql` and the import from a fresh export (C1), pre-check (C2), apply both. It adds mail that reached v1 before C6 and refreshes any v1 row v2 has not changed. **Re-run the step 7 checks** with the delta report's numbers.
-- [ ] C8. Full contract on shellmail.ai: same command with `--base https://shellmail.ai --allow-send --allow-destroy` → all PASS. (Deletes the `contract-prod` address at the end.)
+- [ ] C8. Full contract on shellmail.ai: same command with `--base https://shellmail.ai --allow-send --send-to <an outside mailbox you read> --receive-manual --allow-destroy` → all PASS (send the two emails it asks for from that mailbox). (Deletes the `contract-prod` address at the end.)
 - [ ] C9. Real check with the owner's own v1 token: `npx shellmail@1 inbox`, `npx shellmail@1 otp -w 30` while signing up somewhere, `npx shellmail@1 send` to yourself.
 - [ ] C10. Canary in `v1` mode (canary/wrangler.jsonc, `CANARY_MODE=v1`, a Full `sm_` token of an owner-run address and its `V1_ADDRESS`): one run passes, meaning a verified sender's code arrives through `GET /api/mail/otp` on shellmail.ai. Keep it running through section D.
 - [ ] C11. `npx wrangler tail shellmail-v2` for 15 minutes: no `email_store_failed`, no `unhandled error`. Logs carry ids and status codes only.

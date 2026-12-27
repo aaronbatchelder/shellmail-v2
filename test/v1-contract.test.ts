@@ -19,6 +19,7 @@ async function migratedApi(): Promise<Api> {
   const address = "contract-test@shellmail.test";
   return {
     address,
+    sendTo: "contract-sink@example.com",
     token,
     sandboxToken: sandbox.agent_token,
     call: async (method, path, body, t) => call(method, path, { token: t === null ? undefined : (t ?? token), body }),

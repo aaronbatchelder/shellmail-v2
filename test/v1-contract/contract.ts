@@ -12,9 +12,12 @@ export interface Res {
 export interface Api {
   // token: undefined uses the Full token under test; null sends no Authorization header.
   call(method: string, path: string, body?: unknown, token?: string | null): Promise<Res>;
-  // Gets one email into the mailbox. Locally a simulated delivery; over HTTP the address mails itself.
+  // Gets one email into the mailbox. Locally a simulated delivery; over HTTP someone mails it in
+  // (scripts/v1-contract.mjs --receive-manual), since v2 refuses mail to its own domains.
   receive(o: { subject: string; text: string }): Promise<void>;
   address: string;
+  // An address outside the server under test that the send case mails (v2 refuses its own domains: loops).
+  sendTo: string;
   token: string;
   sandboxToken?: string; // for the v2 profile check
 }
@@ -162,7 +165,7 @@ export const CASES: Case[] = [
     needs: "send",
     async run(api) {
       const subject = unique();
-      const r = await api.call("POST", "/api/mail/send", { to: api.address, subject, body_text: "Contract send." });
+      const r = await api.call("POST", "/api/mail/send", { to: api.sendTo, subject, body_text: "Contract send." });
       check(r.status === 201, `POST /api/mail/send: expected 201 (openapi.json), got ${r.status} ${r.text.slice(0, 200)}`);
       shape(r.json, { ok: "boolean", id: "string", message_id: "string" }, "send");
       check(r.json.ok === true && /^<[^<>@\s]+@[^<>\s]+>$/.test(r.json.message_id), "send returns ok and a Message-ID");
@@ -172,7 +175,7 @@ export const CASES: Case[] = [
       const item = sent.json.emails.find((e: any) => e.subject === subject);
       check(item, "the sent email is listed");
       shape(item, { id: "string", to_addr: "string", subject: "string|null", received_at: "string", message_id: "string" }, "sent.emails[]");
-      const missing = await api.call("POST", "/api/mail/send", { to: api.address, subject });
+      const missing = await api.call("POST", "/api/mail/send", { to: api.sendTo, subject });
       check(missing.status === 400 && isError(missing), "body_text is required (openapi.json)");
     },
   },
