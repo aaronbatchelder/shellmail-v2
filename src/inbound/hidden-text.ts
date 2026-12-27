@@ -109,12 +109,16 @@ function parseColour(value: string): Colour {
     if (Number.isNaN(alpha)) alpha = 1;
     if (alpha <= 0) return "transparent";
     alpha = Math.min(alpha, 1);
+    // CSS Color 4: "none" in any channel paints as 0.
+    const channel = (c: string, percent: number) => (c === "none" ? 0 : c.endsWith("%") ? parseFloat(c) * percent : parseFloat(c));
+    let rgb: Rgb;
     if (fn![1] === "hsl") {
-      const [h, s, l] = args.map(parseFloat) as [number, number, number];
-      return [...hslToRgb(((h % 360) + 360) % 360, s / 100, l / 100), alpha];
+      const [h, s, l] = args.slice(0, 3).map((c) => channel(c, 1)) as Rgb;
+      rgb = hslToRgb(((h % 360) + 360) % 360, s / 100, l / 100);
+    } else {
+      rgb = args.slice(0, 3).map((c) => channel(c, 2.55)) as Rgb;
     }
-    const [r, g, b] = args.slice(0, 3).map((c) => (c.endsWith("%") ? parseFloat(c) * 2.55 : parseFloat(c))) as Rgb;
-    return [r, g, b, alpha];
+    return rgb.some(Number.isNaN) ? "unknown" : [...rgb, alpha];
   }
   return "unknown";
 }
