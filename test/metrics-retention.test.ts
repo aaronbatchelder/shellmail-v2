@@ -41,7 +41,7 @@ it("writes a retention point the vocabulary accepts, never a rejected one", asyn
 });
 
 it("keeps recording if RetentionSummary gains a field: values are picked by name", () => {
-  const summary = { inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 2, rate_events_deleted: 3, audit_deleted: 4, unclaimed_purged: 5, sessions_deleted: 6, some_new_count: 9 };
+  const summary = { inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 2, rate_events_deleted: 3, audit_deleted: 4, unclaimed_purged: 5, sessions_deleted: 6, messages_expired: 0, sent_deleted: 0, v1_deletions_deleted: 0, some_new_count: 9 };
   const values = retentionValues(summary);
   expect(Object.keys(values)).toEqual(Object.keys(VALUES.retention_run));
   expect(toDataPoint("retention_run", { had_failures: false }, values)).toEqual({
@@ -52,7 +52,7 @@ it("keeps recording if RetentionSummary gains a field: values are picked by name
 });
 
 it("clamps a count above the vocabulary's limit instead of dropping the run", () => {
-  const values = retentionValues({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 2_500_000, audit_deleted: 7, unclaimed_purged: 0, sessions_deleted: 0 });
+  const values = retentionValues({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 2_500_000, audit_deleted: 7, unclaimed_purged: 0, sessions_deleted: 0, messages_expired: 0, sent_deleted: 0, v1_deletions_deleted: 0 });
   expect(values.rate_events_deleted).toBe(MAX_COUNT);
   expect(toDataPoint("retention_run", { had_failures: false }, values)?.doubles).toEqual([1, 0, 0, 0, MAX_COUNT, 7]);
 });

@@ -4,7 +4,8 @@ import type { Env } from "./env";
 import { DAY, HOUR } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
 import { clampCount, track, type Values } from "./metrics";
-import { purgeInbox } from "./purge";
+import { SENT_RETENTION_DAYS } from "./outbound";
+import { purgeInbox, purgeMessages } from "./purge";
 import { funnel } from "./api/start";
 import { report, type RetentionStep } from "./sentry";
 import { readSettings } from "./settings";
@@ -30,6 +31,9 @@ export interface RetentionSummary {
   // Logged, not recorded as values (retentionValues picks only the fields in VALUES.retention_run).
   unclaimed_purged: number;
   sessions_deleted: number;
+  messages_expired: number;
+  sent_deleted: number;
+  v1_deletions_deleted: number;
 }
 
 // The values recorded for a run, picked by name, so a field added to RetentionSummary later can't make the
@@ -248,6 +252,23 @@ async function deleteSessions(env: Env, summary: RetentionSummary): Promise<void
   for (const s of pending!.results as { client: string | null }[]) funnel(env, "expired_unapproved", s.client);
 }
 
+// Most messages one run deletes for age (inboxes with message_ttl_days, such as migrated v1 addresses).
+const MESSAGE_BATCH = 500;
+// Tombstones only matter while a rollback to v1 is possible (7 days); kept longer to be safe.
+const V1_DELETIONS_DAYS = 30;
+
+async function expireMessages(env: Env, summary: RetentionSummary): Promise<void> {
+  const { results } = await env.DB
+    .prepare(
+      "SELECT m.id FROM inboxes i JOIN messages m ON m.inbox_id = i.id WHERE i.message_ttl_days IS NOT NULL AND i.deleted_at IS NULL " +
+        "AND m.received_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || i.message_ttl_days || ' days') LIMIT ?",
+    )
+    .bind(MESSAGE_BATCH)
+    .all<{ id: string }>();
+  await purgeMessages(env, results.map((r) => r.id));
+  summary.messages_expired = results.length;
+}
+
 export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQueries = AUDIT_QUERIES } = {}): Promise<RetentionSummary> {
   const start = Date.now();
   const summary: RetentionSummary = {
@@ -258,6 +279,9 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
     audit_deleted: 0,
     unclaimed_purged: 0,
     sessions_deleted: 0,
+    messages_expired: 0,
+    sent_deleted: 0,
+    v1_deletions_deleted: 0,
   };
   // One failing step must not stop the others.
   let stepFailed = false;
@@ -286,6 +310,13 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
     await purgeUnclaimed(env, start + budgetMs / 2, summary);
   });
   await step("start_sessions", () => deleteSessions(env, summary));
+  await step("messages", () => expireMessages(env, summary));
+  await step("sent", async () => {
+    summary.sent_deleted = await deleted(env.DB.prepare("DELETE FROM sent_messages WHERE created_at < ?").bind(cutoff(SENT_RETENTION_DAYS)));
+  });
+  await step("v1_deletions", async () => {
+    summary.v1_deletions_deleted = await deleted(env.DB.prepare("DELETE FROM v1_deletions WHERE deleted_at < ?").bind(cutoff(V1_DELETIONS_DAYS)));
+  });
   await step("inboxes", () => purgeInboxes(env, start + budgetMs, summary));
 
   console.log("retention_run", JSON.stringify(summary));

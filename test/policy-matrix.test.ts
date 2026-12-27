@@ -89,6 +89,9 @@ const MATRIX: Record<string, Row> = {
   "GET /v2/inboxes/:id/emails": agentRoute(OK, GONE, GONE),
   // A verified owner's token has no demo inbox; the unclaimed one sends to its own.
   "POST /v2/demo/send": agentRoute(GONE, GONE, [202]),
+  "POST /internal/resend/events": open([404, "not_found"]), // no RESEND_WEBHOOK_SECRET in tests
+  "POST /api/addresses": open([410, "gone"]),
+  "POST /api/recover": open(OK),
   ...Object.fromEntries(Object.keys(ROUTES).filter((k) => ROUTES[k]!.auth === "agent" && (ROUTES[k] as { minProfile: string }).minProfile === "full").map((k) => [k, fullRoute])),
 };
 
@@ -100,6 +103,7 @@ const BODIES: Record<string, unknown> = {
   "POST /v2/start/poll": { session_secret: `sms_${"a".repeat(32)}` },
   "POST /v2/tokens": {},
   "PATCH /v2/tokens/:id": { label: "renamed" },
+  "POST /api/recover": { address: "nobody@shellmail.test", recovery_email: "new@example.com" },
   "PUT /v2/settings": { default_ttl: "30m" },
   "POST /v2/inboxes": {},
 };

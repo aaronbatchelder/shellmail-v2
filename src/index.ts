@@ -9,8 +9,8 @@ import { TELEMETRY_CRON, sendTelemetry } from "./telemetry";
 
 const handler = {
   fetch: (request: Request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
-  async email(message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext) {
-    await handleEmail(message, env);
+  async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
+    await handleEmail(message, env, ctx);
   },
   // Awaited as well as passed to waitUntil, so the Sentry wrapper sees the work finish (and flushes its
   // report) before the invocation ends.

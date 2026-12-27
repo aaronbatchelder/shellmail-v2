@@ -61,6 +61,18 @@ export const ROUTES: Record<string, RouteRule> = {
   "GET /api/mail/:id": FULL,
   "PATCH /api/mail/:id": FULL,
   "DELETE /api/mail/:id": FULL,
+  "PUT /api/webhook": FULL,
+  "GET /api/webhook": FULL,
+  "DELETE /api/webhook": FULL,
+  "DELETE /api/addresses/me": FULL,
+  "GET /api/auth/status": FULL,
+  "POST /api/auth/verify-recovery/request": FULL,
+  "POST /api/auth/verify-recovery/confirm": FULL,
+  // v1's unauthenticated paths: signup is gone; recovery serves migrated addresses only.
+  "POST /api/addresses": { auth: "none" },
+  "POST /api/recover": { auth: "none" },
+  // Bounce and complaint events from the email provider. The handler checks the provider's signature.
+  "POST /internal/resend/events": { auth: "none" },
 };
 
 // The tools a client may offer for each profile, with the routes each one calls. GET /v2/me returns them, so
@@ -71,6 +83,16 @@ export const TOOLS: Record<string, { profile: Profile; v1?: true; routes: string
   wait_for_email: { profile: "sandbox", routes: ["GET /v2/inboxes/:id/emails"] },
   list_emails: { profile: "sandbox", routes: ["GET /v2/inboxes/:id/emails", "GET /v2/inboxes"] },
   delete_inbox: { profile: "sandbox", routes: ["DELETE /v2/inboxes/:id"] },
+  shellmail_inbox: { profile: "full", v1: true, routes: ["GET /api/mail"] },
+  shellmail_read: { profile: "full", v1: true, routes: ["GET /api/mail/:id"] },
+  shellmail_otp: { profile: "full", v1: true, routes: ["GET /api/mail/otp"] },
+  shellmail_send: { profile: "full", v1: true, routes: ["POST /api/mail/send"] },
+  shellmail_search: { profile: "full", v1: true, routes: ["GET /api/mail/search"] },
+  shellmail_sent: { profile: "full", v1: true, routes: ["GET /api/mail/sent"] },
+  shellmail_delete: { profile: "full", v1: true, routes: ["DELETE /api/mail/:id"] },
+  shellmail_mark_read: { profile: "full", v1: true, routes: ["PATCH /api/mail/:id"] },
+  shellmail_threads: { profile: "full", v1: true, routes: ["GET /api/mail/threads"] },
+  shellmail_thread: { profile: "full", v1: true, routes: ["GET /api/mail/threads/:id"] },
 };
 
 export function toolsFor(profile: Profile, hasV1Address: boolean): string[] {
@@ -108,7 +130,7 @@ async function findToken(db: D1Database, secret: string, schemes: readonly strin
   return null;
 }
 
-// The first use of a token POST /api/recover issued: it takes over the old token's address and webhook, and
+// The first use of a token POST /api/recover issued: it takes over the old token's address, webhook and sends, and
 // the old token (and any other replacement for it) stops working. One batch, so the address is never left
 // without a token. Every step holds only while this token is still a live replacement for oldId, and that
 // mark is cleared last: a replacement revoked meanwhile, or one that lost to another, changes nothing and is
@@ -120,10 +142,18 @@ async function activateReplacement(db: D1Database, tokenId: string, oldId: strin
   const results = await db.batch([
     db.prepare(`UPDATE inboxes SET assigned_token = ?1 WHERE assigned_token = ?2 AND keep = 1 AND ${STILL_REPLACING}`).bind(tokenId, oldId),
     db.prepare(`UPDATE webhooks SET token_id = ?1, v2_changed_at = ?3 WHERE token_id = ?2 AND ${STILL_REPLACING}`).bind(tokenId, oldId, now),
+    // Its sends too: they count toward the daily quota and the bounce window, and late bounces suspend the live token.
+    db.prepare(`UPDATE sent_messages SET token_id = ?1 WHERE token_id = ?2 AND ${STILL_REPLACING}`).bind(tokenId, oldId),
     db
       .prepare(`UPDATE tokens SET revoked_at = ?3, v2_changed_at = ?3 WHERE (id = ?2 OR (replaces_token_id = ?2 AND id != ?1)) AND revoked_at IS NULL AND ${STILL_REPLACING}`)
       .bind(tokenId, oldId, now),
-    db.prepare("UPDATE tokens SET replaces_token_id = NULL WHERE id = ?1 AND replaces_token_id = ?2 AND revoked_at IS NULL").bind(tokenId, oldId),
+    // Last: clears the mark. The old token's sending suspension, if any, comes along (see POST /api/recover).
+    db
+      .prepare(
+        "UPDATE tokens SET replaces_token_id = NULL, send_suspended_at = COALESCE(send_suspended_at, (SELECT o.send_suspended_at FROM tokens o WHERE o.id = ?2)) " +
+          "WHERE id = ?1 AND replaces_token_id = ?2 AND revoked_at IS NULL",
+      )
+      .bind(tokenId, oldId),
     db.prepare("SELECT 1 FROM tokens WHERE id = ? AND revoked_at IS NULL").bind(tokenId),
   ]);
   return results.at(-1)!.results.length === 1;
