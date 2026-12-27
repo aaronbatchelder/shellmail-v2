@@ -37,7 +37,7 @@ if (a.domain !== PRODUCTION_DOMAIN && !a.redact) throw new Error(`real v1 data g
 const redactKey = process.env.MIGRATE_REDACT_KEY;
 if (a.redact && (redactKey ?? "").length < 32) throw new Error("--redact needs MIGRATE_REDACT_KEY (at least 32 characters, for example: openssl rand -hex 32)");
 if (a["names-only"] && a["test-address"]) throw new Error("--test-address makes no sense with --names-only");
-// Staging holds the redacted names (user-N), reserved by its own import; real v1 names never go there.
+// Staging holds the redacted stand-in names (u-...), reserved by its own import; real v1 names never go there.
 if (a["names-only"] && a.domain !== PRODUCTION_DOMAIN) throw new Error(`--names-only is for ${PRODUCTION_DOMAIN}: a staging import reserves its own redacted names`);
 
 const mapping = checkMapping(JSON.parse((await import("node:fs")).readFileSync(a.mapping, "utf8")));

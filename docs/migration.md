@@ -73,7 +73,7 @@ sqlite3 v1-copy.sqlite "SELECT COUNT(*) FROM (<the addresses query>)"     # equa
 
 The CLI refuses real data for any domain but `shellmail.ai` (a non-redacted build for staging fails) and refuses `--redact` for `shellmail.ai`.
 
-Reserved names first, for production only (before anything else, so no one can take a v1 name in v2 meanwhile; runbook A8). Staging never gets real v1 names: its redacted import reserves the `user-N` names it creates, and the CLI refuses `--names-only` for any domain but `shellmail.ai`:
+Reserved names first, for production only (before anything else, so no one can take a v1 name in v2 meanwhile; runbook A8). Staging never gets real v1 names: its redacted import reserves the keyed stand-in names (`u-…`) it creates, and the CLI refuses `--names-only` for any domain but `shellmail.ai`:
 
 ```bash
 node --experimental-strip-types --no-warnings ~/shellmail-v2/scripts/migrate-v1.mjs \

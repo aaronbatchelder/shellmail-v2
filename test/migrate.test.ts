@@ -342,3 +342,65 @@ describe("checkMapping", () => {
     expect(checkMapping({ token_format: "plaintext", queries: { addresses: "SELECT 1" } }).token_format).toBe("plaintext");
   });
 });
+
+describe("review 7", () => {
+  const one = (extra: { mail?: typeof mail; sent?: typeof sent; addresses?: typeof addresses; webhooks?: typeof webhooks } = {}, o: { redact?: boolean } = {}) =>
+    buildImport(
+      { addresses: extra.addresses ?? [addresses[1]!], mail: extra.mail ?? [], sent: extra.sent ?? [], webhooks: extra.webhooks ?? [] },
+      { token_format: "plaintext" },
+      { domain: "shellmail.test", now: NOW, redact: o.redact, redactKey: o.redact ? REDACT_KEY : undefined },
+    );
+  const bytes = (s: Stmt) => new TextEncoder().encode(render(s)).byteLength;
+
+  it("keeps a large text-and-HTML body, and a large sent mail, under 100 KB per statement, and whole", async () => {
+    const cjk = "漢".repeat(30_000); // 90 KB of UTF-8
+    const html = `<p>${"字".repeat(30_000)}</p>`;
+    const { statements } = await one({
+      mail: [{ ...mail[0]!, id: "big", address: "beta@shellmail.ai", body_text: cjk, body_html: html, received_at: NOW }],
+      sent: [{ ...sent[0]!, body_text: cjk, body_html: html }],
+    });
+    for (const s of statements) expect(bytes(s), s.sql.slice(0, 60)).toBeLessThan(100_000);
+    for (const s of statements) await env.DB.prepare(render(s)).run();
+    expect(await env.DB.prepare("SELECT body_text = ? AS t, body_html = ? AS h FROM v1_bodies").bind(cjk, html).first()).toEqual({ t: 1, h: 1 });
+    expect(await env.DB.prepare("SELECT body_text = ? AS t, body_html = ? AS h FROM sent_messages").bind(cjk, html).first()).toEqual({ t: 1, h: 1 });
+    // A second run appends nothing.
+    for (const s of statements) await env.DB.prepare(render(s)).run();
+    expect(await env.DB.prepare("SELECT length(body_html) AS n FROM sent_messages").first<number>("n")).toBe(Array.from(html).length);
+    // A null HTML part stays null.
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM v1_bodies WHERE body_html IS NULL").first<number>("n")).toBe(0);
+  });
+
+  it("keeps a missing HTML part null", async () => {
+    await apply((await one({ mail: [{ ...mail[0]!, address: "beta@shellmail.ai", body_html: null, received_at: NOW }], sent: [{ ...sent[0]!, body_html: null }] })).statements);
+    expect(await env.DB.prepare("SELECT body_html FROM v1_bodies").first()).toEqual({ body_html: null });
+    expect(await env.DB.prepare("SELECT body_html FROM sent_messages").first()).toEqual({ body_html: null });
+  });
+
+  it("skips an address with no @ instead of cutting its last character", async () => {
+    const { report } = await one({ addresses: [{ ...addresses[1]!, address: "alice" }] });
+    expect(report.addresses).toBe(0);
+    expect(report.skipped.address_unsupported).toBe(1);
+  });
+
+  it("names tokens after the v2 address even when v1's domain differs, so the rollback export finds them", async () => {
+    await apply((await one({ addresses: addresses.slice(0, 3) })).statements);
+    const { EXPORT_QUERIES, v1TokenPairs } = await import("../scripts/lib/export-back");
+    const addrs = (await env.DB.prepare(EXPORT_QUERIES.v1_addresses).all<{ address: string }>()).results.map((r) => r.address);
+    const states = (await env.DB.prepare(EXPORT_QUERIES.v1_tokens).bind(await v1TokenPairs(addrs)).all<{ profile: string | null }>()).results;
+    expect(states.map((t) => t.profile)).toEqual(["full", "full", "full"]);
+  });
+
+  it("gives each redacted address, owner and webhook the same stand-in whatever the row order or other rows", async () => {
+    const hooks = [{ address: "beta@shellmail.ai", url: "https://hooks.example.com/beta", secret: "s" }];
+    const names = async (rows: typeof addresses) => {
+      const { statements } = await one({ addresses: rows, webhooks: hooks }, { redact: true });
+      const sql = statements.map(render).join("\n");
+      return { inboxes: sql.match(/u-[a-z2-7]{12}@shellmail\.test/g)!.sort(), owners: [...new Set(sql.match(/o-[a-z2-7]{12}@example\.invalid/g))].sort(), hook: sql.match(/https:\/\/h-[a-z2-7]{12}\.example\.com\/hook/g) };
+    };
+    const all = await names(addresses.slice(0, 3));
+    const fewer = await names([addresses[2]!, addresses[1]!]);
+    expect(fewer.hook).toEqual(all.hook);
+    expect(all.inboxes).toEqual(expect.arrayContaining(fewer.inboxes));
+    expect(all.owners).toEqual(expect.arrayContaining(fewer.owners));
+  });
+});

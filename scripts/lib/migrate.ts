@@ -69,6 +69,17 @@ const redactCode = (code: string) => code.replace(/\d/g, "0").replace(/\p{L}/gu,
 const noNul = <T extends object>(row: T): T =>
   Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === "string" ? v.replace(/\0/g, "") : v])) as T;
 
+// Statements that append `parts` to `column` of the row whose `key` is `id`, one piece each. Each piece applies
+// only while the stored text has exactly the length before it (`length` to start), so a second run appends nothing.
+function appends(table: string, key: string, id: string, column: string, parts: string[], length: number): Stmt[] {
+  const out: Stmt[] = [];
+  for (const part of parts) {
+    out.push(stmt(`UPDATE ${table} SET ${column} = ${column} || ? WHERE ${key} = ? AND length(${column}) = ?`, part, id, length));
+    length += Array.from(part).length;
+  }
+  return out;
+}
+
 const batches = <T>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / PRECHECK_BATCH) }, (_, i) => xs.slice(i * PRECHECK_BATCH, (i + 1) * PRECHECK_BATCH));
 
 export async function buildImport(
@@ -88,7 +99,7 @@ export async function buildImport(
   const note = (why: string) => (report.notes[why] = (report.notes[why] ?? 0) + 1);
   const owners = new Map<string, string>(); // v1 recovery email -> v2 owner email
   const inboxes = new Map<string, string>(); // v1 address -> inbox id
-  const v2Addresses = new Map<string, string>(); // v1 address -> its v2 address (user-N when redacted)
+  const v2Addresses = new Map<string, string>(); // v1 address -> its v2 address (a keyed stand-in when redacted)
   const names = new Set<string>();
   const ours = { addresses: [] as string[], inboxIds: [] as string[], unverified: [] as { email: string; ownerId: string }[] };
   const mailCutoff = new Date(Date.parse(opts.now) - (opts.mailDays ?? V1_MESSAGE_TTL_DAYS) * 86_400_000).toISOString();
@@ -99,14 +110,18 @@ export async function buildImport(
     report.reserved_names++;
   };
 
-  for (const [n, a] of input.addresses.entries()) {
+  for (const a of input.addresses) {
     const v1Address = a.address.trim().toLowerCase();
-    const local = v1Address.slice(0, v1Address.lastIndexOf("@"));
+    const at = v1Address.lastIndexOf("@");
+    const local = v1Address.slice(0, at);
     const recovery = a.recovery_email.trim().toLowerCase();
-    if (!LOCAL.test(local)) { skip("address_unsupported"); continue; }
+    if (at < 1 || !LOCAL.test(local)) { skip("address_unsupported"); continue; }
     // Every v1 name is held, migrated or not, so no one else can take it in v2.
     const redact = opts.redact && !a.synthetic;
-    reserve(redact ? `user-${n + 1}` : local, "v1_live");
+    // Redacted: a keyed stand-in, not the row's position, so a delta run names every address as the first did
+    // whatever v1 added, removed or reordered meanwhile.
+    const name = redact ? await hashed("u", local) : local;
+    reserve(name, "v1_live");
     if (opts.namesOnly) continue;
     const emailProblem = ownerEmailProblem(recovery, { DOMAIN: opts.domain, TRY_DOMAIN: opts.tryDomain, RESERVED_EMAIL_DOMAINS: opts.reservedEmailDomains });
     if (emailProblem === "invalid") { skip("recovery_email_invalid"); continue; }
@@ -115,9 +130,9 @@ export async function buildImport(
     if (!TOKEN_FORMS[mapping.token_format].test(a.token)) { skip("token_unrecognized"); continue; }
     if (inboxes.has(v1Address)) { skip("address_duplicate"); continue; }
 
-    if (!owners.has(recovery)) owners.set(recovery, redact ? `owner-${owners.size + 1}@example.invalid` : recovery);
+    if (!owners.has(recovery)) owners.set(recovery, redact ? `${await hashed("o", recovery)}@example.invalid` : recovery);
     const email = owners.get(recovery)!;
-    const address = `${redact ? `user-${n + 1}` : local}@${opts.domain}`;
+    const address = `${name}@${opts.domain}`;
     const plan = a.plan && PLAN_QUOTAS[a.plan] !== undefined ? a.plan : "free";
     if (plan !== a.plan) skip("plan_unknown_used_free");
     const created = isoOf(a.created_at) ?? opts.now;
@@ -127,10 +142,10 @@ export async function buildImport(
     const tokenHash = redact ? await sha256Hex(`sm_${randomString(32)}`) : mapping.token_format === "plaintext" ? await sha256Hex(a.token) : a.token;
     const ownerId = await stableId("own", email);
     // Named after the v2 address: the rollback export (scripts/lib/export-back.ts, v1TokenPairs) finds each
-    // token from its inbox's address. In production that is v1's address; redacted, user-N's, so no id
+    // token from its inbox's address. In production that is v1's address; redacted, the stand-in's, so no id
     // can be matched against a real address either.
-    const tokenId = await stableId("tok", redact ? address : v1Address);
-    const inboxId = await stableId("ibx", redact ? address : v1Address);
+    const tokenId = await stableId("tok", address);
+    const inboxId = await stableId("ibx", address);
     inboxes.set(v1Address, inboxId);
     v2Addresses.set(v1Address, address);
     ours.addresses.push(address);
@@ -239,20 +254,14 @@ export async function buildImport(
       const link = host && (opts.redact ? `https://${host}/redacted` : m.otp_link);
       if (link) out.push(stmt("INSERT OR IGNORE INTO extractions (id, message_id, kind, value, host, rank) SELECT ?, m.id, 'link', ?, ?, 1 FROM messages m WHERE m.id = ?", await stableId("ex", `${v1Id}:link`), link, host, id));
     }
-    // Bodies longer than one statement allows are appended piece by piece. Each piece applies only while the
-    // stored text has exactly the length before it, so a second run appends nothing.
+    // Bodies longer than one statement allows are appended piece by piece (appends). The insert carries at most
+    // one piece: the text's first; the HTML starts empty and is appended whole.
     const bodyText = opts.redact ? blank(m.body_text) : m.body_text;
     const text = chunks(bodyText ?? "");
     const html = chunks((opts.redact ? blank(m.body_html) : m.body_html) ?? "");
-    out.push(stmt("INSERT OR IGNORE INTO v1_bodies (message_id, v1_id, body_text, body_html) SELECT m.id, ?, ?, ? FROM messages m WHERE m.id = ?", v1Id, m.body_text === null ? null : text[0]!, m.body_html === null ? null : html[0]!, id));
-    for (const [column, parts, present] of [["body_text", text, m.body_text !== null], ["body_html", html, m.body_html !== null]] as const) {
-      if (!present) continue;
-      let length = Array.from(parts[0]!).length;
-      for (const part of parts.slice(1)) {
-        out.push(stmt(`UPDATE v1_bodies SET ${column} = ${column} || ? WHERE message_id = ? AND length(${column}) = ?`, part, id, length));
-        length += Array.from(part).length;
-      }
-    }
+    out.push(stmt("INSERT OR IGNORE INTO v1_bodies (message_id, v1_id, body_text, body_html) SELECT m.id, ?, ?, ? FROM messages m WHERE m.id = ?", v1Id, m.body_text === null ? null : text[0]!, m.body_html === null ? null : "", id));
+    if (m.body_text !== null) out.push(...appends("v1_bodies", "message_id", id, "body_text", text.slice(1), Array.from(text[0]!).length));
+    if (m.body_html !== null) out.push(...appends("v1_bodies", "message_id", id, "body_html", html, 0));
     // As inbound mail's (src/inbound/handler.ts): the subject and sender lower-cased here (SQLite's lower() is
     // ASCII only), then v1's body text, capped at SEARCH_TEXT_CHARS code points.
     const subject = opts.redact ? `Subject ${n + 1}` : m.subject;
@@ -300,19 +309,24 @@ export async function buildImport(
     if (!sentAt || sentAt < mailCutoff) { skip("sent_older_than_ttl"); continue; }
     const id = await stableId("snt", opts.redact ? await hashed("v1s", s.id) : s.id);
     const messageId = s.message_id ?? `<${id}@${opts.domain}>`;
+    // As v1_bodies: one piece per statement at most.
+    const text = chunks((opts.redact ? blank(s.body_text) : s.body_text) ?? "");
+    const html = chunks((opts.redact ? blank(s.body_html) : s.body_html) ?? "");
     out.push(
       stmt(
         "INSERT OR IGNORE INTO sent_messages (id, token_id, owner_id, inbox_id, to_address, subject, body_text, body_html, message_id_header, thread_id, status, created_at) " +
           `SELECT ?, i.assigned_token, i.owner_id, i.id, ?, ?, ?, ?, ?, ?, 'sent', ? ${LIVE} AND i.assigned_token IS NOT NULL`,
         id, opts.redact ? "recipient@example.invalid" : s.to_addr, opts.redact ? `Sent ${n + 1}` : s.subject ?? "",
-        opts.redact ? blank(s.body_text) : s.body_text, opts.redact ? blank(s.body_html) : s.body_html,
+        s.body_text === null ? null : text[0]!, s.body_html === null ? null : "",
         opts.redact ? (await redactId(messageId))! : messageId, await threadIdOf({ messageId: opts.redact ? await redactId(messageId) : messageId }, id), sentAt, inboxId,
       ),
     );
+    if (s.body_text !== null) out.push(...appends("sent_messages", "id", id, "body_text", text.slice(1), Array.from(text[0]!).length));
+    if (s.body_html !== null) out.push(...appends("sent_messages", "id", id, "body_html", html, 0));
     report.sent++;
   }
 
-  for (const [n, w] of (input.webhooks ?? []).entries()) {
+  for (const w of input.webhooks ?? []) {
     const address = w.address.trim().toLowerCase();
     const inboxId = inboxes.get(address);
     if (!inboxId) { skip("webhook_without_address"); continue; }
@@ -327,7 +341,7 @@ export async function buildImport(
           "WHERE i.id = ? AND i.deleted_at IS NULL AND t.revoked_at IS NULL " +
           "AND NOT EXISTS (SELECT 1 FROM v1_deletions d WHERE d.kind = 'webhook' AND d.ref = i.address) " +
           "ON CONFLICT(id) DO UPDATE SET url = excluded.url, secret = excluded.secret WHERE webhooks.v2_changed_at IS NULL",
-        await stableId("whk", v2Address), opts.redact ? `https://hook-${n + 1}.example.com/hook` : w.url,
+        await stableId("whk", v2Address), opts.redact ? `https://${await hashed("h", v2Address)}.example.com/hook` : w.url,
         opts.redact || !w.secret ? `whsec_${randomString(32)}` : w.secret, opts.now, inboxId,
       ),
     );

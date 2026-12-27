@@ -79,7 +79,7 @@ test("a redacted build needs MIGRATE_REDACT_KEY", () => {
   assert.match(r.stderr, /MIGRATE_REDACT_KEY/);
 });
 
-test("--names-only is for production only: staging's names come from its redacted import (user-N)", () => {
+test("--names-only is for production only: staging's names come from its redacted import (u-...)", () => {
   const r = run("--domain", "v2test.shellmail.ai", "--redact", "--names-only");
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /--names-only is for shellmail\.ai/);
