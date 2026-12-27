@@ -64,7 +64,8 @@ export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Respons
         (async () => {
           const body = await res.clone().json<{ code: string | null; received_at: string }>();
           record(body.code ? "code" : "link", waited, fetchedAt - Date.parse(body.received_at));
-          if (ownerId === null) return;
+          // The canary is left out of the funnel.
+          if (ownerId === null || synthetic) return;
           const marked = await c.env.DB.prepare(MARK_FIRST_CODE).bind(new Date(fetchedAt).toISOString(), ownerId).run();
           if (marked.meta.changes === 1) track(c.env, "first_code", { client });
         })().catch(() => undefined),

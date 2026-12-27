@@ -256,14 +256,16 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       detail: { sender_site: senderSite(summary.senderDomain), sender_verified: summary.verified, flags: summary.flags },
     });
     const flags = summary.flags;
+    const synthetic = isSynthetic(env, ownerId);
     track(env, "email_received", {
       outcome: "stored",
       verified: summary.verified,
       unparsed: flags.includes("unparsed") || flags.includes("html_unparsed"),
       flagged: flags.includes("suspicious_content") || flags.includes("hidden_text_removed"),
-      synthetic: isSynthetic(env, ownerId),
+      synthetic,
     });
-    const forgery = forgeryReason(summary, inbox.for_domain);
+    // forgery_caught has no synthetic dimension: the canary's mail is left out here.
+    const forgery = synthetic ? null : forgeryReason(summary, inbox.for_domain);
     if (forgery) track(env, "forgery_caught", { reason: forgery });
   } catch (error) {
     track(env, "email_received", { outcome: error instanceof InboxBusy ? "deferred" : "store_failed", verified: false, unparsed: false, flagged: false, synthetic: isSynthetic(env, ownerId) });
