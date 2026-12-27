@@ -49,9 +49,11 @@ export async function sendMail(c: Context<AppEnv>) {
   const reply = original !== null;
 
   const to = (text(body.to, "to") ?? original?.from_address ?? null)?.trim().toLowerCase() ?? null;
-  if (!to || CONTROL.test(to) || !RECIPIENT.test(to)) throw bad("to", "must be one email address", 'Send {"to": "user@example.com", ...}.');
+  // domainOf checks the domain as a host name, which RECIPIENT alone does not (".x.com", "-a.com").
+  const toDomain = to ? domainOf(to) : null;
+  if (!to || !toDomain || CONTROL.test(to) || !RECIPIENT.test(to)) throw bad("to", "must be one email address", 'Send {"to": "user@example.com", ...}.');
   // Mail to this server's own domains would come straight back in: a loop, and a way round the quotas.
-  if ([c.env.DOMAIN, c.env.TRY_DOMAIN].some((d) => d && hostMatches(domainOf(to) ?? "", d.trim().toLowerCase()))) {
+  if ([c.env.DOMAIN, c.env.TRY_DOMAIN].some((d) => d && hostMatches(toDomain, d.trim().toLowerCase()))) {
     throw bad("to", "cannot be an address on this ShellMail server", "Send to an address elsewhere.");
   }
   const subject = text(body.subject, "subject") ?? (original ? `Re: ${(original.subject ?? "").replace(/^re:\s*/i, "")}` : null);
@@ -89,25 +91,33 @@ export async function sendMail(c: Context<AppEnv>) {
     }
     throw new ApiError(429, "send_capacity_reached", "This server has sent as much mail as it can for now.", "Try again in a few hours.");
   }
+  let providerId: string | null;
   try {
-    const { providerId } = await mailer.send({
+    ({ providerId } = await mailer.send({
       from: box.address,
       to,
       subject,
       text: bodyText,
       ...(bodyHtml !== null && { html: bodyHtml }),
       headers: { "Message-ID": messageId, ...(inReplyTo && { "In-Reply-To": inReplyTo }), ...(references && { References: references }) },
-    });
-    await c.env.DB.prepare("UPDATE sent_messages SET status = 'sent', provider_id = ? WHERE id = ?").bind(providerId, id).run();
+    }));
   } catch (error) {
-    // Still counted against the quota (see reserveSend), but not shown as sent.
-    await c.env.DB.prepare("UPDATE sent_messages SET status = 'failed' WHERE id = ?").bind(id).run();
+    // Still counted against the quota (see reserveSend), but not shown as sent. The provider's error is the
+    // one the caller gets, whatever happens to this update.
+    await c.env.DB.prepare("UPDATE sent_messages SET status = 'failed' WHERE id = ?").bind(id).run().catch(() => undefined);
     count("failed", reply);
     throw error;
   }
+  // The provider has the mail: it is sent, whether or not this is recorded. A failure here leaves the row
+  // pending (still counted); it is logged, not returned, so the caller doesn't send it again.
+  try {
+    await c.env.DB.prepare("UPDATE sent_messages SET status = 'sent', provider_id = ? WHERE id = ?").bind(providerId, id).run();
+  } catch (error) {
+    console.error("sent_update_failed", JSON.stringify({ id, error: error instanceof Error ? error.name : typeof error }));
+  }
   count("sent", reply);
   c.set("auditTarget", id);
-  c.set("auditDetail", { to_domain: domainOf(to), reply });
+  c.set("auditDetail", { to_domain: toDomain, reply });
   // 201, as in v1's openapi.json.
   return c.json({ ok: true, id, message_id: messageId }, 201);
 }

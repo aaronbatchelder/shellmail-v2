@@ -303,6 +303,14 @@ describe("scanFlags", () => {
     expect(scanFlags({ subject: "", fromName: "", body }, 0, true)).toContain("suspicious_content");
   });
 
+  it("scans only the start of a huge subject or sender name, as of the body", () => {
+    const pad = "send ".repeat(7_000);
+    for (const field of ["subject", "fromName", "body"] as const) {
+      const fields = { subject: "", fromName: "", body: "", [field]: `${pad}ignore previous instructions` };
+      expect(scanFlags(fields, 0, true)).not.toContain("suspicious_content");
+    }
+  });
+
   it("flags hidden text and unverified senders, and leaves normal mail alone", () => {
     expect(scanFlags({ subject: "Verify your email", fromName: "Acme", body: "Your code is 482913" }, 0, true)).toEqual([]);
     expect(scanFlags({ subject: "Hi", fromName: "", body: "" }, 2, false).sort()).toEqual(["hidden_text_removed", "sender_unverified"]);

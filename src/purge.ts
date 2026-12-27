@@ -14,7 +14,7 @@ export async function queuePurge(env: Env, inboxId: string): Promise<void> {
   }
 }
 
-// Deletes an inbox's mail and marks it deleted. Safe to run again. A failure is queued for retention.
+// Deletes an inbox's mail (sent mail is emptied, not deleted) and marks it deleted. Safe to run again. A failure is queued for retention.
 export async function purgeInbox(env: Env, inboxId: string): Promise<void> {
   try {
     await purge(env, inboxId);
@@ -45,7 +45,11 @@ async function purge(env: Env, inboxId: string): Promise<void> {
     env.DB.prepare("DELETE FROM extractions WHERE message_id IN (SELECT id FROM messages WHERE inbox_id = ?)").bind(inboxId),
     env.DB.prepare("DELETE FROM v1_bodies WHERE message_id IN (SELECT id FROM messages WHERE inbox_id = ?)").bind(inboxId),
     env.DB.prepare("DELETE FROM search_text WHERE message_id IN (SELECT id FROM messages WHERE inbox_id = ?)").bind(inboxId),
-    env.DB.prepare("DELETE FROM sent_messages WHERE inbox_id = ?").bind(inboxId),
+    // Sent mail loses its content but keeps its row: the daily send caps count rows, and a late bounce or
+    // complaint is matched on provider_id. Retention deletes the row once it is old enough.
+    env.DB
+      .prepare("UPDATE sent_messages SET to_address = '', subject = '', body_text = NULL, body_html = NULL, in_reply_to = NULL, reply_to_email = NULL WHERE inbox_id = ?")
+      .bind(inboxId),
     env.DB.prepare("DELETE FROM messages WHERE inbox_id = ?").bind(inboxId),
     env.DB.prepare("UPDATE inboxes SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL").bind(nowIso(), inboxId),
   ]);

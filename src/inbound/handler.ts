@@ -88,13 +88,9 @@ const errorName = (error: unknown) => (error instanceof Error ? error.name : typ
 
 const storable = <T extends { url: string }>(links: T[]) => links.filter((l) => l.url.length <= MAX_URL_CHARS).slice(0, MAX_LINKS);
 
-// The rank a link set aside as another domain's would have had on its own domain's mail, asked of the extractor
-// itself: above 0 only for a verification-like link that is not boilerplate. Ranked first, so that footer links
-// cannot push it past the storage limit.
-const rankIgnored = (links: LinkResult["ignored"]) =>
-  links
-    .map((l) => ({ ...l, rank: l.reason === "other_domain" ? (extractLinks([l.url], "", l.host).kept[0]?.rank ?? 0) : 0 }))
-    .sort((a, b) => b.rank - a.rank);
+// Ignored links come with the rank they would have had on their own domain's mail, from the URL, its label
+// and the words before it. Ranked first, so that footer links cannot push one past the storage limit.
+const rankIgnored = (links: LinkResult["ignored"]) => [...links].sort((a, b) => b.rank - a.rank);
 
 // What we store when the message can't be processed: nothing taken from it.
 const unparsed = (): Summary => ({
@@ -116,7 +112,9 @@ const unparsed = (): Summary => ({
 const SEARCH_TEXT_CHARS = 20_000;
 // Lower-cased here, not by SQLite (whose lower() knows only ASCII), and cut by code point so no character is
 // split. The v1 search lower-cases its query the same way.
-const searchable = (text: string) => Array.from(text.toLowerCase()).slice(0, SEARCH_TEXT_CHARS).join("");
+// Cut first (to twice as many code units, so at least SEARCH_TEXT_CHARS code points remain), so a 10 MB body
+// is never split into an array of characters.
+const searchable = (text: string) => Array.from(truncate(text, SEARCH_TEXT_CHARS * 2 + 16)!.toLowerCase()).slice(0, SEARCH_TEXT_CHARS).join("");
 
 async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, forDomain: string | null, env: Env): Promise<Summary> {
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
@@ -326,14 +324,16 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
       detail: { sender_site: senderSite(summary.senderDomain), sender_verified: summary.verified, flags: summary.flags },
     });
     const flags = summary.flags;
+    const synthetic = isSynthetic(env, ownerId);
     track(env, "email_received", {
       outcome: "stored",
       verified: summary.verified,
       unparsed: flags.includes("unparsed") || flags.includes("html_unparsed"),
       flagged: flags.includes("suspicious_content") || flags.includes("hidden_text_removed"),
-      synthetic: isSynthetic(env, ownerId),
+      synthetic,
     });
-    const forgery = forgeryReason(summary, inbox.for_domain);
+    // forgery_caught has no synthetic dimension: the canary's mail is left out here.
+    const forgery = synthetic ? null : forgeryReason(summary, inbox.for_domain);
     if (forgery) track(env, "forgery_caught", { reason: forgery });
   } catch (error) {
     track(env, "email_received", { outcome: error instanceof InboxBusy ? "deferred" : "store_failed", verified: false, unparsed: false, flagged: false, synthetic: isSynthetic(env, ownerId) });

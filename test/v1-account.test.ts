@@ -64,6 +64,17 @@ describe("POST /api/recover", () => {
     expect((await sendAs(freshB)).json.code).toBe("send_suspended");
   });
 
+  it("carries the old token's sends to the replacement: its daily quota and later bounces", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    const sendAs = (t: string) => v1("POST", "/api/mail/send", t, { to: "user@example.com", subject: "s", body_text: "b" });
+    for (let i = 0; i < 3; i++) expect((await sendAs(a.token)).status).toBe(201);
+    await recover(a.address, "owner@example.com");
+    const fresh = tokenIn(memoryOutbox.at(-1)!.text)!;
+    expect((await v1("GET", "/api/auth/status", fresh)).json.sent_today).toBe(3);
+    const freshId = (await env.DB.prepare("SELECT id FROM tokens WHERE revoked_at IS NULL").first<string>("id"))!;
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM sent_messages WHERE token_id = ?").bind(freshId).first<number>("n")).toBe(3);
+  });
+
   it("keeps only the newest pending replacement", async () => {
     const a = await migratedAccount({ email: "owner@example.com" });
     await recover(a.address, "owner@example.com");
@@ -157,6 +168,24 @@ describe("DELETE /api/addresses/me", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first<{ n: number }>())!.n).toBe(0);
     expect((await env.MAIL.list()).objects).toEqual([]);
     expect((await env.DB.prepare("SELECT kind, ref FROM v1_deletions").all()).results).toEqual([{ kind: "address", ref: a.address }]);
+    expect((await mailTo(a.address)).rejected).not.toBeNull();
+  });
+
+  // The token is revoked first, so the caller can't retry: the address must already have stopped taking mail.
+  it("ends the address with the token, even if the purge's own first statement fails", async () => {
+    const a = await migratedAccount();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const purgeExpire = "UPDATE inboxes SET expires_at = ?1 WHERE id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)";
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+      const st = prepare(sql);
+      if (sql !== purgeExpire) return st;
+      const bind = st.bind.bind(st);
+      st.bind = (...args: unknown[]) => Object.assign(bind(...args), { run: () => Promise.reject(new Error("d1 down")) });
+      return st;
+    });
+    expect((await v1("DELETE", "/api/addresses/me", a.token)).status).toBe(500);
+    vi.restoreAllMocks();
     expect((await mailTo(a.address)).rejected).not.toBeNull();
   });
 });

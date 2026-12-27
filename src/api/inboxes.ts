@@ -67,8 +67,12 @@ function parseSite(value: unknown): string {
   return site;
 }
 
-// Inserts the inbox under a fresh random address. The cap is checked in the same statement as the
-// insert, so parallel requests cannot all slip under it.
+// An agent added to an existing account by a sign-in link (src/api/go.ts) holds at most this many live
+// inboxes until its owner confirms it from the notice, or for 24 hours.
+const PROBATION_INBOXES = 3;
+
+// Inserts the inbox under a fresh random address. The caps (the owner's, and a probated token's) are checked
+// in the same statement as the insert, so parallel requests cannot all slip under them.
 async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<InboxRow, "address">): Promise<InboxRow> {
   for (let attempt = 0; attempt < ADDRESS_ATTEMPTS; attempt++) {
     // Base32 (a-z, 2-7): never contains '+'.
@@ -77,11 +81,15 @@ async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<Inbo
       const res = await c.env.DB
         .prepare(
           "INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, keep, expires_at, created_at) " +
-            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?9",
+            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?9 " +
+            "AND (NOT EXISTS (SELECT 1 FROM tokens WHERE id = ?3 AND probation_until > ?8) " +
+            "OR (SELECT COUNT(*) FROM inboxes WHERE (created_by_token = ?3 OR assigned_token = ?3) AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?10)",
         )
-        .bind(row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at, MAX_ACTIVE_INBOXES_PER_OWNER)
+        .bind(row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at, MAX_ACTIVE_INBOXES_PER_OWNER, PROBATION_INBOXES)
         .run();
       if (!res.meta.changes) {
+        await checkProbation(c, tokenId); // which cap it was
+
         throw new ApiError(429, "too_many_inboxes", `This owner already has ${MAX_ACTIVE_INBOXES_PER_OWNER} active inboxes.`, "Delete inboxes you no longer need, or wait for them to expire.");
       }
       return row;
@@ -92,10 +100,6 @@ async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<Inbo
   }
   throw new ApiError(503, "address_unavailable", "Could not allocate an address.", "Try again.");
 }
-
-// An agent added to an existing account by a sign-in link (src/api/go.ts) holds at most this many live
-// inboxes until its owner confirms it from the notice, or for 24 hours.
-const PROBATION_INBOXES = 3;
 
 async function checkProbation(c: Context<AppEnv>, tokenId: string): Promise<void> {
   const now = nowIso();
@@ -144,7 +148,6 @@ export async function createInbox(c: Context<AppEnv>) {
   }
 
   await checkRate(c.env.DB, `inbox:${p.tokenId}`, 60, HOUR);
-  await checkProbation(c, p.tokenId);
   const row = await insertInbox(c, p.tokenId, {
     id: newId("ibx"),
     owner_id: p.ownerId,
@@ -154,10 +157,11 @@ export async function createInbox(c: Context<AppEnv>) {
     created_at: nowIso(),
   });
   const client = clientOf(c.req.header(CLIENT_HEADER));
-  track(c.env, "inbox_created", { anchored: forDomain !== null, keep, synthetic: isSynthetic(c.env, p.ownerId), client });
+  const synthetic = isSynthetic(c.env, p.ownerId);
+  track(c.env, "inbox_created", { anchored: forDomain !== null, keep, synthetic, client });
   // The owner's first inbox ever: the request that sets the mark counts it, so concurrent ones count it once.
-  // After the response.
-  if (metricsEnabled(c.env)) c.executionCtx.waitUntil(
+  // After the response. The canary is left out of the funnel.
+  if (metricsEnabled(c.env) && !synthetic) c.executionCtx.waitUntil(
     c.env.DB.prepare("UPDATE owners SET first_inbox_at = ? WHERE id = ? AND first_inbox_at IS NULL")
       .bind(row.created_at, p.ownerId)
       .run()

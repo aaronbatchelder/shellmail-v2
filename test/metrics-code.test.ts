@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Env } from "../src/env";
 import { call, deliver, deliverRaw, pass, signup, unparsable } from "./helpers";
 import { callWith, captureMetrics } from "./metrics-helpers";
 
@@ -68,6 +69,17 @@ describe("wait_for_code metrics", () => {
 });
 
 describe("first_code", () => {
+  it("is not counted for the canary", async () => {
+    const { token, inbox } = await setup();
+    await codeMail(inbox.address);
+    const owner = (await env.DB.prepare("SELECT owner_id FROM inboxes WHERE id = ?").bind(inbox.inbox_id).first<{ owner_id: string }>())!.owner_id;
+    const m = captureMetrics();
+    const r = await callWith("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token, env: { ...env, CANARY_OWNER_ID: owner } as Env });
+    expect(r.status).toBe(200);
+    expect(codeEvents(m).map((e) => e.dims[3])).toEqual(["true"]);
+    expect(m.of("first_code")).toEqual([]);
+  });
+
   it("is counted once per owner even after the audit log is pruned, and once under concurrency", async () => {
     const { token, inbox } = await setup();
     await codeMail(inbox.address);

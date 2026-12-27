@@ -65,7 +65,8 @@ export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Respons
         (async () => {
           const body = await res.clone().json<{ code: string | null; received_at: string }>();
           record(body.code ? "code" : "link", waited, fetchedAt - Date.parse(body.received_at));
-          if (ownerId === null) return;
+          // The canary is left out of the funnel.
+          if (ownerId === null || synthetic) return;
           // A demo code is the first run working, not a first real code: that is counted once the owner is verified.
           if (p.kind === "agent" && p.tier !== "verified") return funnel(c.env, "demo_code_returned", c.req.header(CLIENT_HEADER) ?? null);
           const marked = await c.env.DB.prepare(MARK_FIRST_CODE).bind(new Date(fetchedAt).toISOString(), ownerId).run();
