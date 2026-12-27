@@ -20,7 +20,7 @@ export interface Env {
   // Turnstile on the /go approval pages. Both are needed; see docs/deploy.md for running without them.
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET?: string;
-  // Worker secret keying the IP rate-limit buckets (HMAC). Optional only for local dev: hosted must set it.
+  // Worker secret keying the IP and per-email rate-limit buckets (HMAC). Optional only for local dev: hosted must set it.
   RATE_KEY_SECRET?: string;
   MAILER_MODE: "resend" | "memory";
   RESEND_API_KEY?: string;
