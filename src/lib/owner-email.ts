@@ -5,9 +5,9 @@ import { hostMatches, isValidHost } from "./domains.ts";
 
 // ASCII only: a mail system may fold Unicode look-alikes (fullwidth letters, long s, soft hyphen, zero-width
 // space, the ideographic full stop) into another domain, ours included, after this check has passed.
-// The local part is RFC 5322 atext and dots, apostrophes allowed (o'brien@), without '%' (old source routing).
+// The local part is RFC 5322 atext and dots, apostrophes allowed (o'brien@), without '%' or '!' (old source routing and UUCP bang paths).
 // No comments, quotes, brackets or address literals anywhere.
-const LOCAL_RE = /^[a-z0-9!#$&'*+\-./=?^_`{|}~]{1,64}$/;
+const LOCAL_RE = /^[a-z0-9#$&'*+\-./=?^_`{|}~]{1,64}$/;
 
 // Special-use and private TLDs (RFC 2606, 6761, 6762, 7686; ICANN's .internal) and .arpa: no public mailbox.
 export const RESERVED_TLDS = ["invalid", "test", "example", "localhost", "local", "onion", "internal", "arpa"];
