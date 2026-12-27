@@ -56,11 +56,13 @@ function guard(routeKey: string): MiddlewareHandler<AppEnv> {
   const rule = ROUTES[routeKey];
   const write = !routeKey.startsWith("GET ") && /^[A-Z]+ \/(api|v2)\//.test(routeKey);
   const middleware: MiddlewareHandler<AppEnv> = async (c, next) => {
-    // WRITES_FROZEN=on (src/env.ts): before anything is authenticated, audited or changed.
-    if (write && c.env.WRITES_FROZEN?.trim().toLowerCase() === "on") {
+    // WRITES_FROZEN=on (src/env.ts): before anything is authenticated, audited or changed. Reads still
+    // authenticate, without writing anything (no replacement takes over, no use is recorded).
+    const frozen = c.env.WRITES_FROZEN?.trim().toLowerCase() === "on";
+    if (write && frozen) {
       throw new ApiError(503, "writes_frozen", "This server is not taking changes right now.", "Try again later.");
     }
-    const principal = await authenticate(c.env.DB, c.req.header("Authorization"));
+    const principal = await authenticate(c.env.DB, c.req.header("Authorization"), { frozen });
     c.set("principal", principal);
     // A credential that matched nothing, by its prefix only: after cutover, a rise in "sm" means v1 tokens
     // that did not migrate (docs/cutover-runbook.md, D).

@@ -31,4 +31,22 @@ describe("WRITES_FROZEN", () => {
     expect((await call("GET", "/health", { env: frozen as never })).status).toBe(200);
     expect(await env.DB.prepare("SELECT read_at, (SELECT revoked_at FROM tokens WHERE id = ?) AS revoked FROM messages").bind(a.tokenId).first()).toEqual({ read_at: null, revoked: null });
   });
+
+  // A replacement's first use moves the address and revokes the v1 token: a write, whatever the method.
+  it("refuses a replacement token's first use, on reads too, and records no use of any token", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    await call("POST", "/api/recover", { body: { address: a.address, recovery_email: "owner@example.com" } });
+    const { memoryOutbox } = await import("../src/mailer");
+    const fresh = /\b(sm_[a-z2-7]{32})\b/.exec(memoryOutbox.at(-1)!.text)![1]!;
+    const r = await v1("GET", "/api/mail", fresh, undefined, frozen);
+    expect([r.status, r.json.code]).toEqual([503, "writes_frozen"]);
+    expect((await v1("GET", "/api/mail", a.token, undefined, frozen)).status).toBe(200);
+    const rows = (await env.DB.prepare("SELECT id, revoked_at, last_used_at, replaces_token_id IS NOT NULL AS pending FROM tokens ORDER BY pending").all()).results;
+    expect(rows).toEqual([
+      { id: a.tokenId, revoked_at: null, last_used_at: null, pending: 0 },
+      { id: expect.any(String), revoked_at: null, last_used_at: null, pending: 1 },
+    ]);
+    expect(await env.DB.prepare("SELECT assigned_token FROM inboxes").first<string>("assigned_token")).toBe(a.tokenId);
+  });
 });
+
