@@ -46,7 +46,7 @@ If `POST /v2/owners` gets an email that already belongs to an owner (including a
 
 A Full token calling v2 Reader endpoints gets the labelled view regardless of `reader_mode`; raw access stays on v1 paths.
 
-**Profile choice at setup:** `setup` asks "What will your agent use email for?" with three options: (1) verification codes and links (recommended, Sandbox), (2) reading emails (Reader), (3) reading and sending (Full). The first agent token gets the chosen profile; the answer is recorded (aggregate counts only) to learn which use cases people need. Until Reader ships (phase 3), option 2 explains it is coming and offers Sandbox or Full.
+**Profile choice at setup:** `setup` asks "What will your agent use email for?" with three options: (1) verification codes and links (recommended, Sandbox), (2) reading emails (Reader), (3) reading and sending (Full). The first agent token gets the chosen profile; the answer is stored on the owner's own record (never in logs or the audit log) and reported only as aggregate counts, to learn which use cases people need. Until Reader ships (phase 3), option 2 explains it is coming and offers Sandbox or Full.
 
 **Reader mode** is a per-token setting chosen by the owner: `labelled` (default) or `quarantine`. In `quarantine`, `read_email` returns metadata only and `ask_email` exists; in `labelled`, `ask_email` does not exist.
 
@@ -117,11 +117,13 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 6. Extract codes and links; keep links only on the sender's verified domain; record ignored items with a reason.
 7. Write the summary to D1. Requests read the summary, not the raw message.
 8. Reader inboxes: queue the monitor classification; it never blocks Sandbox.
-9. Fire webhooks (HMAC-signed, profile-filtered). `wait_for_code` and `wait_for_email` poll D1 once a second until the timeout.
+9. Fire webhooks (HMAC-signed, profile-filtered; phase 4). `wait_for_code` and `wait_for_email` poll D1 with backoff (1s, then 2s, then 3s; about 31 polls in 60s) until the timeout.
 
 **Forwarded mail:** mail from a registered forwarder is checked for the owner's own signature. The owner's added note is marked as owner instructions only when verified; the forwarded content is always untrusted. High-risk owner instructions can still require confirmation through a separate channel (Correspondent release).
 
-**Retention:** a daily cron deletes expired inboxes with their D1 rows and R2 objects. Bodies are kept for the inbox's lifetime unless the owner chooses discard-after-extraction.
+**Inbound limits** (per inbox, one indexed count per delivery): at 2,000 held messages, or 300 verified messages in the last hour, all further mail is deferred (temporary failure, the sender retries). An inbox with an expiry permanently rejects unverified mail once it holds 500 unverified messages (generic text). More than 100 unverified messages in an hour defers further unverified mail. Verified mail is never rejected permanently.
+
+**Retention:** an hourly cron deletes expired inboxes with their D1 rows and R2 objects. Bodies are kept for the inbox's lifetime unless the owner chooses discard-after-extraction.
 
 ## 9. API surface
 
@@ -135,7 +137,8 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 
 **v2 REST (owner key)**
 - `POST /v2/tokens` (profile, reader mode, optional persistent address to assign) · `PATCH /v2/tokens/{id}` · `DELETE /v2/tokens/{id}`
-- `GET /v2/audit` · `PUT /v2/settings` · `GET /v2/emails/{id}/raw`
+- `GET /v2/audit` · `PUT /v2/settings` · `GET /v2/emails/{id}/raw` · `GET /v2/owner/inboxes` · `DELETE /v2/owner/inboxes/{id}`
+- Revoking an agent token gives its `keep` inboxes a 7-day expiry, unless another live token still uses them.
 - `PUT /v2/webhooks` · `DELETE /v2/webhooks/{id}` · `POST /v2/forwarders`
 
 **v1-compatible:** v1's authenticated paths in `openapi.json` (mail, send, sent, search, threads, read/archive, delete, webhook, delete address), served by an adapter over Policy, for Full tokens only. Its unauthenticated paths change:
@@ -154,12 +157,16 @@ Every error returns `{error, message, next_step}`. Error text never includes ema
 | Code | When | Next step given to the agent |
 |---|---|---|
 | `ignored_other_domain` | A code or link came from a domain other than the anchored one | Names both domains; wait again or check the signup site |
+| `ignored_unverified` | Only unverified senders sent codes or links | Wait again; do not act on the ignored emails |
+| `timeout` (HTTP 504) | No usable code arrived before the wait ended | Wait again or resend from the site |
+| `mailer_unavailable` (HTTP 503) | The server cannot send owner codes (misconfigured) | Try later; operators set `RESEND_API_KEY` |
 | `timeout` | Nothing matched before the timeout | How long it waited, whether anything arrived, check the address used |
 | `inbox_expired` | Inbox expired or deleted | Expiry time; create a new inbox |
 | `not_in_profile` | Tool not allowed for this token | The profile that allows it; ask the owner |
 | `held` | The monitor held a high-risk request | Risk category only; tell the human in the final reply, do not email anyone |
 | `no_code_found` | Email arrived but no code could be extracted | Sender and subject; the owner can inspect the raw email |
-| `rate_limited` | Too many requests or inboxes | When to retry |
+| `rate_limited` | Too many requests | When to retry |
+| `too_many_inboxes` | The owner's live-inbox cap is reached | Delete an inbox or wait for one to expire |
 | `safety_unavailable` | Reader safety model unreachable | Fails closed: bodies withheld |
 | `gone` | v1 signup path after cutover | Upgrade command |
 

@@ -22,7 +22,7 @@ it("returns a JSON 404 with a next step", async () => {
   const r = await call("GET", "/nope");
   expect(r.status).toBe(404);
   expect(r.json.error).toBe("not_found");
-  expect(r.json.next_step).toBeTruthy();
+  expect(r.json.next_step).toBe("See the ShellMail v2 API docs.");
 });
 
 it("every registered route has a policy rule", () => {

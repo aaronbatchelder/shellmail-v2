@@ -176,3 +176,23 @@ describe("resend mailer", () => {
     expect(logged).not.toContain("123456");
   });
 });
+
+describe("missing Resend key", () => {
+  it.each([undefined, ""])("signup answers 503 without sending or storing a code (key %j)", async (key) => {
+    const logs = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetched = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetched);
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(
+      new Request("https://shellmail.test/v2/owners", { method: "POST", body: JSON.stringify({ email: "nokey@example.com" }) }),
+      { ...env, MAILER_MODE: "resend", RESEND_API_KEY: key },
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: "mailer_unavailable" });
+    expect(fetched).not.toHaveBeenCalled();
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes").first<{ n: number }>())!.n).toBe(0);
+    expect(logs.mock.calls).toEqual([["mailer_misconfigured"]]);
+  });
+});

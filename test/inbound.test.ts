@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_MESSAGE_BYTES } from "../src/inbound/handler";
-import { deliver, deliverRaw, pass, rawEmail, unparsable } from "./helpers";
+import { INBOX_COUNTS_SQL, MAX_INBOX_MESSAGES, MAX_MESSAGE_BYTES, MAX_UNVERIFIED_HELD, MAX_UNVERIFIED_PER_HOUR, MAX_VERIFIED_PER_HOUR } from "../src/inbound/handler";
+import { call, deliver, deliverRaw, pass, rawEmail, signup, unparsable } from "./helpers";
 
 async function makeInbox(opts: { forDomain?: string | null; expiresAt?: string | null; deletedAt?: string; settings?: object } = {}) {
   const address = `t${crypto.randomUUID().slice(0, 8)}@shellmail.test`;
@@ -95,7 +95,7 @@ describe("inbound pipeline", () => {
     const rows = (await env.DB.prepare("SELECT * FROM audit_log").all<any>()).results;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ owner_id: "own_i", token_id: null, action: "email.received", target: m.id, result: "ok" });
-    expect(JSON.parse(rows[0].detail_json)).toEqual({ sender_domain: "acme.com", sender_verified: true, flags: [] });
+    expect(JSON.parse(rows[0].detail_json)).toEqual({ sender_site: "acme.com", sender_verified: true, flags: [] });
     expect(logs.join("\n")).not.toMatch(/secret|482913/i);
   });
 
@@ -254,5 +254,119 @@ describe("inbound storage failures", () => {
     await env.DB.prepare("ALTER TABLE owners RENAME COLUMN settings_json TO gone").run();
     await expect(send(inbox.address)).rejects.toThrow();
     expect(await stored()).toEqual([]);
+  });
+});
+
+describe("per-inbox caps", () => {
+  // Rows only: what the caps count is who sent the messages held and when they arrived.
+  const fill = (inboxId: string, n: number, ageMs: number, verified = 0) =>
+    env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2) " +
+        "INSERT INTO messages (id, inbox_id, received_at, sender_verified) SELECT 'em_fill_' || ?1 || '_' || ?3 || '_' || ?4 || '_' || i, ?1, ?3, ?4 FROM n",
+    ).bind(inboxId, n, new Date(Date.now() - ageMs).toISOString(), verified).run();
+  const send = (to: string, auth?: string) =>
+    deliverRaw(to, rawEmail({ from: "a@acme.com", to, subject: "secret subject", text: "Your code is 482913", auth }));
+  const held = async (inboxId: string) =>
+    (await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE inbox_id = ?").bind(inboxId).first<{ n: number }>())!.n;
+  const HOURS = 3_600_000;
+
+  it("has the expected limits", () => {
+    expect([MAX_UNVERIFIED_HELD, MAX_UNVERIFIED_PER_HOUR, MAX_VERIFIED_PER_HOUR, MAX_INBOX_MESSAGES]).toEqual([500, 100, 300, 2000]);
+  });
+
+  it("defers the 101st unverified message in an hour, without rejecting or storing it", async () => {
+    const logs = captureLogs();
+    const inbox = await makeInbox();
+    await fill(inbox.id, MAX_UNVERIFIED_PER_HOUR - 1, 60_000);
+    expect((await send(inbox.address)).rejected).toBeNull();
+    const before = await stored();
+
+    await expect(send(inbox.address)).rejects.toThrow(/^inbound_transient_failure: InboxBusy$/);
+    expect(await held(inbox.id)).toBe(MAX_UNVERIFIED_PER_HOUR);
+    expect(await stored()).toEqual(before);
+    const text = logs.join("\n");
+    expect(text).toContain("email_deferred");
+    expect(text).not.toMatch(/email_rejected|email_store_failed|secret/);
+    expect(text).not.toContain(inbox.address.split("@")[0]);
+  });
+
+  it("counts neither verified mail nor unverified mail older than an hour", async () => {
+    const inbox = await makeInbox();
+    await fill(inbox.id, MAX_UNVERIFIED_PER_HOUR, 2 * HOURS);
+    await fill(inbox.id, MAX_UNVERIFIED_PER_HOUR, 60_000, 1);
+    expect((await send(inbox.address)).rejected).toBeNull();
+  });
+
+  it("never lets a flood of unverified mail block the real code", async () => {
+    const { agent_token } = await signup();
+    const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: { for: "acme.com" } })).json;
+    await fill(inbox.inbox_id, MAX_UNVERIFIED_PER_HOUR, 60_000);
+    expect((await send(inbox.address, pass("acme.com"))).rejected).toBeNull();
+    const r = await call("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token: agent_token });
+    expect([r.status, r.json.code]).toEqual([200, "482913"]);
+  });
+
+  it("permanently rejects unverified mail once an expiring inbox holds too much of it", async () => {
+    const logs = captureLogs();
+    const inbox = await makeInbox();
+    await fill(inbox.id, MAX_UNVERIFIED_HELD - 1, 2 * HOURS);
+    await fill(inbox.id, 10, 2 * HOURS, 1); // verified mail does not count towards it
+    expect((await send(inbox.address)).rejected).toBeNull();
+    const before = await stored();
+
+    expect((await send(inbox.address)).rejected).toBe("Address not accepted");
+    expect(await held(inbox.id)).toBe(MAX_UNVERIFIED_HELD + 10);
+    expect(await stored()).toEqual(before);
+    expect(logs.join("\n")).toContain("inbox_full");
+    expect(logs.join("\n")).not.toContain("secret");
+  });
+
+  it("still accepts the real code when an inbox is full of unverified mail", async () => {
+    const { agent_token } = await signup();
+    const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: { for: "acme.com" } })).json;
+    await fill(inbox.inbox_id, MAX_UNVERIFIED_HELD, 2 * HOURS);
+    expect((await send(inbox.address, pass("acme.com"))).rejected).toBeNull();
+    const r = await call("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token: agent_token });
+    expect([r.status, r.json.code]).toEqual([200, "482913"]);
+  });
+
+  it("has no unverified total on a keep inbox", async () => {
+    const inbox = await makeInbox({ expiresAt: null });
+    await fill(inbox.id, MAX_UNVERIFIED_HELD, 2 * HOURS);
+    expect((await send(inbox.address)).rejected).toBeNull();
+    expect(await held(inbox.id)).toBe(MAX_UNVERIFIED_HELD + 1);
+  });
+
+  const busy = /^inbound_transient_failure: InboxBusy$/;
+  const kinds = [["verified", pass("acme.com")], ["unverified", undefined]] as const;
+
+  it("defers all mail after too much verified mail in an hour", async () => {
+    const inbox = await makeInbox();
+    captureLogs();
+    await fill(inbox.id, MAX_VERIFIED_PER_HOUR, 2 * HOURS, 1); // older: not in the hour
+    await fill(inbox.id, MAX_VERIFIED_PER_HOUR - 1, 60_000, 1);
+    expect((await send(inbox.address, pass("acme.com"))).rejected).toBeNull();
+    for (const [kind, auth] of kinds) await expect(send(inbox.address, auth), kind).rejects.toThrow(busy);
+    expect(await held(inbox.id)).toBe(2 * MAX_VERIFIED_PER_HOUR);
+  });
+
+  it.each([
+    ["expiring", undefined],
+    ["keep", null],
+  ])("defers, never rejects, all mail for an %s inbox at the ceiling", async (_name, expiresAt) => {
+    const logs = captureLogs();
+    const inbox = await makeInbox({ expiresAt });
+    // Over the unverified total too, which alone would reject for good.
+    await fill(inbox.id, MAX_UNVERIFIED_HELD, 2 * HOURS);
+    await fill(inbox.id, MAX_INBOX_MESSAGES - MAX_UNVERIFIED_HELD, 2 * HOURS, 1);
+    for (const [kind, auth] of kinds) await expect(send(inbox.address, auth), kind).rejects.toThrow(busy);
+    expect(await held(inbox.id)).toBe(MAX_INBOX_MESSAGES);
+    expect(await stored()).toEqual([]);
+    expect(logs.join("\n")).not.toContain("email_rejected");
+  });
+
+  it("takes every count from the index alone", async () => {
+    const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${INBOX_COUNTS_SQL}`).bind("t", "i").all<{ detail: string }>();
+    expect(results.map((r) => r.detail)).toEqual(["SEARCH messages USING COVERING INDEX idx_messages_inbox_sender (inbox_id=?)"]);
   });
 });

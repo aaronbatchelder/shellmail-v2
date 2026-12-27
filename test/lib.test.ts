@@ -1,9 +1,11 @@
 // test/lib.test.ts
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../src/lib/crypto";
 import { parseTtl } from "../src/lib/time";
 import { baseDomain, domainOf, hostMatches, normalizeDomain, registrableHost } from "../src/lib/domains";
 import { clampWait } from "../src/lib/http";
+import { HOUR, checkRate } from "../src/lib/ratelimit";
 
 describe("crypto", () => {
   it("makes prefixed ids and secrets", () => {
@@ -101,4 +103,20 @@ describe("public suffix list", () => {
     expect(registrableHost("Mail.Bank.co.il.")).toBe("mail.bank.co.il");
     expect(registrableHost("user.github.io")).toBe("user.github.io");
   });
+});
+
+describe("rate limit message", () => {
+  const refusal = async (key: string, windowMs: number) => {
+    await checkRate(env.DB, key, 1, windowMs);
+    return checkRate(env.DB, key, 1, windowMs).catch((e) => e.nextStep);
+  };
+  it("says when to come back", async () => {
+    expect(await refusal("hourly", HOUR)).toBe("Wait up to 60 minutes and try again.");
+    expect(await refusal("daily", 24 * HOUR)).toBe("Try again tomorrow.");
+  });
+});
+
+it("indexes tokens by owner", async () => {
+  const { results } = await env.DB.prepare("EXPLAIN QUERY PLAN SELECT id FROM tokens WHERE owner_id = ?").bind("o").all<{ detail: string }>();
+  expect(results.map((r) => r.detail).join()).toContain("idx_tokens_owner");
 });

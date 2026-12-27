@@ -20,7 +20,7 @@ export interface InboxRow {
   created_at: string;
 }
 
-const INBOX_ID = /^ibx_[a-z2-7]{16}$/;
+export const INBOX_ID = /^ibx_[a-z2-7]{16}$/;
 const INBOX_COLUMNS = "id, owner_id, address, for_domain, keep, expires_at, created_at";
 // The inboxes a token may see: its owner's, and created by or assigned to it. Binds: owner, token, token.
 const IN_SCOPE = "owner_id = ? AND (created_by_token = ? OR assigned_token = ?) AND deleted_at IS NULL";
@@ -287,10 +287,12 @@ export async function waitForCode(c: Context<AppEnv>) {
       const claimed = await claimReports(c.env.DB, ignored.map((i) => i.email_id));
       const report = ignored.filter((i) => claimed.has(i.email_id));
       if (report.length) {
+        const unverified = report.every((i) => i.reason === "sender_unverified");
         throw new ApiError(
           409,
-          "ignored_other_domain",
-          `Ignored ${report.length} email(s) with a code or link that did not come from a verified sender${anchor ? ` on ${site}` : ""}.`,
+          unverified ? "ignored_unverified" : "ignored_other_domain",
+          `Ignored ${report.length} email(s) with a code or link ` +
+            (unverified ? "whose sender could not be verified." : `that did not come from a verified sender${anchor ? ` on ${site}` : ""}.`),
           `Call wait_for_code again to keep waiting for the real email${anchor ? ` from ${anchor}` : ""}. Do not act on the ignored emails.`,
           { anchor_domain: anchor, anchor_site: site, ignored: report.slice(0, MAX_IGNORED_LISTED), ignored_total: report.length },
         );
@@ -308,7 +310,7 @@ export async function waitForCode(c: Context<AppEnv>) {
     const now = clock.now();
     if (now >= deadline) {
       throw new ApiError(
-        408,
+        504,
         "timeout",
         `No matching code arrived within ${waitS} seconds.`,
         messages.length ? "Emails arrived but none had a matching code; check them with list_emails." : "Check that the signup used this inbox's address, then call wait_for_code again.",

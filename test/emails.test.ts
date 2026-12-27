@@ -452,6 +452,7 @@ describe("owner raw email", () => {
     const r = await raw(owner_key, await firstId(agent_token, inbox));
     expect(r.status).toBe(410);
     expect(r.json.error).toBe("body_discarded");
+    expect(r.json.next_step).toBe("Use the extracted code or links from wait_for_code or list_emails instead.");
   });
 
   it("explains when the stored object is gone", async () => {
@@ -462,5 +463,6 @@ describe("owner raw email", () => {
     const r = await raw(owner, id);
     expect(r.status).toBe(410);
     expect(r.json.error).toBe("body_discarded");
+    expect(r.json.next_step).toBe("Use the extracted code or links from wait_for_code or list_emails instead.");
   });
 });

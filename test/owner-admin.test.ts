@@ -1,9 +1,10 @@
 // test/owner-admin.test.ts
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../src/lib/crypto";
 import { memoryOutbox } from "../src/mailer";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings";
-import { call, signup } from "./helpers";
+import { call, deliver, pass, signup } from "./helpers";
 
 describe("tokens", () => {
   it("creates, lists and revokes sandbox tokens", async () => {
@@ -167,5 +168,118 @@ describe("audit detail", () => {
     const { owner_key } = await signup("ttl@example.com");
     const r = await call("PUT", "/v2/settings", { token: owner_key, body: { max_ttl: "1h" } });
     expect(r.json.field).toBe("max_ttl");
+  });
+});
+
+const newInbox = async (token: string, body: object = {}) => (await call("POST", "/v2/inboxes", { token, body })).json;
+const expiry = async (id: string) =>
+  (await env.DB.prepare("SELECT expires_at FROM inboxes WHERE id = ?").bind(id).first<{ expires_at: string | null }>())!.expires_at;
+const WEEK = 7 * 24 * 3_600_000;
+
+describe("owner inboxes", () => {
+  it("lists the owner's live inboxes, newest first, with token ids and message counts", async () => {
+    const a = await signup("a@example.com");
+    const b = await signup("b@example.com");
+    const first = await newInbox(a.agent_token);
+    const second = await newInbox(a.agent_token, { keep: true });
+    const expired = await newInbox(a.agent_token);
+    const deleted = await newInbox(a.agent_token);
+    await newInbox(b.agent_token);
+    await env.DB.prepare("UPDATE inboxes SET created_at = '2026-01-01' WHERE id = ?").bind(first.inbox_id).run();
+    await env.DB.prepare("UPDATE inboxes SET expires_at = '2000-01-01' WHERE id = ?").bind(expired.inbox_id).run();
+    await call("DELETE", `/v2/inboxes/${deleted.inbox_id}`, { token: a.agent_token });
+    for (let i = 0; i < 2; i++) await deliver({ from: "a@acme.com", to: first.address, subject: "secret subject", text: "hi", auth: pass("acme.com") });
+
+    const r = await call("GET", "/v2/owner/inboxes", { token: a.owner_key });
+    expect(r.status).toBe(200);
+    const tokenId = (await call("GET", "/v2/tokens", { token: a.owner_key })).json.tokens[0].id;
+    expect(r.json.inboxes).toEqual([
+      { inbox_id: second.inbox_id, address: second.address, created_at: second.created_at, expires_at: null, keep: true, created_by_token: tokenId, assigned_token: null, message_count: 0 },
+      { inbox_id: first.inbox_id, address: first.address, created_at: "2026-01-01", expires_at: first.expires_at, keep: false, created_by_token: tokenId, assigned_token: null, message_count: 2 },
+    ]);
+    expect(r.text).not.toContain("secret subject");
+  });
+
+  it("returns at most 500", async () => {
+    const { owner_key } = await signup();
+    const owner = (await env.DB.prepare("SELECT id FROM owners").first<{ id: string }>())!.id;
+    await env.DB.prepare(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 501) " +
+        "INSERT INTO inboxes (id, owner_id, address, created_at) SELECT 'ibx_' || i, ?, i || '@shellmail.test', '2026-01-01' FROM n",
+    ).bind(owner).run();
+    expect((await call("GET", "/v2/owner/inboxes", { token: owner_key })).json.inboxes).toHaveLength(500);
+  });
+
+  it("deletes the owner's inbox and its mail, and audits list and delete", async () => {
+    const { owner_key, agent_token } = await signup();
+    const inbox = await newInbox(agent_token, { keep: true });
+    await deliver({ from: "a@acme.com", to: inbox.address, subject: "s", text: "hi" });
+    await call("GET", "/v2/owner/inboxes", { token: owner_key });
+
+    const r = await call("DELETE", `/v2/owner/inboxes/${inbox.inbox_id}`, { token: owner_key });
+    expect([r.status, r.json]).toEqual([200, { deleted: true }]);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first<{ n: number }>())!.n).toBe(0);
+    expect((await env.MAIL.list()).objects).toEqual([]);
+    expect((await call("DELETE", `/v2/owner/inboxes/${inbox.inbox_id}`, { token: owner_key })).status).toBe(404);
+
+    const entries = (await call("GET", "/v2/audit", { token: owner_key })).json.entries;
+    expect(entries).toContainEqual(expect.objectContaining({ action: "GET /v2/owner/inboxes", result: "ok" }));
+    expect(entries).toContainEqual(expect.objectContaining({ action: "DELETE /v2/owner/inboxes/:id", target: inbox.inbox_id, result: "ok" }));
+  });
+
+  it("answers 404 for a malformed id without looking it up", async () => {
+    const { owner_key } = await signup();
+    // A row under such an id shows that the form is what refuses it.
+    await env.DB.prepare("INSERT INTO inboxes (id, owner_id, address, created_at) SELECT 'ibx_bad', id, 'bad@shellmail.test', '2026-01-01' FROM owners").run();
+    const r = await call("DELETE", "/v2/owner/inboxes/ibx_bad", { token: owner_key });
+    expect([r.status, r.json.error]).toEqual([404, "not_found"]);
+  });
+
+  it("answers 404 for another owner's inbox and leaves it alone", async () => {
+    const a = await signup("a@example.com");
+    const b = await signup("b@example.com");
+    const inbox = await newInbox(a.agent_token);
+    const r = await call("DELETE", `/v2/owner/inboxes/${inbox.inbox_id}`, { token: b.owner_key });
+    expect([r.status, r.json.error]).toEqual([404, "not_found"]);
+    expect((await call("GET", "/v2/owner/inboxes", { token: a.owner_key })).json.inboxes).toHaveLength(1);
+  });
+});
+
+describe("revoking a token", () => {
+  it("gives its keep inboxes seven days, says so and audits it", async () => {
+    const { owner_key } = await signup();
+    const spare = (await call("POST", "/v2/tokens", { token: owner_key, body: {} })).json;
+    const other = (await call("POST", "/v2/tokens", { token: owner_key, body: {} })).json;
+    const kept = await newInbox(spare.token, { keep: true });
+    const temporary = await newInbox(spare.token, { ttl: "30d" });
+    const shared = await newInbox(spare.token, { keep: true });
+    const untouched = await newInbox(other.token, { keep: true });
+    // A live token can still use this one, so it is not orphaned.
+    await env.DB.prepare("UPDATE inboxes SET assigned_token = ? WHERE id = ?").bind(other.id, shared.inbox_id).run();
+
+    const before = Date.now();
+    const r = await call("DELETE", `/v2/tokens/${spare.id}`, { token: owner_key });
+    const at = await expiry(kept.inbox_id);
+    expect(Date.parse(at!)).toBeGreaterThanOrEqual(before + WEEK);
+    expect(Date.parse(at!)).toBeLessThanOrEqual(Date.now() + WEEK);
+    expect(r.json).toMatchObject({ revoked: true, kept_inboxes_expiring: 1, kept_inboxes_expire_at: at });
+    expect(r.json.message).toMatch(/7 days/);
+    expect(await expiry(temporary.inbox_id)).toBe(temporary.expires_at);
+    expect(await expiry(shared.inbox_id)).toBeNull();
+    expect(await expiry(untouched.inbox_id)).toBeNull();
+
+    const entry = (await call("GET", "/v2/audit", { token: owner_key })).json.entries.find((e: any) => e.action === "DELETE /v2/tokens/:id");
+    expect(JSON.parse(entry.detail_json)).toEqual({ kept_inboxes_expiring: 1, expires_at: at });
+  });
+
+  it("says nothing about inboxes when there are none to expire, and another owner changes none", async () => {
+    const a = await signup("a@example.com");
+    const b = await signup("b@example.com");
+    const spare = (await call("POST", "/v2/tokens", { token: a.owner_key, body: {} })).json;
+    const kept = await newInbox(spare.token, { keep: true });
+    expect((await call("DELETE", `/v2/tokens/${spare.id}`, { token: b.owner_key })).status).toBe(404);
+    expect(await expiry(kept.inbox_id)).toBeNull();
+    const plain = (await call("POST", "/v2/tokens", { token: a.owner_key, body: {} })).json;
+    expect((await call("DELETE", `/v2/tokens/${plain.id}`, { token: a.owner_key })).json).toEqual({ revoked: true, kept_inboxes_expiring: 0 });
   });
 });

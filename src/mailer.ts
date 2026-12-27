@@ -19,6 +19,10 @@ export function getMailer(env: Env): Mailer {
   if (env.MAILER_MODE === "memory") {
     return { async send(mail) { memoryOutbox.push(mail); } };
   }
+  if (!env.RESEND_API_KEY) {
+    console.error("mailer_misconfigured");
+    throw new ApiError(503, "mailer_unavailable", "This server cannot send email right now.", "Ask whoever runs it to set RESEND_API_KEY.");
+  }
   return {
     async send(mail) {
       const failed = new ApiError(502, "mail_send_failed", "Could not send the code email.", "Try again in a minute.");

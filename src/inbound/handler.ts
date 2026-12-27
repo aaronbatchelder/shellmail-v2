@@ -3,7 +3,8 @@
 import { audit } from "../audit";
 import type { Env } from "../env";
 import { newId } from "../lib/crypto";
-import { domainOf } from "../lib/domains";
+import { domainOf, senderSite } from "../lib/domains";
+import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
 import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
@@ -14,6 +15,21 @@ import { cleanHtml, cleanText } from "./hidden-text";
 import { parseEmail, type ParsedEmail } from "./parse";
 
 export const MAX_MESSAGE_BYTES = 10 * 1024 * 1024;
+// Inbox caps. All are soft: deliveries running at the same time may go slightly over.
+// Unverified mail, so that a flood of it can't hold back mail from a real sender: an inbox that expires
+// refuses more for good past a total, and every inbox defers more past an hourly rate.
+export const MAX_UNVERIFIED_HELD = 500;
+export const MAX_UNVERIFIED_PER_HOUR = 100;
+// Ceilings for every inbox, since anyone can authenticate a domain of their own. Past either, all mail is deferred.
+export const MAX_VERIFIED_PER_HOUR = 300;
+export const MAX_INBOX_MESSAGES = 2000;
+// One pass over the (inbox_id, sender_verified, received_at) index. Binds: an hour ago, inbox.
+export const INBOX_COUNTS_SQL =
+  "SELECT COUNT(*) AS total, " +
+  "COUNT(CASE WHEN sender_verified = 0 THEN 1 END) AS unverified, " +
+  "COUNT(CASE WHEN sender_verified = 0 AND received_at > ?1 THEN 1 END) AS unverified_recent, " +
+  "COUNT(CASE WHEN sender_verified = 1 AND received_at > ?1 THEN 1 END) AS verified_recent " +
+  "FROM messages WHERE inbox_id = ?2";
 // Bounds on what one message can write to D1.
 const MAX_SUBJECT_CHARS = 300;
 const MAX_FROM_NAME_CHARS = 120;
@@ -27,7 +43,15 @@ interface InboxRow {
   id: string;
   owner_id: string;
   for_domain: string | null;
+  expires_at: string | null;
   settings_json: string | null;
+}
+
+interface InboxCounts {
+  total: number;
+  unverified: number;
+  unverified_recent: number;
+  verified_recent: number;
 }
 
 interface Summary {
@@ -157,12 +181,16 @@ async function purgeIfGone(env: Env, inboxId: string, messageId: string): Promis
   }
 }
 
+class InboxBusy extends Error {
+  override name = "InboxBusy";
+}
+
 // setReject is a permanent (5xx) refusal, used only for mail we will never accept. A transient failure
-// (D1 or R2 down) is thrown, so Cloudflare answers with a temporary 4xx and the sender retries.
+// (D1 or R2 down, or a busy inbox) is thrown, so Cloudflare answers with a temporary 4xx and the sender retries.
 export async function handleEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
   const address = message.to.trim().toLowerCase();
   const recipientDomain = domainOf(address);
-  const reject = (reason: "unknown_address" | "too_large") => {
+  const reject = (reason: "unknown_address" | "too_large" | "inbox_full") => {
     console.warn("email_rejected", JSON.stringify({ recipient_domain: recipientDomain, reason }));
     message.setReject(REJECT_MESSAGE);
   };
@@ -173,21 +201,29 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     const now = nowIso();
     const inbox = await env.DB
       .prepare(
-        "SELECT i.id, i.owner_id, i.for_domain, o.settings_json FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
+        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, o.settings_json FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
           "WHERE i.address = ? AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)",
       )
       .bind(address, now)
       .first<InboxRow>();
     if (!inbox) return reject("unknown_address");
     if (message.rawSize > MAX_MESSAGE_BYTES) return reject("too_large");
+    const held = (await env.DB.prepare(INBOX_COUNTS_SQL).bind(new Date(Date.now() - HOUR).toISOString(), inbox.id).first<InboxCounts>())!;
+    // Thrown, not rejected: the sender is told to try again later. Comes first, so a full inbox never rejects for good.
+    if (held.total >= MAX_INBOX_MESSAGES || held.verified_recent >= MAX_VERIFIED_PER_HOUR) throw new InboxBusy();
 
     const raw = await new Response(message.raw).arrayBuffer();
+    const summary = await summarizeOrFailClosed(raw, inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
+    // These need the summary to know the sender, so they come after it and before anything is written.
+    if (!summary.verified) {
+      if (inbox.expires_at !== null && held.unverified >= MAX_UNVERIFIED_HELD) return reject("inbox_full");
+      if (held.unverified_recent >= MAX_UNVERIFIED_PER_HOUR) throw new InboxBusy();
+    }
     // An owner who discards bodies never has one written; extraction works from memory.
     if (!readSettings(inbox.settings_json).discard_bodies) {
       r2Key = `${inbox.id}/${messageId}.eml`;
       await env.MAIL.put(r2Key, raw);
     }
-    const summary = await summarizeOrFailClosed(raw, inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
     await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, summary);
     storedIn = inbox.id;
     await audit(env.DB, {
@@ -195,10 +231,16 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       action: "email.received",
       target: messageId,
       result: "ok",
-      detail: { sender_domain: summary.senderDomain, sender_verified: summary.verified, flags: summary.flags },
+      // The site only: the labels in front of it are free text the sender chose.
+      detail: { sender_site: senderSite(summary.senderDomain), sender_verified: summary.verified, flags: summary.flags },
     });
   } catch (error) {
-    console.error("email_store_failed", JSON.stringify({ message_id: messageId, recipient_domain: recipientDomain, error: errorName(error) }));
+    const event = error instanceof InboxBusy ? "email_deferred" : "email_store_failed";
+    // A deferral is expected under a flood, not a fault: log it as a warning.
+    (error instanceof InboxBusy ? console.warn : console.error)(
+      event,
+      JSON.stringify({ message_id: messageId, recipient_domain: recipientDomain, error: errorName(error) }),
+    );
     if (r2Key) {
       try {
         await env.MAIL.delete(r2Key);

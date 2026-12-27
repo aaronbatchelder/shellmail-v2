@@ -19,7 +19,7 @@ export function createApp(): Hono<AppEnv> {
     return c.json({ error: "internal_error", message: "Something went wrong on our side.", next_step: "Try again; if it keeps failing, report it." }, 500);
   });
   app.notFound((c) =>
-    c.json({ error: "not_found", message: "No such endpoint.", next_step: "See https://shellmail.ai/llms.txt for the API." }, 404),
+    c.json({ error: "not_found", message: "No such endpoint.", next_step: "See the ShellMail v2 API docs." }, 404),
   );
   return app;
 }
@@ -66,8 +66,4 @@ export function register(app: Hono<AppEnv>, routeKey: string, handler: Handler<A
   if (!ROUTES[routeKey]) throw new Error(`No policy rule for ${routeKey}`);
   const [method, path] = routeKey.split(" ");
   app.on(method, path, guard(routeKey), handler);
-}
-
-export function principalOf(c: { get(key: "principal"): Principal }) {
-  return c.get("principal");
 }
