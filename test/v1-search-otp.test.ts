@@ -108,6 +108,26 @@ describe("GET /api/mail/otp", () => {
     expect(sleeps.reduce((x, y) => x + y, 0)).toBe(30_000);
   });
 
+  it.each([
+    ["revoked", "UPDATE tokens SET revoked_at = '2026-01-01T00:00:00.000Z'", 401],
+    ["lowered to sandbox", "UPDATE tokens SET profile = 'sandbox'", 403],
+    ["moved off its address", "UPDATE inboxes SET assigned_token = NULL", 409],
+  ])("stops waiting when the token is %s meanwhile, and returns no code", async (_name, sql, status) => {
+    const a = await migratedAccount();
+    let now = 0;
+    clock.now = () => now;
+    clock.sleep = async (ms) => {
+      now += ms;
+      if (now === 2000) {
+        await env.DB.prepare(sql).run();
+        await mailTo(a.address, { text: "Your code is 333333" });
+      }
+    };
+    const r = await v1("GET", "/api/mail/otp?timeout=10000", a.token);
+    expect(r.status).toBe(status);
+    expect(r.text).not.toContain("333333");
+  });
+
   // A message with a code, written straight to D1: `ago` ms old, from `from`, verified or not.
   async function codeMail(a: { inboxId: string }, o: { id: string; ago: number; from?: string; verified?: boolean; code?: string | null }) {
     const from = o.from ?? "no-reply@github.com";
