@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "hono": "^5.0.5",
+    "html-entities": "^2.6.2",
     "postal-mime": "^4.3.0",
     "tldts": "^7.6.10"
   },

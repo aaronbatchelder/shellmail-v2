@@ -11,11 +11,15 @@
 //   unsure an element was closed we keep it open, which can drop visible text after it.
 // Output is therefore still untrusted: this reduces hidden text, it does not guarantee none.
 
+import { decode } from "html-entities";
+
 export interface CleanResult {
   /** Text a reader would see. Empty if status is "parse_failed". */
   text: string;
   /** http(s) hrefs from visible <a> tags; bare URLs in text are found later by the extractor. */
   links: string[];
+  /** Those of `links` whose text, or image description, asks the reader to sign in or confirm. */
+  actionLinks: string[];
   /** Number of elements dropped or muted for hiding their content. */
   hiddenRemoved: number;
   /** A <style> rule outside @media hides something, so `text` may include text a reader can't see. */
@@ -64,8 +68,9 @@ const SIBLINGS: Record<string, { closes: Set<string>; scope: Set<string> }> = {
 const MAX_SCAN = 64; // bounds the search so deeply nested mail stays linear
 
 type Rgb = [number, number, number];
-type Colour = Rgb | "transparent" | "unknown"; // "unknown": a value we can't compare (name, image)
-const WHITE: Rgb = [255, 255, 255];
+type Rgba = [number, number, number, number]; // alpha from 0 to 1
+type Colour = Rgba | "transparent" | "unknown"; // "unknown": a value we can't compare (name, image)
+const WHITE: Rgba = [255, 255, 255, 1];
 const MIN_CONTRAST = 1.5;
 
 // Only the names that matter: black, and the ones too light to read on white.
@@ -93,17 +98,27 @@ function parseColour(value: string): Colour {
   if (hex) {
     const full = hex.length <= 4 ? [...hex].map((c) => c + c).join("") : hex;
     if (full.slice(6) === "00") return "transparent";
-    return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16)) as Rgb;
+    const [r, g, b, a = 255] = (full.match(/../g) ?? []).map((pair) => parseInt(pair, 16));
+    return [r!, g!, b!, a / 255];
   }
   const fn = /^(rgb|hsl)a?\(([^)]*)\)$/.exec(v);
   const args = fn?.[2]?.split(/[\s,/]+/).filter(Boolean);
   if (args && args.length >= 3) {
-    if (args.length > 3 && parseFloat(args[3]!) === 0) return "transparent";
+    let alpha = args.length > 3 ? parseFloat(args[3]!) / (args[3]!.endsWith("%") ? 100 : 1) : 1;
+    if (args[3] === "none") alpha = 0;
+    if (Number.isNaN(alpha)) alpha = 1;
+    if (alpha <= 0) return "transparent";
+    alpha = Math.min(alpha, 1);
+    // CSS Color 4: "none" in any channel paints as 0.
+    const channel = (c: string, percent: number) => (c === "none" ? 0 : c.endsWith("%") ? parseFloat(c) * percent : parseFloat(c));
+    let rgb: Rgb;
     if (fn![1] === "hsl") {
-      const [h, s, l] = args.map(parseFloat) as [number, number, number];
-      return hslToRgb(((h % 360) + 360) % 360, s / 100, l / 100);
+      const [h, s, l] = args.slice(0, 3).map((c) => channel(c, 1)) as Rgb;
+      rgb = hslToRgb(((h % 360) + 360) % 360, s / 100, l / 100);
+    } else {
+      rgb = args.slice(0, 3).map((c) => channel(c, 2.55)) as Rgb;
     }
-    return args.slice(0, 3).map((c) => (c.endsWith("%") ? parseFloat(c) * 2.55 : parseFloat(c))) as Rgb;
+    return rgb.some(Number.isNaN) ? "unknown" : [...rgb, alpha];
   }
   return "unknown";
 }
@@ -127,8 +142,21 @@ function paintedBackground(d: Map<string, string>, bgcolor?: string, background?
   return backgroundColour(d.get("background-color") ?? d.get("background") ?? bgcolor ?? "");
 }
 
-function luminance(colour: Rgb): number {
-  const [r, g, b] = colour.map((c) => {
+/** What `top` looks like painted on an opaque `under`. */
+function over(top: Rgba, under: Rgba): Rgba {
+  const mix = (i: 0 | 1 | 2) => top[i] * top[3] + under[i] * (1 - top[3]);
+  return [mix(0), mix(1), mix(2), 1];
+}
+
+/** The opaque background behind an element's text, given what it paints and what is behind that. */
+function composite(painted: Colour, behind: Colour): Colour {
+  if (painted === "transparent") return behind;
+  if (!Array.isArray(painted) || painted[3] === 1) return painted;
+  return Array.isArray(behind) ? over(painted, behind) : "unknown";
+}
+
+function luminance([red, green, blue]: Rgba): number {
+  const [r, g, b] = [red, green, blue].map((c) => {
     const v = c / 255;
     return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
   }) as Rgb;
@@ -138,13 +166,33 @@ function luminance(colour: Rgb): number {
 function unreadable(fg: Colour | undefined, bg: Colour): boolean {
   if (fg === "transparent") return true;
   if (!Array.isArray(fg) || !Array.isArray(bg)) return false;
-  const [dark, light] = [luminance(fg), luminance(bg)].sort((a, b) => a - b) as [number, number];
+  const [dark, light] = [luminance(over(fg, bg)), luminance(bg)].sort((a, b) => a - b) as [number, number];
   return (light + 0.05) / (dark + 0.05) < MIN_CONTRAST;
+}
+
+// Zero needs no unit. Angles are left out: "oblique 0deg" is not a size.
+const FONT_SIZE =
+  /^(0+(\.0*)?|\.0+|[\d.]+(px|pt|pc|em|rem|ex|rex|ch|rch|cap|ic|lh|rlh|cm|mm|in|q|vw|vh|vi|vb|vmin|vmax|%)|(x{1,2}-)?(small|large)|xxx-large|medium)$/;
+
+/** The longhands a declaration sets, for the properties we read; others stay as they are. */
+function longhands(prop: string, value: string): [string, string][] {
+  const words = value.split(/\s+/);
+  const [first = "", second = first, third = first, fourth = second] = words;
+  if (prop === "background") {
+    return [["background-color", value], ["background-image", /url\(|gradient/.test(value) ? value : "none"]];
+  }
+  if (prop === "font") {
+    const size = /^(inherit|initial|unset)$/.test(value) ? value : words.map((w) => w.split("/")[0]!).find((w) => FONT_SIZE.test(w));
+    return size === undefined ? [] : [["font-size", size]];
+  }
+  if (prop === "margin") return [["margin-top", first], ["margin-right", second], ["margin-bottom", third], ["margin-left", fourth]];
+  if (prop === "overflow") return [["overflow-x", first], ["overflow-y", second]];
+  return [[prop, value]];
 }
 
 /** Declarations of a style attribute, lower-cased, with entities, comments and escapes undone. */
 function parseStyle(style: string): Map<string, string> {
-  const css = decodeEntities(style)
+  const css = decodeAttribute(style)
     .replace(/\/\*[\s\S]*?(\*\/|$)/g, "")
     .replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_m, hex: string | undefined, ch: string | undefined) =>
       hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : ch!,
@@ -159,9 +207,11 @@ function parseStyle(style: string): Map<string, string> {
     let value = decl.slice(colon + 1).trim();
     const bang = value.indexOf("!");
     if (bang >= 0) value = value.slice(0, bang).trim();
-    else if (important.has(prop)) continue;
-    if (bang >= 0) important.add(prop);
-    decls.set(prop, value);
+    for (const [name, v] of longhands(prop, value)) {
+      if (bang >= 0) important.add(name);
+      else if (important.has(name)) continue;
+      decls.set(name, v); // the last one wins
+    }
   }
   return decls;
 }
@@ -170,22 +220,29 @@ function parseStyle(style: string): Map<string, string> {
 function removesSubtree(d: Map<string, string>): boolean {
   const num = (prop: string) => parseFloat(d.get(prop) ?? "");
   // mso-hide:all is deliberately absent: it only hides in Outlook, and buttons depend on it elsewhere.
-  if (d.get("display") === "none" || d.get("visibility") === "hidden") return true;
+  if (d.get("display") === "none") return true;
   const opacity = num("opacity") / (d.get("opacity")?.endsWith("%") ? 100 : 1);
   if (opacity < 0.2 || /opacity\s*[=(]\s*0*(\.0+)?\s*\)/.test(d.get("filter") ?? "")) return true;
 
-  const clips = ["overflow", "overflow-x", "overflow-y"].some((p) => /hidden|clip/.test(d.get(p) ?? ""));
+  const clips = ["overflow-x", "overflow-y"].some((p) => /hidden|clip/.test(d.get(p) ?? ""));
   if (clips && ["width", "height", "max-width", "max-height"].some((p) => num(p) <= 1)) return true;
 
   const farOff = (value = "") => value.split(/[\s,]+/).some((v) => parseFloat(v) <= -999);
-  if (["text-indent", "margin", "margin-left", "margin-top", "translate"].some((p) => farOff(d.get(p)))) return true;
+  if (["text-indent", "margin-top", "margin-right", "margin-bottom", "margin-left", "translate"].some((p) => farOff(d.get(p)))) return true;
   for (const [, args] of (d.get("transform") ?? "").matchAll(/translate(?:3d|x|y)?\(([^)]*)\)/g)) {
     if (farOff(args)) return true;
   }
   if (/absolute|fixed|relative/.test(d.get("position") ?? "") && (num("left") <= -999 || num("top") <= -999)) return true;
 
-  const rect = /^rect\((.*)\)$/.exec(d.get("clip") ?? "")?.[1]?.split(/[\s,]+/).filter(Boolean).map(parseFloat);
-  if (rect?.length === 4 && (Math.abs(rect[2]! - rect[0]!) <= 1 || Math.abs(rect[1]! - rect[3]!) <= 1)) return true;
+  // Legacy clip does nothing unless the element is taken out of the flow.
+  const clipped = /absolute|fixed/.test(d.get("position") ?? "");
+  const rect = /^rect\((.*)\)$/.exec(d.get("clip") ?? "")?.[1]?.split(/[\s,]+/).filter(Boolean);
+  if (clipped && rect?.length === 4) {
+    // "auto" is the box's own edge: no limit on the far side, 0 on the near one.
+    const [top, right, bottom, left] = rect.map((side) => (side === "auto" ? undefined : parseFloat(side)));
+    const closed = (from = 0, to?: number) => to !== undefined && to - from <= 1;
+    if (closed(top, bottom) || closed(left, right)) return true;
+  }
   if (/inset\(\s*([5-9]\d|100)(\.\d+)?%\s*\)|circle\(\s*0(px|%)?\s*(\)|at)/.test(d.get("clip-path") ?? "")) return true;
 
   const zeroScale = /scale(3d|x|y)?\(\s*([^,)]*,\s*)?0*(\.0+)?\s*[,)]/;
@@ -195,10 +252,7 @@ function removesSubtree(d: Map<string, string>): boolean {
 
 /** true/false if this element sets an (in)visible font size, undefined if it inherits. */
 function zeroFont(d: Map<string, string>): boolean | undefined {
-  let size = d.get("font-size");
-  if (size === undefined) {
-    size = d.get("font")?.split(/\s+/).map((t) => t.split("/")[0]!).find((t) => /^(0|[\d.]+(px|pt|em|rem|%))$/.test(t));
-  }
+  const size = d.get("font-size");
   if (size === undefined) return undefined;
   const n = parseFloat(size);
   if (n === 0) return true;
@@ -209,14 +263,6 @@ function zeroFont(d: Map<string, string>): boolean | undefined {
   if (/em$/.test(size)) return n < 0.1875 ? true : undefined; // relative: zero stays zero
   if (/%$/.test(size)) return n < 18.75 ? true : undefined;
   return Number.isNaN(n) && /^(inherit|unset|smaller|larger)$/.test(size) ? undefined : false;
-}
-
-export function isHiddenStyle(style: string): boolean {
-  const d = parseStyle(style);
-  let bg = paintedBackground(d);
-  if (bg === "transparent") bg = WHITE;
-  const fg = d.get("color");
-  return removesSubtree(d) || zeroFont(d) === true || unreadable(fg === undefined ? undefined : parseColour(fg), bg);
 }
 
 /** Does any rule that applies at every screen size hide its element? We don't work out which one. */
@@ -237,36 +283,21 @@ function styleSheetHides(sheet: string): boolean {
   rules += css.slice(from);
   for (const [, body] of rules.matchAll(/\{([^{}]*)\}/g)) {
     const d = parseStyle(body!);
-    if (removesSubtree(d) || zeroFont(d) === true) return true;
+    if (removesSubtree(d) || d.get("visibility") === "hidden" || zeroFont(d) === true) return true;
   }
   return false;
 }
 
-const NAMED = new Map(
-  Object.entries({
-    amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ",
-    zwnj: "\u200C", zwj: "\u200D", shy: "\u00AD", lrm: "\u200E", rlm: "\u200F",
-    colon: ":", semi: ";", tab: "\t", newline: "\n",
-    copy: "©", reg: "®", trade: "™", mdash: "—", ndash: "–", hellip: "…", bull: "•", middot: "·",
-    lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
-  }),
-);
+// Body text and attribute values decode differently where the ";" is missing.
+export const decodeEntities = (s: string) => decode(s, { level: "html5", scope: "body" });
+const decodeAttribute = (s: string) => decode(s, { level: "html5", scope: "attribute" });
 
-export function decodeEntities(s: string): string {
-  return s.replace(/&(?:#(x[0-9a-f]+|\d+);?|([a-z]+);)/gi, (m, num: string | undefined, name: string | undefined) => {
-    if (num) {
-      const code = num[0] === "x" || num[0] === "X" ? parseInt(num.slice(1), 16) : parseInt(num, 10);
-      return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
-    }
-    return NAMED.get(name!.toLowerCase()) ?? m;
-  });
-}
-
-function tidy(s: string): string {
+// `paragraphs` keeps one blank line where there were any.
+function tidy(s: string, paragraphs = false): string {
   return s
     .replace(INVISIBLE, "")
     .replace(/[^\S\n]+/g, " ") // includes non-breaking and other Unicode spaces
-    .replace(/ *\n\s*/g, "\n")
+    .replace(/ *\n\s*/g, (gap) => (paragraphs && gap.indexOf("\n") !== gap.lastIndexOf("\n") ? "\n\n" : "\n"))
     .trim();
 }
 
@@ -274,6 +305,7 @@ interface Frame {
   tag: string;
   removed: boolean; // this element or an ancestor is hidden for good
   zero: boolean; // inherited, a descendant can set a size again
+  invisible: boolean; // visibility: inherited, a descendant can be visible again
   fg: Colour | undefined; // inherited
   bg: Colour; // nearest ancestor that paints a background
   link: Link | undefined; // the <a> we are inside
@@ -282,16 +314,25 @@ interface Frame {
 interface Link {
   href: string;
   keep: boolean;
+  label: string; // the start of its visible text and image descriptions
 }
+const MAX_LABEL = 200;
+const addLabel = (link: Link, text: string) => {
+  if (link.label.length < MAX_LABEL) link.label += text.slice(0, MAX_LABEL);
+};
+// What a button that signs in or confirms says. Words of other languages may carry endings.
+const ACTION =
+  /\b(?:sign[ -]?in|log[ -]?in|verify|confirm|activate)\b|\bmagic link\b|\bcomplete (?:your )?(?:sign[ -]?up|registration)\b|(?<!\p{L})(?:anmelden|bestätig|se connecter|vérifier|confirmer|iniciar sesión|verificar|confirmar|accedi|conferma|inloggen|bevestig|giriş yap|doğrula|войти|подтвердить)|ログイン|サインイン|認証|確認する|登录|验证|确认|로그인|인증/iu;
 
-const ROOT: Frame = { tag: "", removed: false, zero: false, fg: undefined, bg: WHITE, link: undefined };
-const textVisible = (f: Frame) => !f.removed && !f.zero && !unreadable(f.fg, f.bg);
+const ROOT: Frame = { tag: "", removed: false, zero: false, invisible: false, fg: undefined, bg: WHITE, link: undefined };
+const textVisible = (f: Frame) => !f.removed && !f.zero && !f.invisible && !unreadable(f.fg, f.bg);
 
 export async function cleanHtml(html: string): Promise<CleanResult> {
   let hiddenRemoved = 0;
   const parts: string[] = [];
   const links: Link[] = [];
   let css = "";
+  let afterBreak = false; // the source newline after a <br> is layout, not a blank line
   const stack: Frame[] = [];
   const top = () => stack[stack.length - 1] ?? ROOT;
   const styles = new Map<string, Map<string, string>>(); // mail repeats the same style strings
@@ -343,18 +384,22 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
 
         const attr = (name: string) => {
           const v = e.getAttribute(name);
-          return v === null ? undefined : decodeEntities(v).trim().toLowerCase();
+          return v === null ? undefined : decodeAttribute(v).trim().toLowerCase();
         };
         const ownZero = zeroFont(d) ?? (tag === "font" && attr("size") === "0" ? true : undefined);
         const fgValue = d.get("color") ?? (tag === "font" ? attr("color") : undefined);
         const painted = paintedBackground(d, attr("bgcolor"), attr("background"));
+        const visibility = d.get("visibility");
+        const ownInvisible = visibility === "hidden" || visibility === "collapse";
 
         const frame: Frame = {
           tag,
           removed: parent.removed || removed,
           zero: ownZero ?? parent.zero,
+          // "unset" and "revert" mean inherit here; "initial" is visible.
+          invisible: ownInvisible || (visibility !== "visible" && visibility !== "initial" && parent.invisible),
           fg: fgValue === undefined || fgValue === "inherit" ? parent.fg : parseColour(fgValue),
-          bg: painted === "transparent" ? parent.bg : painted,
+          bg: composite(painted, parent.bg),
           link: parent.link,
         };
 
@@ -362,25 +407,31 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
         const hidesItself =
           (removed && !UNSEEN_TAGS.has(tag)) ||
           ownZero === true ||
+          (ownInvisible && !parent.invisible) ||
           (fgValue !== undefined && unreadable(frame.fg, frame.bg));
         if (hidesItself && !parent.removed) hiddenRemoved++;
 
-        const separator = BLOCK_TAGS.has(tag) ? "\n" : INLINE_TAGS.has(tag) ? " " : "";
+        // Block edges end a paragraph; <br> only ends a line.
+        const separator = tag === "br" ? "\n" : BLOCK_TAGS.has(tag) ? "\n\n" : INLINE_TAGS.has(tag) ? " " : "";
+        if (!frame.removed) afterBreak = tag === "br";
         if (separator && !frame.removed) parts.push(separator);
 
-        // A link is dropped if hidden for good or styled invisible itself. Image buttons commonly sit
-        // inside a font-size:0 layout cell, so there it is kept only if it shows text or an image.
+        // A link is kept only if something inside it shows: text, or an image bigger than a tracking pixel.
+        // Its own style doesn't decide: image buttons sit in font-size:0 cells, and children can restore.
         if (tag === "a") {
-          // Browsers ignore tabs and newlines inside URLs.
-          const href = decodeEntities(e.getAttribute("href") ?? "").replace(/[\t\n\r]/g, "").trim();
+          const raw = decodeAttribute(e.getAttribute("href") ?? "");
+          const href = raw.replace(/[\t\n\r]/g, "").trim(); // browsers ignore tabs and newlines inside URLs
           frame.link = undefined;
-          if (!frame.removed && !hidesItself && /^https?:\/\//i.test(href)) {
-            links.push((frame.link = { href, keep: !frame.zero }));
-          }
+          if (!frame.removed && /^https?:\/\//i.test(href)) links.push((frame.link = { href, keep: false, label: "" }));
         }
-        if (tag === "img" && frame.link && !frame.removed) {
-          const tiny = ["width", "height"].some((p) => parseFloat(attr(p) ?? d.get(p) ?? "") <= 1);
-          if (!tiny) frame.link.keep = true;
+        if (tag === "img" && frame.link && !frame.removed && !frame.invisible) {
+          // CSS beats the attributes, and a max- size caps either.
+          const small = (v: string | undefined) => parseFloat(v ?? "") < 2;
+          const tiny = ["width", "height"].some((p) => small(d.get(p) ?? attr(p)) || small(d.get(`max-${p}`)));
+          if (!tiny) {
+            frame.link.keep = true;
+            addLabel(frame.link, ` ${attr("alt") ?? ""} `);
+          }
         }
 
         try {
@@ -396,8 +447,11 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
         const frame = top();
         if (frame.tag === "style") css += t.text;
         if (!textVisible(frame)) return;
-        parts.push(t.text);
-        if (frame.link && !frame.link.keep && tidy(decodeEntities(t.text))) frame.link.keep = true;
+        parts.push(afterBreak ? t.text.replace(/^[ \t\r\n]+/, "") : t.text);
+        if (t.text.trim()) afterBreak = false;
+        if (!frame.link) return;
+        if (!frame.link.keep && tidy(decodeEntities(t.text))) frame.link.keep = true;
+        addLabel(frame.link, t.text);
       },
     });
   try {
@@ -405,13 +459,14 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
   } catch (error) {
     // Fail closed. Only the error name is logged: parser messages could quote the mail.
     console.warn("html_parse_failed", error instanceof Error ? error.name : typeof error);
-    return { text: "", links: [], hiddenRemoved, styleRulesHide: styleSheetHides(css), status: "parse_failed" };
+    return { text: "", links: [], actionLinks: [], hiddenRemoved, styleRulesHide: styleSheetHides(css), status: "parse_failed" };
   }
 
   return {
     // Decoded once, after parsing, so "&lt;b&gt;" ends up as literal text and never as markup.
-    text: tidy(decodeEntities(parts.join(""))),
+    text: tidy(decodeEntities(parts.join("")), true),
     links: links.filter((l) => l.keep).map((l) => l.href),
+    actionLinks: links.filter((l) => l.keep && ACTION.test(tidy(decodeEntities(l.label)))).map((l) => l.href),
     hiddenRemoved,
     styleRulesHide: styleSheetHides(css),
     status: "ok",
@@ -419,5 +474,5 @@ export async function cleanHtml(html: string): Promise<CleanResult> {
 }
 
 export function cleanText(text: string): CleanResult {
-  return { text: tidy(text), links: [], hiddenRemoved: 0, styleRulesHide: false, status: "ok" };
+  return { text: tidy(text, true), links: [], actionLinks: [], hiddenRemoved: 0, styleRulesHide: false, status: "ok" };
 }

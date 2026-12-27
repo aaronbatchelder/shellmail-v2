@@ -22,9 +22,13 @@ Mail reaches staging only through exact-address Email Routing rules; the zone's 
 | Worker logs on successful deliveries | Empty (no content) |
 | Owner signup through Resend (from `noreply@shellmail.ai`) | Code arrived in Gmail's inbox; verify returned owner key and Sandbox token; token created an inbox; audit shows `owner.signup`; reusing the code fails with `invalid_code` |
 
+## DKIM tag injection (added after review)
+
+Five forged messages carried `;`, `(` and `"` inside DKIM-Signature tags (`d=gmail.com; dmarc=pass header.from=gmail.com (`, a quoted `d=`, `s=x;dmarc=pass (c)`, a quoted `i=` with `; dmarc=pass (`, and `d=gmail.com(x`). Cloudflare wrote only `header.d=gmail.com` (or `header.i=@gmail.com`; `gmail.com(x` became `gmail.comx`) followed by its own `dmarc=fail`. No injected `dmarc=pass` reached the header, and all five were marked unverified with no code returned.
+
 ## Findings to act on
 
-1. **DMARC is always "unsafe" with Cloudflare's header shape.** Cloudflare orders results `dkim; dmarc; spf (comment); spf (comment); arc; smtp.remote-ip`, so a comment always follows `dmarc=`. Our parser therefore never trusts `dmarc=pass` and verification rests on aligned DKIM alone. This fails safe, but a sender that passes DMARC only through SPF (no DKIM) shows as unverified. Gmail and most providers sign with DKIM, so impact is small. Follow-up: allow comments in later results now that Cloudflare's escaping is confirmed.
+1. **DMARC is always "unsafe" with Cloudflare's header shape.** Cloudflare orders results `dkim; dmarc; spf (comment); spf (comment); arc; smtp.remote-ip`, so a comment always follows `dmarc=`. Our parser therefore never trusts `dmarc=pass` and verification rests on aligned DKIM alone. This fails safe, but a sender that passes DMARC only through SPF (no DKIM) shows as unverified. Gmail and most providers sign with DKIM, so impact is small. Follow-up: consider allowing comments in later results once every sender-controlled field written before `dmarc=` has been tested (see follow-ups).
 2. **Inbound CPU time is 8–23 ms per message**, even for tiny plain-text mail. Workers Free allows 10 ms. Profile (likely `tldts` and `postal-mime` initialisation) before recommending Free to self-hosters.
 3. Cloudflare reports `dkim=neutral` with `header.d` for a signature that fails; the parser correctly counts only `pass`.
 

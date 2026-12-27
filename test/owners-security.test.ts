@@ -56,6 +56,28 @@ describe("codes", () => {
   });
 });
 
+describe("a resend that cannot be delivered", () => {
+  it.each(["/v2/owners", "/v2/owners/recover"])("leaves the delivered code working (%s)", async (path) => {
+    await signup("r@example.com");
+    await call("POST", path, { body: { email: "r@example.com" } });
+    const code = lastCode();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(memoryOutbox, "push").mockImplementationOnce(() => { throw new Error("mail down"); });
+    await call("POST", path, { body: { email: "r@example.com" } });
+    expect((await verify("r@example.com", code)).status).toBe(200);
+  });
+
+  it("keeps the guesses already spent on the delivered code", async () => {
+    await start("k@example.com");
+    const code = lastCode();
+    for (let i = 0; i < 5; i++) await verify("k@example.com", wrongFor(code));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(memoryOutbox, "push").mockImplementationOnce(() => { throw new Error("mail down"); });
+    await start("k@example.com");
+    expect((await verify("k@example.com", code)).status).toBe(400);
+  });
+});
+
 describe("input that cannot be a code", () => {
   it("is refused without spending an attempt", async () => {
     await start("m@example.com");
@@ -160,6 +182,17 @@ describe("recover timing", () => {
 describe("resend mailer", () => {
   const mail = { to: "a@example.com", subject: "s", text: "secret 123456" };
   const send = () => getMailer({ ...env, MAILER_MODE: "resend", RESEND_API_KEY: "k" }).send(mail);
+
+  it.each([
+    ["ShellMail <codes@verified.example>", "ShellMail <codes@verified.example>"],
+    [undefined, `ShellMail <noreply@${env.DOMAIN}>`],
+    ["", `ShellMail <noreply@${env.DOMAIN}>`],
+  ])("sends from MAIL_FROM, else noreply@DOMAIN (%j)", async (MAIL_FROM, from) => {
+    const fetched = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}"));
+    vi.stubGlobal("fetch", fetched);
+    await getMailer({ ...env, MAILER_MODE: "resend", RESEND_API_KEY: "k", MAIL_FROM }).send(mail);
+    expect(JSON.parse(fetched.mock.calls[0]![1].body as string).from).toBe(from);
+  });
 
   it("reports a network error as mail_send_failed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});

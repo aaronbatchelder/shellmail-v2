@@ -1,17 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
-import { cleanHtml, cleanText, decodeEntities, isHiddenStyle } from "../src/inbound/hidden-text";
+import { cleanHtml, cleanText, decodeEntities } from "../src/inbound/hidden-text";
 
-describe("isHiddenStyle", () => {
+// Whether text in an element with this style is dropped from a white page.
+const isHiddenStyle = async (style: string) => (await cleanHtml(`<div style="${style}">x</div>`)).text === "";
+
+describe("style matrix", () => {
   it.each([
     "display:none", "DISPLAY: none", "visibility:hidden", "font-size:0", "font-size:0px", "font-size: 1px",
     "opacity:0", "max-height:0;overflow:hidden", "color:#ffffff", "color: white",
-  ])("treats %s as hidden", (s) => expect(isHiddenStyle(s)).toBe(true));
+  ])("treats %s as hidden", async (s) => expect(await isHiddenStyle(s)).toBe(true));
 
   // The plan listed mso-hide:all as hidden. It only hides in Outlook, and bulletproof buttons rely on
   // it for every other client, so treating it as hidden drops real verification links.
   it.each(["font-size:0.9em", "opacity:0.8", "color:#ffffff;background:#0057ff", "color:#333", "", "mso-hide:all"])(
     "treats %s as visible",
-    (s) => expect(isHiddenStyle(s)).toBe(false),
+    async (s) => expect(await isHiddenStyle(s)).toBe(false),
   );
 
   it.each([
@@ -20,7 +23,7 @@ describe("isHiddenStyle", () => {
     "opacity:0.0", "opacity: .01", "filter:alpha(opacity=0)",
     "width:0;height:0;overflow:hidden", "width:0px;overflow:hidden", "height:1px;overflow:hidden",
     "position:absolute;left:-9999px", "position: fixed; top: -10000px", "margin-left:-9999px", "text-indent:-9999px",
-    "position:absolute;clip:rect(0 0 0 0)", "clip: rect(1px, 1px, 1px, 1px)", "clip-path:inset(50%)",
+    "position:absolute;clip:rect(0 0 0 0)", "position:fixed;clip: rect(1px, 1px, 1px, 1px)", "clip-path:inset(50%)",
     "clip-path: circle(0)", "transform:scale(0)", "transform: translate(1px) SCALE( 0 , 0 )",
     "color:transparent", "color:rgba(0,0,0,0)", "color:#05f;background-color:#0055FF",
     "color:rgb(51, 51, 51);background:#333", "color:#fefefe", "color:#fff;background:transparent",
@@ -29,7 +32,7 @@ describe("isHiddenStyle", () => {
     "font-size:2px", "font-size:2pt", "font-size:0.1em", "font-size:1%", "font-size:0.01rem",
     "opacity:0.1", "opacity:10%", "transform:translateX(-9999px)", "transform:translate(0, -1000px)",
     "translate:-2000px", "margin:0 0 0 -9999px", "position:absolute;top:-1000px",
-  ])("treats %s as hidden", (s) => expect(isHiddenStyle(s)).toBe(true));
+  ])("treats %s as hidden", async (s) => expect(await isHiddenStyle(s)).toBe(true));
 
   it.each([
     "color:#fff;background-color:#05f", "color:#fff;background:url(x.png)", "color:white;background:navy",
@@ -37,7 +40,7 @@ describe("isHiddenStyle", () => {
     "transform:scale(0.9)", "clip-path:inset(0 round 4px)", "text-indent:2em", "background-color:#fff",
     "color:#ccc", "color:hsl(220,100%,40%)", "font-size:3px", "font-size:0.2em", "font-size:20%", "opacity:0.2",
     "opacity:50%", "transform:translateX(-50%)", "margin:-10px auto", "color:#fff;background-image:url(x.png)",
-  ])("treats %s as visible", (s) => expect(isHiddenStyle(s)).toBe(false));
+  ])("treats %s as visible", async (s) => expect(await isHiddenStyle(s)).toBe(false));
 });
 
 describe("cleanHtml", () => {
@@ -271,7 +274,7 @@ describe("cleanHtml", () => {
 
 describe("decodeEntities", () => {
   it("leaves unknown and prototype-like names alone", () => {
-    expect(decodeEntities("&constructor; &toString; &nope; &#99999999;")).toBe("&constructor; &toString; &nope; &#99999999;");
+    expect(decodeEntities("&constructor; &toString; &nope; &#99999999;")).toBe("&constructor; &toString; &nope; \uFFFD"); // as a browser shows them
   });
 });
 
@@ -282,5 +285,123 @@ describe("cleanText", () => {
     expect(r.links).toEqual([]);
     expect(r.status).toBe("ok");
     expect(r.styleRulesHide).toBe(false);
+  });
+});
+
+describe("review findings: hidden text", () => {
+  const links = async (html: string) => (await cleanHtml(html)).links;
+  const text = async (style: string) => (await cleanHtml(`<div style="${style}">x</div>`)).text;
+  const url = "https://acme.com/v";
+
+  it.each([
+    ["only hidden text", `<a href="${url}"><span hidden>Your code</span></a>`],
+    ["only same-colour text", `<a href="${url}"><span style="color:#fff">Your code</span></a>`],
+    ["nothing", `<a href="${url}"></a>`],
+    ["only a tracking pixel", `<a href="${url}"><img width="1" height="1" src="p"></a>`],
+    ["only an invisible image", `<a href="${url}"><img style="visibility:hidden" src="p"></a>`],
+  ])("11: drops a link showing %s", async (_name, html) => {
+    expect(await links(html)).toEqual([]);
+  });
+
+  it.each([
+    ["a child restoring the size", `<a href="${url}" style="font-size:0"><span style="font-size:16px">Verify</span></a>`],
+    ["a child restoring visibility", `<a href="${url}" style="visibility:hidden"><span style="visibility:visible">Verify</span></a>`],
+    ["a child with its own colour", `<a href="${url}" style="color:#fff"><span style="color:#000">Verify</span></a>`],
+    ["a 2px image", `<a href="${url}" style="font-size:0"><img width="2" height="2" src="p"></a>`],
+  ])("11: keeps a link with %s", async (_name, html) => {
+    expect(await links(html)).toEqual([url]);
+  });
+
+  it.each([
+    "color:white;background-color:white;background:#05f",
+    "font-size:0;font:16px Arial",
+    "font-size:0;font:medium Arial",
+    "background:url(x.png);background:#05f;color:#fff",
+    "margin-left:-9999px;margin:0",
+    "overflow-x:hidden;overflow:visible;width:0",
+  ])("12: the last declaration wins in %s", async (style) => {
+    expect(await text(style)).toBe("x");
+  });
+
+  it.each([
+    "color:white;background:#05f;background-color:white",
+    "font:16px Arial;font-size:0",
+    "font-size:0 !important;font:16px Arial",
+    "background:#05f;background:none;color:#fff",
+    "margin:0;margin-left:-9999px",
+    "overflow:visible;overflow:hidden;width:0",
+  ])("12: the last declaration wins and hides in %s", async (style) => {
+    expect(await text(style)).toBe("");
+  });
+
+  it("13: visibility is inherited, and a descendant can restore it", async () => {
+    const r = await cleanHtml(
+      `<div style="visibility:hidden">EVIL<p style="visibility:visible">Code 482913</p><span>EVIL</span></div>ok`,
+    );
+    expect(r.text).toBe("Code 482913\n\nok");
+    expect(r.hiddenRemoved).toBe(1);
+  });
+
+  it("13: visible cannot undo display:none", async () => {
+    expect((await cleanHtml(`<div style="display:none"><p style="visibility:visible">EVIL</p></div>ok`)).text).toBe("ok");
+  });
+
+  it.each(["clip:rect(0 0 0 0)", "position:relative;clip:rect(1px,1px,1px,1px)"])("14: clip needs positioning: %s", async (style) => {
+    expect(await text(style)).toBe("x");
+  });
+
+  it.each([
+    "color:rgba(0,0,0,0.01)",
+    "color:#00000003",
+    "color:#0001",
+    "color:rgb(0 0 0 / 1%)",
+    "color:hsla(0,0%,0%,0.05)",
+    "color:#fff;background:rgba(0,0,0,0.05)",
+  ])("15: composites alpha before the contrast check: %s", async (style) => {
+    expect(await text(style)).toBe("");
+  });
+
+  it.each(["color:rgba(0,0,0,0.5)", "color:#fff;background:rgba(0,0,0,0.8)", "color:#000000cc"])(
+    "15: keeps readable translucent colours: %s",
+    async (style) => expect(await text(style)).toBe("x"),
+  );
+
+  it("15: composites a translucent background over its ancestor", async () => {
+    const r = await cleanHtml(`<div style="background:#000"><div style="background:rgba(255,255,255,0.1);color:#fff">482913</div></div>`);
+    expect(r.text).toBe("482913");
+  });
+
+  it("16: decodes every named entity in an href, but not query names that look like them", async () => {
+    expect(await links(`<a href="https&colon;&sol;&sol;acme&period;com/v?t&equals;1&amp;u=2&copy=3">x</a>`)).toEqual([
+      "https://acme.com/v?t=1&u=2&copy=3",
+    ]);
+  });
+
+  it.each([
+    ["many declarations", `<div style="${"font:1px a;margin:1px;background:red;overflow:x;".repeat(45_000)}">x</div>`],
+    ["long font value", `<div style="font:${"1".repeat(2_000_000)}">x</div>`],
+    ["long margin value", `<div style="margin:${"1 ".repeat(1_000_000)}">x</div>`],
+    ["long colour value", `<div style="color:rgb(${"1 ".repeat(1_000_000)}">x</div>`],
+    ["long entity run", `<a href="https://acme.com/${"&amp".repeat(500_000)}">x</a>`],
+  ])("handles about 2 MB quickly: %s", async (_name, html) => {
+    const start = Date.now();
+    await cleanHtml(html);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
+describe("cleanText paragraphs", () => {
+  it("keeps one blank line between paragraphs, so flags don't read across them", () => {
+    expect(cleanText("Please reply\r\n \r\n\r\nYour password is unchanged\r\nBye").text).toBe("Please reply\n\nYour password is unchanged\nBye");
+  });
+});
+
+// Held-out class D did not reproduce; these pin the behaviour.
+describe("white text on a dark background set on the same element", () => {
+  it.each(["div", "span", "td", "a", "p", "h1", "button", "body"])("is visible on a %s", async (tag) => {
+    for (const style of ["color:#fff;background:#000", "background:black;color:white", "color:#FFF !important;background:#000000 none !important"]) {
+      const r = await cleanHtml(`<${tag} style="${style}">Code 482913</${tag}>`);
+      expect(r).toMatchObject({ text: "Code 482913", hiddenRemoved: 0 });
+    }
   });
 });

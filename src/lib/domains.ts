@@ -24,7 +24,9 @@ export function normalizeDomain(input: string): string | null {
     return null;
   }
   const h = cleanHost(host);
-  return h ? h.replace(/^www\./, "") : null;
+  if (!h?.startsWith("www.")) return h;
+  // www.com is a site of its own: what is left of it is only a suffix.
+  return registrableHost(h.slice(4)) ?? h;
 }
 
 export function hostMatches(host: string, domain: string): boolean {
@@ -58,4 +60,11 @@ export const senderSite = (domain: string | null) => domain && baseDomain(domain
 export function registrableHost(input: string): string | null {
   const h = cleanHost(input);
   return h && getDomain(h, PSL) !== null && getPublicSuffix(h, PSL) !== h ? h : null;
+}
+
+// A DKIM d= value. Looser than registrableHost: the owner of a private-section suffix (supabase.co) signs as
+// itself, and holds that name's keys. Only real (ICANN) public suffixes are refused.
+export function signingDomain(input: string): string | null {
+  const h = cleanHost(input);
+  return h && getPublicSuffix(h, { allowPrivateDomains: false }) !== h ? h : null;
 }

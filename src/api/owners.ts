@@ -29,9 +29,15 @@ async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise<void> 
 }
 
 async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): Promise<void> {
-  // First, so that a misconfigured mailer fails before a code is stored.
   const mailer = getMailer(c.env);
   const code = randomCode6();
+  const what = purpose === "signup" ? "setup" : "recovery";
+  await mailer.send({
+    to: email,
+    subject: `Your ShellMail ${what} code`,
+    text: `Your ShellMail ${what} code is ${code}. It expires in 15 minutes. If you did not ask for this, ignore this email.`,
+  });
+  // Stored only once the email is accepted: a resend that fails leaves the delivered code (and its spent attempts) as it was.
   await c.env.DB
     .prepare(
       "INSERT INTO owner_codes (email, purpose, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, 0) " +
@@ -39,12 +45,6 @@ async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose): P
     )
     .bind(email, purpose, await sha256Hex(code), isoIn(15 * 60_000))
     .run();
-  const what = purpose === "signup" ? "setup" : "recovery";
-  await mailer.send({
-    to: email,
-    subject: `Your ShellMail ${what} code`,
-    text: `Your ShellMail ${what} code is ${code}. It expires in 15 minutes. If you did not ask for this, ignore this email.`,
-  });
 }
 
 async function ownerIdFor(db: D1Database, email: string): Promise<string | null> {

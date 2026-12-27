@@ -63,6 +63,64 @@ describe("wait_for_code", () => {
     expect(again.json.emails_received).toBe(1);
   });
 
+  // Extraction is anchored on the inbox's site, so this link is stored only as ignored.
+  it("reports another domain's mail whose only extraction is an ignored link, without the link", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await deliver({
+      from: "no-reply@acme-login.com", to: inbox.address, subject: "Verify", auth: pass("acme-login.com"),
+      html: `<a href="https://acme-login.com/verify?t=evil">Verify</a>`,
+    });
+    const r = await getCode(token, inbox);
+    expect([r.status, r.json.error, r.json.ignored_total]).toEqual([409, "ignored_other_domain", 1]);
+    expect(r.text).not.toContain("t=evil");
+    expect((await getCode(token, inbox)).json.error).toBe("timeout");
+  });
+
+  const linkMail = (to: string, links: string[]) =>
+    deliver({
+      from: "news@other.com", to, subject: "News", auth: pass("other.com"),
+      html: links.map((l) => `<a href="${l}">here</a>`).join(" "),
+    });
+
+  it("does not report another domain's mail that has only footer links", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await linkMail(inbox.address, [
+      "https://other.com/", "https://other.com/about", "https://other.com/unsubscribe?token=a", "https://other.com/preferences?auth=b",
+    ]);
+    const r = await getCode(token, inbox);
+    expect([r.status, r.json.error, r.json.emails_received]).toEqual([504, "timeout", 1]);
+  });
+
+  // The URL says nothing; its label, or the words before it, say it signs you in.
+  it("reports another domain's opaque link labelled as a sign-in button", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await deliver({
+      from: "news@other.com", to: inbox.address, subject: "Hi", auth: pass("other.com"),
+      html: `<a href="https://other.com/c/9f">Sign in</a>`,
+    });
+    const r = await getCode(token, inbox);
+    expect([r.status, r.json.error]).toEqual([409, "ignored_other_domain"]);
+  });
+
+  it("reports another domain's opaque bare link introduced as a magic link", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await deliver({
+      from: "news@other.com", to: inbox.address, subject: "Hi", auth: pass("other.com"),
+      text: "Here is your magic link:\nhttps://other.com/c/9f",
+    });
+    const r = await getCode(token, inbox);
+    expect([r.status, r.json.error]).toEqual([409, "ignored_other_domain"]);
+  });
+
+  it("reports a verification link that comes after more footer links than are stored", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    const footer = Array.from({ length: 25 }, (_, i) => `https://other.com/page${i}`);
+    await linkMail(inbox.address, [...footer, "https://other.com/verify?t=evil"]);
+    const r = await getCode(token, inbox);
+    expect([r.status, r.json.error]).toEqual([409, "ignored_other_domain"]);
+    expect(r.text).not.toContain("t=evil");
+  });
+
   it("names an ignored sender by registrable domain only", async () => {
     const { token, inbox } = await setup({ for: "acme.com" });
     await codeMail(inbox.address, "232323", "send-secrets.evil.com");

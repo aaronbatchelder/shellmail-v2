@@ -1,7 +1,8 @@
-import { createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, createScheduledController, reset, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import { queuePurge } from "../src/purge";
 import { runRetention } from "../src/retention";
 import { call, deliver, pass, signup } from "./helpers";
 
@@ -58,7 +59,7 @@ it("purges expired inboxes, old codes, rate events and old audit entries", async
   expect(await runRetention(env)).toEqual({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 });
 });
 
-it("finishes purging a deleted inbox that still holds mail", async () => {
+it("finishes purging a queued deleted inbox that still holds mail", async () => {
   const { agent_token } = await signup();
   const inbox = await createInbox(agent_token);
   await mail(inbox.address);
@@ -66,6 +67,7 @@ it("finishes purging a deleted inbox that still holds mail", async () => {
   const key = await keyOf(inbox.inbox_id);
   // What a failed late purge leaves behind.
   await env.DB.prepare("UPDATE inboxes SET deleted_at = '2000-01-01', expires_at = '2000-01-01' WHERE id = ?").bind(inbox.inbox_id).run();
+  await env.DB.prepare("INSERT INTO purge_queue (inbox_id, queued_at) VALUES (?, '2000-01-01')").bind(inbox.inbox_id).run();
   expect(await env.MAIL.head(key)).not.toBeNull();
 
   expect((await runRetention(env)).inboxes_purged).toBe(1);
@@ -73,6 +75,56 @@ it("finishes purging a deleted inbox that still holds mail", async () => {
   expect(await env.MAIL.head(key)).toBeNull();
   expect(await count("messages WHERE inbox_id = ?", inbox.inbox_id)).toBe(0);
   expect(await count("extractions")).toBe(0);
+});
+
+it("queues the leftovers of deleted inboxes when the queue is created", async () => {
+  await reset();
+  const before = env.TEST_MIGRATIONS.filter((m) => m.name < "0008");
+  await applyD1Migrations(env.DB, before);
+  await addOwner("o").run();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO inboxes (id, owner_id, address, created_at, deleted_at) VALUES ('gone', 'o', 'g', '2000-01-01', '2000-01-01')"),
+    env.DB.prepare("INSERT INTO inboxes (id, owner_id, address, created_at, deleted_at) VALUES ('clean', 'o', 'c', '2000-01-01', '2000-01-01')"),
+    env.DB.prepare("INSERT INTO inboxes (id, owner_id, address, created_at) VALUES ('live', 'o', 'l', '2000-01-01')"),
+    ...["gone", "gone", "live"].map((id, i) => env.DB.prepare("INSERT INTO messages (id, inbox_id, received_at) VALUES (?, ?, '2000-01-01')").bind(`em_${i}`, id)),
+  ]);
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+  const { results } = await env.DB.prepare("SELECT inbox_id FROM purge_queue").all();
+  expect(results).toEqual([{ inbox_id: "gone" }]);
+});
+
+it("never purges a live inbox queued while the run is under way", async () => {
+  const { agent_token } = await signup();
+  const inbox = await createInbox(agent_token, { keep: true });
+  await mail(inbox.address);
+  const key = await keyOf(inbox.inbox_id);
+  // Queued just after the run has unqueued the live inboxes, as a failed late-purge check could.
+  const db = {
+    prepare: (sql: string) => {
+      const statement = env.DB.prepare(sql);
+      if (!sql.startsWith("DELETE FROM purge_queue WHERE EXISTS")) return statement;
+      return {
+        bind: (...args: unknown[]) => ({
+          run: async () => {
+            const result = await statement.bind(...args).run();
+            await queuePurge(env, inbox.inbox_id);
+            return result;
+          },
+        }),
+      };
+    },
+    batch: (statements: D1PreparedStatement[]) => env.DB.batch(statements),
+  } as unknown as D1Database;
+
+  expect(await runRetention({ ...env, DB: db })).toMatchObject({ inboxes_purged: 0, inboxes_failed: 0 });
+
+  expect(await count("purge_queue")).toBe(1);
+  expect(await count("messages WHERE inbox_id = ?", inbox.inbox_id)).toBe(1);
+  expect(await env.MAIL.head(key)).not.toBeNull();
+  expect(await count("inboxes WHERE id = ? AND deleted_at IS NULL AND expires_at IS NULL", inbox.inbox_id)).toBe(1);
+  // The next run unqueues it.
+  await runRetention(env);
+  expect(await count("purge_queue")).toBe(0);
 });
 
 it("keeps rate events long enough for the daily cap", async () => {

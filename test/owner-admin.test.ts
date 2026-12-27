@@ -1,6 +1,6 @@
 // test/owner-admin.test.ts
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/lib/crypto";
 import { memoryOutbox } from "../src/mailer";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings";
@@ -171,6 +171,29 @@ describe("audit detail", () => {
   });
 });
 
+describe("concurrent settings updates", () => {
+  it("keeps every field when updates of different fields race", async () => {
+    const { owner_key } = await signup("race@example.com");
+    const results = await Promise.all(
+      [{ allow_keep: false }, { discard_bodies: true }, { audit_retention_days: 7 }].map((body) => call("PUT", "/v2/settings", { token: owner_key, body })),
+    );
+    expect(results.map((r) => r.status)).toEqual([200, 200, 200]);
+    const row = await env.DB.prepare("SELECT settings_json FROM owners").first<{ settings_json: string }>();
+    expect(JSON.parse(row!.settings_json)).toMatchObject({ allow_keep: false, discard_bodies: true, audit_retention_days: 7 });
+  });
+});
+
+it("answers 404 for a settings update when the owner row is gone", async () => {
+  const { owner_key } = await signup("gone@example.com");
+  const prepare = env.DB.prepare.bind(env.DB);
+  const spy = vi.spyOn(env.DB, "prepare").mockImplementation((sql) =>
+    sql.startsWith("SELECT settings_json FROM owners") ? ({ bind: () => ({ first: async () => null }) } as unknown as D1PreparedStatement) : prepare(sql),
+  );
+  const r = await call("PUT", "/v2/settings", { token: owner_key, body: { allow_keep: false } });
+  spy.mockRestore();
+  expect([r.status, r.json.error]).toEqual([404, "not_found"]);
+});
+
 const newInbox = async (token: string, body: object = {}) => (await call("POST", "/v2/inboxes", { token, body })).json;
 const expiry = async (id: string) =>
   (await env.DB.prepare("SELECT expires_at FROM inboxes WHERE id = ?").bind(id).first<{ expires_at: string | null }>())!.expires_at;
@@ -194,10 +217,25 @@ describe("owner inboxes", () => {
     expect(r.status).toBe(200);
     const tokenId = (await call("GET", "/v2/tokens", { token: a.owner_key })).json.tokens[0].id;
     expect(r.json.inboxes).toEqual([
-      { inbox_id: second.inbox_id, address: second.address, created_at: second.created_at, expires_at: null, keep: true, created_by_token: tokenId, assigned_token: null, message_count: 0 },
-      { inbox_id: first.inbox_id, address: first.address, created_at: "2026-01-01", expires_at: first.expires_at, keep: false, created_by_token: tokenId, assigned_token: null, message_count: 2 },
+      { inbox_id: second.inbox_id, address: second.address, created_at: second.created_at, expires_at: null, keep: true, created_by_token: tokenId, assigned_token: null, message_count: 0, message_count_capped: false },
+      { inbox_id: first.inbox_id, address: first.address, created_at: "2026-01-01", expires_at: first.expires_at, keep: false, created_by_token: tokenId, assigned_token: null, message_count: 2, message_count_capped: false },
     ]);
     expect(r.text).not.toContain("secret subject");
+  });
+
+  it.each([
+    [2000, 2000, false],
+    [2001, 2001, true],
+    [2500, 2001, true],
+  ])("counts at most 2,001 messages per inbox (%i held)", async (held, count, capped) => {
+    const { owner_key, agent_token } = await signup();
+    const inbox = await newInbox(agent_token);
+    await env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${held}) ` +
+        "INSERT INTO messages (id, inbox_id, received_at) SELECT 'em_' || i, ?, '2026-01-01' FROM n",
+    ).bind(inbox.inbox_id).run();
+    const [listed] = (await call("GET", "/v2/owner/inboxes", { token: owner_key })).json.inboxes;
+    expect(listed).toMatchObject({ message_count: count, message_count_capped: capped });
   });
 
   it("returns at most 500", async () => {
