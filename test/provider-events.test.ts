@@ -78,6 +78,21 @@ describe("POST /internal/resend/events", () => {
     expect((await post(big, await signed(big))).status).toBe(413);
   });
 
+  it("only ever moves a message's status up: a complaint or hard bounce is never undone by a later soft bounce", async () => {
+    const a = await migratedAccount({ plan: "reef" });
+    await v1("POST", "/api/mail/send", a.token, { to: "u@example.com", subject: "s", body_text: "b" });
+    const id = (await env.DB.prepare("SELECT provider_id FROM sent_messages").first<{ provider_id: string }>())!.provider_id;
+    const event = async (type: string, bounce?: string) => {
+      const body = JSON.stringify({ type, data: { email_id: id, ...(bounce && { bounce: { type: bounce } }) } });
+      await post(body, await signed(body));
+      return (await env.DB.prepare("SELECT status FROM sent_messages").first<{ status: string }>())!.status;
+    };
+    expect(await event("email.bounced", "Transient")).toBe("bounced_soft");
+    expect(await event("email.complained")).toBe("complained");
+    expect(await event("email.bounced", "Permanent")).toBe("complained");
+    expect(await event("email.bounced", "Transient")).toBe("complained");
+  });
+
   it("ignores events it has no use for", async () => {
     const body = JSON.stringify({ type: "email.delivered", data: { email_id: "x" } });
     expect((await post(body, await signed(body))).json).toEqual({ ok: true, ignored: true });

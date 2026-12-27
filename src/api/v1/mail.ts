@@ -35,8 +35,6 @@ export async function readMail(c: Context<AppEnv>) {
   c.set("auditTarget", m.id);
   return c.json({
     ...v1Summary(m, box.ttlDays),
-    // A subject the sender's signature did not cover is not stored; the raw message still has it.
-    subject: m.subject ?? body?.subject ?? null,
     to_addr: box.address,
     body_text: body?.text ?? null,
     body_html: body?.html ?? null,

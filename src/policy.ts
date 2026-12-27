@@ -136,7 +136,10 @@ async function findToken(db: D1Database, secret: string, schemes: readonly strin
 async function activateReplacement(db: D1Database, tokenId: string, oldId: string): Promise<void> {
   const now = nowIso();
   await db.batch([
-    db.prepare("UPDATE tokens SET replaces_token_id = NULL WHERE id = ? AND replaces_token_id = ?").bind(tokenId, oldId),
+    // The old token's sending suspension, if any, comes along (see POST /api/recover).
+    db
+      .prepare("UPDATE tokens SET replaces_token_id = NULL, send_suspended_at = COALESCE(send_suspended_at, (SELECT o.send_suspended_at FROM tokens o WHERE o.id = ?2)) WHERE id = ?1 AND replaces_token_id = ?2")
+      .bind(tokenId, oldId),
     db.prepare("UPDATE inboxes SET assigned_token = ?1 WHERE assigned_token = ?2 AND keep = 1").bind(tokenId, oldId),
     db.prepare("UPDATE webhooks SET token_id = ?1, v2_changed_at = ?3 WHERE token_id = ?2").bind(tokenId, oldId, now),
     db.prepare("UPDATE tokens SET revoked_at = ?1, v2_changed_at = ?1 WHERE (id = ?2 OR (replaces_token_id = ?2 AND id != ?3)) AND revoked_at IS NULL").bind(now, oldId, tokenId),

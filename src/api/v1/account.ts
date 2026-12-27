@@ -7,7 +7,7 @@ import { audit } from "../../audit";
 import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../../lib/crypto";
 import { ApiError } from "../../lib/errors";
 import { readBody } from "../../lib/http";
-import { HOUR, checkRate } from "../../lib/ratelimit";
+import { DAY, HOUR, checkRate } from "../../lib/ratelimit";
 import { isoIn, nowIso } from "../../lib/time";
 import { getMailer } from "../../mailer";
 import { track } from "../../metrics";
@@ -25,13 +25,26 @@ export function addressesGone(): never {
 
 const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
 
-// Per hour: 10 per requesting network (/32 or /64, HMAC-keyed as owner signup is, so rate_events holds no IP)
-// and 3 per address (HMAC of the address, so it holds no address either).
+// Per hour: 10 per requester (/32 or /64) and 40 per network (/24 or /48), HMAC-keyed as owner signup is, so
+// rate_events holds no IP; and 3 per address (HMAC of the address, so it holds no address either).
 async function rateLimitRecover(c: Context<AppEnv>, address: string): Promise<void> {
   const secret = rateKeySecret(c.env);
-  const { narrow } = await ipBuckets(c.req.header("CF-Connecting-IP") ?? "unknown", secret);
+  const { narrow, wide } = await ipBuckets(c.req.header("CF-Connecting-IP") ?? "unknown", secret);
   await checkRate(c.env.DB, `recover-ip:${narrow}`, 10, HOUR);
+  await checkRate(c.env.DB, `recover-net:${wide}`, 40, HOUR);
   await checkRate(c.env.DB, `recover:${await rateDigest(secret, `address:${address}`)}`, 3, HOUR);
+}
+
+// Requests that matched nothing, across everyone, in any 24 hours. Each spends an owner-mail slot (so a match
+// cannot be told from a miss), so without this, guesses could use up the mail budget signups need. Past it,
+// recovery pauses for everyone, match or not, until the oldest miss is a day old.
+const RECOVER_MISSES_PER_DAY = 20;
+const RECOVER_MISS_KEY = "recover-miss";
+
+async function recoverPaused(db: D1Database): Promise<boolean> {
+  const since = new Date(Date.now() - DAY).toISOString();
+  const n = await db.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = ? AND ts >= ?").bind(RECOVER_MISS_KEY, since).first<number>("n");
+  return (n ?? 0) >= RECOVER_MISSES_PER_DAY;
 }
 
 // A match issues a new sm_ token and emails it to the recovery address (never in the response). The old token
@@ -46,6 +59,9 @@ export async function recoverV1(c: Context<AppEnv>) {
     throw new ApiError(400, "invalid_request", "Send the address and its recovery email.", 'Send {"address": "name@shellmail.ai", "recovery_email": "you@example.com"}.');
   }
   await rateLimitRecover(c, address);
+  if (await recoverPaused(c.env.DB)) {
+    throw new ApiError(503, "recover_busy", "Address recovery is paused for now after too many requests that matched nothing.", "Try again in a few hours.");
+  }
   // One slot of the owner-mail budget (OWNER_MAIL_DAILY_CAP), spent for every request, match or not.
   await takeMailBudget(c);
   c.executionCtx.waitUntil(reissue(c, address, email).catch((err) => console.error("v1_recover_failed", err instanceof Error ? err.name : typeof err)));
@@ -57,14 +73,17 @@ async function reissue(c: Context<AppEnv>, address: string, email: string): Prom
   const db = c.env.DB;
   const old = await db
     .prepare(
-      "SELECT i.id AS inbox_id, t.id AS token_id, t.owner_id, t.profile, t.send_quota_daily, t.v1_plan, t.label FROM inboxes i " +
+      "SELECT i.id AS inbox_id, t.id AS token_id, t.owner_id, t.profile, t.send_quota_daily, t.v1_plan, t.label, t.send_suspended_at FROM inboxes i " +
         "JOIN owners o ON o.id = i.owner_id JOIN tokens t ON t.id = i.assigned_token " +
         // Only a verified (never an unclaimed, Stage A) owner's address.
         "WHERE i.address = ? AND o.email = ? AND o.tier = 'verified' AND i.origin = 'v1' AND i.keep = 1 AND i.deleted_at IS NULL AND t.revoked_at IS NULL",
     )
     .bind(address, email)
-    .first<{ inbox_id: string; token_id: string; owner_id: string; profile: string; send_quota_daily: number | null; v1_plan: string | null; label: string | null }>();
-  if (!old) return track(c.env, "v1_recover", { result: "no_match" });
+    .first<{ inbox_id: string; token_id: string; owner_id: string; profile: string; send_quota_daily: number | null; v1_plan: string | null; label: string | null; send_suspended_at: string | null }>();
+  if (!old) {
+    await db.prepare("INSERT INTO rate_events (key, ts) VALUES (?, ?)").bind(RECOVER_MISS_KEY, nowIso()).run();
+    return track(c.env, "v1_recover", { result: "no_match" });
+  }
   // A recovery email on a ShellMail or special-use domain is never mailed: it could be another agent's inbox.
   if (ownerEmailProblem(email, c.env)) return track(c.env, "v1_recover", { result: "reserved_email" });
   const mailer = getMailer(c.env);
@@ -76,10 +95,12 @@ async function reissue(c: Context<AppEnv>, address: string, email: string): Prom
     db.prepare("UPDATE tokens SET revoked_at = ?1, v2_changed_at = ?1 WHERE replaces_token_id = ?2 AND revoked_at IS NULL").bind(now, old.token_id),
     db
       .prepare(
-        "INSERT INTO tokens (id, owner_id, token_hash, hash_scheme, profile, send_quota_daily, v1_plan, label, created_at, replaces_token_id, v2_changed_at) " +
-          "VALUES (?1, ?2, ?3, 'sha256', ?4, ?5, ?6, ?7, ?8, ?9, ?8)",
+        // A sending suspension goes with the address: recovering it is no way out of one. (A suspension set
+        // after this is carried when the replacement takes over, in src/policy.ts.)
+        "INSERT INTO tokens (id, owner_id, token_hash, hash_scheme, profile, send_quota_daily, v1_plan, label, created_at, replaces_token_id, v2_changed_at, send_suspended_at) " +
+          "VALUES (?1, ?2, ?3, 'sha256', ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?10)",
       )
-      .bind(tokenId, old.owner_id, await sha256Hex(token), old.profile, old.send_quota_daily, old.v1_plan, old.label, now, old.token_id),
+      .bind(tokenId, old.owner_id, await sha256Hex(token), old.profile, old.send_quota_daily, old.v1_plan, old.label, now, old.token_id, old.send_suspended_at),
   ]);
   await audit(db, { ownerId: old.owner_id, tokenId, action: "v1.recover", target: old.inbox_id, result: "ok", detail: { replaces: old.token_id } });
   await mailer.send({
@@ -142,13 +163,9 @@ export async function verifyRecoveryRequest(c: Context<AppEnv>) {
   return c.json({ ok: true, message: "If that is this address's recovery email, a code was sent to it." }, 202);
 }
 
+// Stored first: a code that could not be stored is never mailed (it could never work).
 async function sendTierCode(c: Context<AppEnv>, email: string, tokenId: string): Promise<void> {
   const code = randomCode6();
-  await getMailer(c.env).send({
-    to: email,
-    subject: "Your ShellMail verification code",
-    text: `Your ShellMail verification code is ${code}. It expires in 5 minutes. If you did not ask for this, ignore this email.`,
-  });
   await c.env.DB
     .prepare(
       "INSERT INTO owner_codes (email, purpose, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, 0) " +
@@ -156,6 +173,11 @@ async function sendTierCode(c: Context<AppEnv>, email: string, tokenId: string):
     )
     .bind(email, tierPurpose(tokenId), await sha256Hex(code), isoIn(TIER_CODE_TTL_MS))
     .run();
+  await getMailer(c.env).send({
+    to: email,
+    subject: "Your ShellMail verification code",
+    text: `Your ShellMail verification code is ${code}. It expires in 5 minutes. If you did not ask for this, ignore this email.`,
+  });
 }
 
 export async function verifyRecoveryConfirm(c: Context<AppEnv>) {

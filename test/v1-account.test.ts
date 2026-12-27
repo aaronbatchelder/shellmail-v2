@@ -1,6 +1,6 @@
 // test/v1-account.test.ts
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryOutbox } from "../src/mailer";
 import { call, signup } from "./helpers";
 import { migratedAccount, mailTo, v1 } from "./v1-helpers";
@@ -8,6 +8,7 @@ import { migratedAccount, mailTo, v1 } from "./v1-helpers";
 beforeEach(() => {
   memoryOutbox.length = 0;
 });
+afterEach(() => vi.restoreAllMocks());
 
 const tokenIn = (text: string) => /\b(sm_[a-z2-7]{32})\b/.exec(text)?.[1];
 
@@ -43,6 +44,24 @@ describe("POST /api/recover", () => {
     expect((await v1("GET", "/api/mail", a.token)).status).toBe(401);
     expect((await v1("GET", "/api/webhook", fresh)).json.url).toBe("https://hooks.example.com/a");
     expect((await v1("GET", "/api/auth/status", fresh)).json).toMatchObject({ plan: "free", daily_limit: 10 });
+  });
+
+  it("carries a sending suspension to the replacement token, even one set after the request", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    const suspend = () => env.DB.prepare("UPDATE tokens SET send_suspended_at = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(a.tokenId).run();
+    await suspend();
+    await recover(a.address, "owner@example.com");
+    const fresh = tokenIn(memoryOutbox[0]!.text)!;
+    const sendAs = (t: string) => v1("POST", "/api/mail/send", t, { to: "user@example.com", subject: "s", body_text: "b" });
+    expect((await sendAs(fresh)).json.code).toBe("send_suspended");
+    expect((await v1("GET", "/api/auth/status", fresh)).json.authentication.send_suspended).toBe(true);
+    // Suspended after the request, before the replacement's first use: still carried.
+    const b = await migratedAccount({ email: "other@example.com", local: "other" });
+    memoryOutbox.length = 0;
+    await recover(b.address, "other@example.com");
+    const freshB = tokenIn(memoryOutbox[0]!.text)!;
+    await env.DB.prepare("UPDATE tokens SET send_suspended_at = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(b.tokenId).run();
+    expect((await sendAs(freshB)).json.code).toBe("send_suspended");
   });
 
   it("keeps only the newest pending replacement", async () => {
@@ -97,6 +116,30 @@ describe("POST /api/recover", () => {
     expect(memoryOutbox).toEqual([]);
   });
 
+  it("is limited per network too: 40 an hour from one /24, however many /32s", async () => {
+    const at = (i: number, ip: string) => call("POST", "/api/recover", { ip, body: { address: `n${i}@shellmail.test`, recovery_email: "x@example.com" } });
+    for (let i = 0; i < 40; i++) {
+      await env.DB.prepare("DELETE FROM rate_events WHERE key = 'recover-miss'").run();
+      expect((await at(i, `203.0.113.${i}`)).status, `request ${i}`).toBe(200);
+    }
+    expect((await at(40, "203.0.113.200")).status).toBe(429);
+  });
+
+  it("stops for everyone, match or not, after 20 requests a day that matched nothing", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    for (let i = 0; i < 20; i++) {
+      const r = await call("POST", "/api/recover", { ip: `198.51.${i}.1`, body: { address: `n${i}@shellmail.test`, recovery_email: "x@example.com" } });
+      expect(r.status, `miss ${i}`).toBe(200);
+    }
+    memoryOutbox.length = 0;
+    const budget = (await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = 'owner-mail'").first<{ n: number }>())!.n;
+    const r = await call("POST", "/api/recover", { ip: "192.0.2.1", body: { address: a.address, recovery_email: "owner@example.com" } });
+    expect([r.status, r.json.code]).toEqual([503, "recover_busy"]);
+    expect(memoryOutbox).toEqual([]);
+    // A refused request spends no owner-mail budget.
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = 'owner-mail'").first<{ n: number }>())!.n).toBe(budget);
+  });
+
   it("is limited to 3 tries per address an hour", async () => {
     const a = await migratedAccount();
     for (let i = 0; i < 3; i++) expect((await recover(a.address, "x@example.com")).status).toBe(200);
@@ -136,6 +179,24 @@ describe("/api/auth", () => {
     expect((await v1("POST", "/api/auth/verify-recovery/confirm", a.token, { code: code === "000000" ? "000001" : "000000" })).json.code).toBe("invalid_code");
     expect((await v1("POST", "/api/auth/verify-recovery/confirm", a.token, { code })).json).toEqual({ ok: true, plan: "shell", daily_limit: 50 });
     expect((await v1("GET", "/api/auth/status", a.token)).json.authentication.recovery_email_verified).toBe(true);
+  });
+
+  it("stores the plan-check code before mailing it, so a code that could not be stored is never sent", async () => {
+    const a = await migratedAccount({ email: "owner@example.com" });
+    const DB = new Proxy(env.DB, {
+      get(t, k) {
+        if (k === "prepare") return (sql: string) => {
+          if (sql.startsWith("INSERT INTO owner_codes")) throw new Error("write failed");
+          return t.prepare(sql);
+        };
+        const v = (t as unknown as Record<string | symbol, unknown>)[k];
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+      },
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await v1("POST", "/api/auth/verify-recovery/request", a.token, { recovery_email: "owner@example.com" }, { DB });
+    expect(r.status).toBe(202);
+    expect(memoryOutbox).toEqual([]);
   });
 
   it("does not let a plan-check code work as an owner code", async () => {

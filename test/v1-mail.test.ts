@@ -1,6 +1,7 @@
 // test/v1-mail.test.ts
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { deliverRaw, pass, rawEmail } from "./helpers";
 import { migratedAccount, mailTo, onlyEmailId, v1 } from "./v1-helpers";
 
 describe("GET /api/mail", () => {
@@ -101,5 +102,25 @@ describe("PATCH and DELETE /api/mail/:id", () => {
     ]);
     await v1("DELETE", "/api/mail/em_aaaaaaaaaaaaaaaa", a.token);
     expect((await env.DB.prepare("SELECT kind, ref FROM v1_deletions").all()).results).toEqual([{ kind: "mail", ref: "abc123" }]);
+  });
+});
+
+describe("a Subject the sender's signature does not cover", () => {
+  it("is never shown: every v1 view says \"\" (a string, as openapi.json has it)", async () => {
+    const a = await migratedAccount();
+    const raw = rawEmail({ from: "a@acme.com", to: a.address, subject: "Forged subject 777", text: "Your verification code is 482913", auth: pass("acme.com") })
+      .replace("h=from:to:subject:date;", "h=from:to:date;");
+    await deliverRaw(a.address, raw);
+    const id = await onlyEmailId();
+    const views = {
+      list: (await v1("GET", "/api/mail", a.token)).json.emails[0].subject,
+      search: (await v1("GET", "/api/mail/search?q=acme", a.token)).json.emails[0].subject,
+      otp: (await v1("GET", "/api/mail/otp", a.token)).json.subject,
+      read: (await v1("GET", `/api/mail/${id}`, a.token)).json.subject,
+      threads: (await v1("GET", "/api/mail/threads", a.token)).json.threads[0].subject,
+    };
+    const tid = (await v1("GET", "/api/mail/threads", a.token)).json.threads[0].thread_id;
+    const thread = (await v1("GET", `/api/mail/threads/${tid}`, a.token)).json;
+    expect({ ...views, thread: thread.subject, threadMessage: thread.messages[0].subject }).toEqual({ list: "", search: "", otp: "", read: "", threads: "", thread: "", threadMessage: "" });
   });
 });
