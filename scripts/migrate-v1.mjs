@@ -8,7 +8,8 @@
 //     [--test-address contract-test --test-owner you@example.com]
 //
 // Real data goes to production only: a build for any other --domain must be --redact, and a --redact build
-// for shellmail.ai is refused. --names-only writes just the v1_reserved_names rows (loaded before cutover).
+// for shellmail.ai is refused. --names-only (production only) writes just the v1_reserved_names rows, loaded
+// before cutover.
 // Besides --out it writes <out>.precheck.sql: read-only counts that must all be 0 before the import is applied.
 // Prints a report of counts only. The output file holds token hashes and (unless --redact) mail: it is
 // written readable by its owner only, and must be deleted after use (docs/cutover-runbook.md).
@@ -33,6 +34,8 @@ const PRODUCTION_DOMAIN = "shellmail.ai";
 if (a.domain === PRODUCTION_DOMAIN && a.redact) throw new Error("--redact is for staging; production keeps the data");
 if (a.domain !== PRODUCTION_DOMAIN && !a.redact) throw new Error(`real v1 data goes to ${PRODUCTION_DOMAIN} only: add --redact for --domain ${a.domain}`);
 if (a["names-only"] && a["test-address"]) throw new Error("--test-address makes no sense with --names-only");
+// Staging holds the redacted names (user-N), reserved by its own import; real v1 names never go there.
+if (a["names-only"] && a.domain !== PRODUCTION_DOMAIN) throw new Error(`--names-only is for ${PRODUCTION_DOMAIN}: a staging import reserves its own redacted names`);
 
 const mapping = checkMapping(JSON.parse((await import("node:fs")).readFileSync(a.mapping, "utf8")));
 const db = new DatabaseSync(a.source, { readOnly: true });

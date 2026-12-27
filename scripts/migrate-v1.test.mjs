@@ -69,6 +69,12 @@ test("--names-only writes only the reserved names, live and held", () => {
   ]);
 });
 
+test("--names-only is for production only: staging's names come from its redacted import (user-N)", () => {
+  const r = run("--domain", "v2test.shellmail.ai", "--redact", "--names-only");
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /--names-only is for shellmail\.ai/);
+});
+
 test("a staging build with --test-address keeps that one address and prints its token once on stderr", () => {
   const r = run("--domain", "v2test.shellmail.ai", "--redact", "--test-address", "contract-test", "--test-owner", "tester@example.com");
   assert.equal(r.status, 0, r.stderr);

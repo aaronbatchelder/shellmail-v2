@@ -73,7 +73,7 @@ sqlite3 v1-copy.sqlite "SELECT COUNT(*) FROM (<the addresses query>)"     # equa
 
 The CLI refuses real data for any domain but `shellmail.ai` (a non-redacted build for staging fails) and refuses `--redact` for `shellmail.ai`.
 
-Reserved names first, for both environments (before anything else, so no one can take a v1 name in v2 meanwhile):
+Reserved names first, for production only (before anything else, so no one can take a v1 name in v2 meanwhile; runbook A8). Staging never gets real v1 names: its redacted import reserves the `user-N` names it creates, and the CLI refuses `--names-only` for any domain but `shellmail.ai`:
 
 ```bash
 node --experimental-strip-types --no-warnings ~/shellmail-v2/scripts/migrate-v1.mjs \
@@ -120,10 +120,19 @@ SELECT COUNT(*) FROM (SELECT assigned_token FROM inboxes
 
 ## Step 6. Apply (OWNER-RUN)
 
+Staging (no `v2-names.sql`: the redacted import holds its own reserved names):
+
 ```bash
-npx wrangler d1 migrations apply shellmail-v2-staging --remote --env staging    # applies 0010-0011 (Stage A) if missing, then 0012
-npx wrangler d1 execute shellmail-v2-staging --remote --env staging --file v2-names.sql
+npx wrangler d1 migrations apply shellmail-v2-staging --remote --env staging    # applies 0010-0011 (Stage A) if missing, then 0012-0013
 npx wrangler d1 execute shellmail-v2-staging --remote --env staging --file v2-import-staging.sql
+```
+
+Production (runbook A7, A8, C2): migrations, then the names, then at cutover the import:
+
+```bash
+npx wrangler d1 migrations apply shellmail-v2 --remote
+npx wrangler d1 execute shellmail-v2 --remote --file v2-names.sql
+npx wrangler d1 execute shellmail-v2 --remote --file v2-import.sql
 ```
 
 The file can be applied again: ids are derived from v1's, appended body pieces check the length they extend, and nothing a user deleted or changed in v2 comes back (tombstones in `v1_deletions`, `v2_changed_at` on tokens and webhooks). What v1 changed between runs does come through: a re-run takes v1's newer token hash, plan and webhook unless v2 changed that row. That is what makes the delta run after cutover safe.
