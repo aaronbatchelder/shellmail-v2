@@ -5,6 +5,7 @@ import type { Env } from "../env";
 import { newId } from "../lib/crypto";
 import { domainOf } from "../lib/domains";
 import { nowIso } from "../lib/time";
+import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
 import { isSenderVerified, readAuthResults } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
@@ -142,6 +143,20 @@ async function summarizeOrFailClosed(raw: ArrayBuffer, forDomain: string | null,
   }
 }
 
+// The inbox may have been deleted while its message was being processed, after the purge had already run.
+// The message is committed by now, so a failure here is only logged: it must not fail delivery.
+async function purgeIfGone(env: Env, inboxId: string, messageId: string): Promise<void> {
+  try {
+    const live = await env.DB
+      .prepare("SELECT 1 FROM inboxes WHERE id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)")
+      .bind(inboxId, nowIso())
+      .first();
+    if (!live) await purgeInbox(env, inboxId);
+  } catch (error) {
+    console.error("email_late_purge_failed", JSON.stringify({ inbox_id: inboxId, message_id: messageId, error: errorName(error) }));
+  }
+}
+
 // setReject is a permanent (5xx) refusal, used only for mail we will never accept. A transient failure
 // (D1 or R2 down) is thrown, so Cloudflare answers with a temporary 4xx and the sender retries.
 export async function handleEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
@@ -153,6 +168,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
   };
   const messageId = newId("em");
   let r2Key: string | null = null;
+  let storedIn: string;
   try {
     const now = nowIso();
     const inbox = await env.DB
@@ -173,6 +189,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     }
     const summary = await summarizeOrFailClosed(raw, inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
     await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, summary);
+    storedIn = inbox.id;
     await audit(env.DB, {
       ownerId: inbox.owner_id,
       action: "email.received",
@@ -192,4 +209,5 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     // Content-free: Cloudflare records the message of an uncaught error. No `cause`, for the same reason.
     throw new Error(`inbound_transient_failure: ${errorName(error)}`);
   }
+  await purgeIfGone(env, storedIn, messageId);
 }

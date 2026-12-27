@@ -27,3 +27,6 @@ export function clampWait(raw: string | undefined, fallback = 30, max = 60): num
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+// What long polls tell time with; tests replace it to skip the waiting.
+export const clock = { now: () => Date.now(), sleep };

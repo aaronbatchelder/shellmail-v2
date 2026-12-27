@@ -10,7 +10,8 @@
   },
   "dependencies": {
     "hono": "^5.0.5",
-    "postal-mime": "^4.3.0"
+    "postal-mime": "^4.3.0",
+    "tldts": "^7.6.10"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.11.1",

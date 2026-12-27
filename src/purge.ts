@@ -1,0 +1,27 @@
+import type { Env } from "./env";
+import { nowIso } from "./lib/time";
+
+// Deletes an inbox's mail and marks it deleted. Safe to run again.
+export async function purgeInbox(env: Env, inboxId: string): Promise<void> {
+  // Expire first, so no new mail is accepted. deleted_at is set last: if a step below fails,
+  // retention (and a repeated DELETE) can still find the inbox and finish the job.
+  const now = nowIso();
+  await env.DB
+    .prepare("UPDATE inboxes SET expires_at = ?1 WHERE id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)")
+    .bind(now, inboxId)
+    .run();
+
+  // By prefix, not by message rows: a killed handler can leave an object with no row.
+  let cursor: string | undefined;
+  do {
+    const page = await env.MAIL.list({ prefix: `${inboxId}/`, cursor });
+    if (page.objects.length) await env.MAIL.delete(page.objects.map((o) => o.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM extractions WHERE message_id IN (SELECT id FROM messages WHERE inbox_id = ?)").bind(inboxId),
+    env.DB.prepare("DELETE FROM messages WHERE inbox_id = ?").bind(inboxId),
+    env.DB.prepare("UPDATE inboxes SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL").bind(nowIso(), inboxId),
+  ]);
+}

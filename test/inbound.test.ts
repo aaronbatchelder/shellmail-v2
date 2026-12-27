@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_MESSAGE_BYTES } from "../src/inbound/handler";
-import { deliver, deliverRaw, pass, rawEmail } from "./helpers";
+import { deliver, deliverRaw, pass, rawEmail, unparsable } from "./helpers";
 
 async function makeInbox(opts: { forDomain?: string | null; expiresAt?: string | null; deletedAt?: string; settings?: object } = {}) {
   const address = `t${crypto.randomUUID().slice(0, 8)}@shellmail.test`;
@@ -29,13 +29,6 @@ function captureLogs() {
 }
 
 // Nested past postal-mime's limit of 256 levels, so parseEmail throws.
-function unparsable(to: string): string {
-  const lines = [`From: "Secret Name" <a@acme.com>`, `To: <${to}>`, "Subject: secret subject 482913", "MIME-Version: 1.0"];
-  for (let i = 0; i < 300; i++) lines.push(`Content-Type: multipart/mixed; boundary=b${i}`, "", `--b${i}`);
-  lines.push("Content-Type: text/plain", "", "Your code is 482913");
-  return lines.join("\r\n");
-}
-
 afterEach(() => vi.restoreAllMocks());
 
 describe("inbound rejection", () => {

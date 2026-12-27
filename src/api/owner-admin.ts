@@ -66,3 +66,31 @@ export async function listAudit(c: Context<AppEnv>) {
     .all();
   return c.json({ entries: rows.results });
 }
+
+const EMAIL_ID = /^em_[a-z2-7]{16}$/;
+
+// The one place a whole message leaves the service, and only to the owner. Sent as a download that must
+// not be sniffed: the content is sender-written and must never render in a browser.
+export async function rawEmail(c: Context<AppEnv>) {
+  const id = c.req.param("id")!;
+  const row = EMAIL_ID.test(id)
+    ? await c.env.DB
+        .prepare("SELECT m.r2_key, m.body_retained FROM messages m JOIN inboxes i ON i.id = m.inbox_id WHERE m.id = ? AND i.owner_id = ? AND i.deleted_at IS NULL")
+        .bind(id, ownerId(c))
+        .first<{ r2_key: string | null; body_retained: number }>()
+    : null;
+  if (!row) throw new ApiError(404, "not_found", "No email with that id.", "Check the email_id.");
+  if (!row.body_retained || !row.r2_key) {
+    throw new ApiError(410, "body_discarded", "This email's body was discarded after extraction, per your settings.", "Turn off discard_bodies to keep future bodies.");
+  }
+  const obj = await c.env.MAIL.get(row.r2_key);
+  if (!obj) throw new ApiError(410, "body_discarded", "This email's body is no longer stored.", "Bodies are deleted when the inbox expires.");
+  return new Response(obj.body, {
+    headers: {
+      "Content-Type": "message/rfc822",
+      "Content-Disposition": `attachment; filename="${id}.eml"`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    },
+  });
+}
