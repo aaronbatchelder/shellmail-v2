@@ -67,6 +67,9 @@ describe("POST /v2/start", () => {
     for (const TRY_DOMAIN of ["try.shellmail.test", "shellmail.test", "test", "not a domain"]) {
       expect((await start({}, { env: { TRY_DOMAIN }, ip: `198.51.100.${TRY_DOMAIN.length}` })).json.demo, TRY_DOMAIN).toBeNull();
     }
+    // A sibling of a DOMAIN that is itself a subdomain shares its registrable domain too.
+    const sibling = { DOMAIN: "v2.shellmail.test", TRY_DOMAIN: "try.shellmail.test" };
+    expect((await start({}, { env: sibling, ip: "198.51.100.99" })).json.demo).toBeNull();
   });
 
   it("ignores an email from the agent, and TRY_DOMAIN is reserved as an owner email", async () => {

@@ -1,7 +1,7 @@
 // src/start.ts — the pieces of the no-signup first run (POST /v2/start) that more than one module needs.
 import type { Env } from "./env";
 import { hmacBase32 } from "./lib/crypto";
-import { domainOf, hostMatches, registrableHost } from "./lib/domains";
+import { baseDomain, domainOf, hostMatches, registrableHost } from "./lib/domains";
 import { HOUR } from "./lib/ratelimit";
 import type { OwnerSettings } from "./settings";
 
@@ -49,13 +49,13 @@ export const UNCLAIMED_SETTINGS: OwnerSettings = { default_ttl: "1h", max_ttl: "
 // owners.email is NOT NULL UNIQUE. .invalid is refused by POST /v2/owners, so nobody can sign up as one.
 export const placeholderEmail = (ownerId: string) => `unclaimed+${ownerId}@unclaimed.invalid`;
 
-// TRY_DOMAIN, if it is set to a registrable domain that is not DOMAIN or one of its subdomains (blocklists
-// record registrable domains, so a subdomain would not keep the demo's reputation apart). Else null: no demo.
+// TRY_DOMAIN, if it is set to a host whose registrable domain is not DOMAIN's (blocklists record registrable
+// domains, so a subdomain or a sibling subdomain would not keep the demo's reputation apart). Else null: no demo.
 export function tryDomain(env: Env): string | null {
   const raw = env.TRY_DOMAIN?.trim().toLowerCase();
   const host = raw ? registrableHost(raw) : null;
   if (!host) return null;
-  if (hostMatches(host, env.DOMAIN) || hostMatches(env.DOMAIN, host)) return null;
+  if (hostMatches(host, env.DOMAIN) || hostMatches(env.DOMAIN, host) || baseDomain(host) === baseDomain(env.DOMAIN)) return null;
   return host;
 }
 
