@@ -50,7 +50,7 @@ export async function rateLimitCodes(c: Context<AppEnv>, email: string): Promise
   await rateLimitIp(c, "code", CODE_IP_LIMIT);
   const who = await emailRateKey(rateKeySecret(c.env), email);
   await checkRate(c.env.DB, `code:${who}`, 5, HOUR);
-  await checkRate(c.env.DB, `code-day:${who}`, 10, 24 * HOUR);
+  await checkRate(c.env.DB, `code-day:${who}`, 10, DAY);
 }
 
 // All code mail, across every owner, in any 24 hours. The default stays under Resend Free's 100 a day.
@@ -63,8 +63,8 @@ function ownerMailCap(env: Env): number {
   return Number.isInteger(n) && n >= 0 ? n : DEFAULT_OWNER_MAIL_DAILY_CAP;
 }
 
-async function mailerBusy(db: D1Database): Promise<ApiError> {
-  const freesAt = await rateFreesAt(db, OWNER_MAIL_KEY, DAY);
+async function mailerBusy(db: D1Database, cap: number): Promise<ApiError> {
+  const freesAt = await rateFreesAt(db, OWNER_MAIL_KEY, DAY, cap);
   const hours = Math.max(1, Math.ceil(((freesAt ?? Date.now() + DAY) - Date.now()) / HOUR));
   return new ApiError(503, "mailer_busy", "We have sent as many code emails today as we can.", `Try again in ${hours} hour${hours === 1 ? "" : "s"}.`, {
     retry_after_hours: hours,
@@ -73,7 +73,8 @@ async function mailerBusy(db: D1Database): Promise<ApiError> {
 
 // Spent in one statement, so parallel requests cannot pass the cap.
 export async function takeMailBudget(c: Context<AppEnv>): Promise<void> {
-  if (!(await takeRate(c.env.DB, OWNER_MAIL_KEY, ownerMailCap(c.env), DAY))) throw await mailerBusy(c.env.DB);
+  const cap = ownerMailCap(c.env);
+  if (!(await takeRate(c.env.DB, OWNER_MAIL_KEY, cap, DAY))) throw await mailerBusy(c.env.DB, cap);
 }
 
 // `budgetTaken`: the caller already spent this mail's budget slot.
