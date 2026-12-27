@@ -18,7 +18,10 @@ You use ShellMail with the address [ADDRESS]. On [DATE] at [TIME] UTC, shellmail
 **What changes**
 - **Retention**: every migrated address keeps 7 days of mail, whatever its plan, as the free tier did. [If D4 says otherwise for paid plans, say so here.]
 - **Search** also looks in the text of your emails (the visible text, not HTML or attachments). Archived mail is left out of the inbox list unless you ask for `archived=true`.
-- **Sending** can be paused for an address after repeated hard bounces or complaints (three), to protect everyone's delivery. The server also has overall daily limits; if they are reached you get `429 send_capacity_reached` and can try later.
+- **Codes** (`GET /api/mail/otp`): with `from`, you only get a code from a sender whose domain signed the email and matches `from`, so a look-alike sender cannot hand your agent a code. Without `from`, it works as before. Waiting looks at your newest 50 emails (of the last 24 hours, unless you pass `since`).
+- **Threads** show the newest 50 messages, with full text for the newest 10; older ones page with `offset` and open with `GET /api/mail/<id>`.
+- A **subject** the sender's signature did not cover is shown as an empty string.
+- **Sending** can be paused for an address after repeated hard bounces or complaints (three), to protect everyone's delivery; recovering a new token does not lift it. The server also has overall daily limits; if they are reached you get `429 send_capacity_reached` and can try later. A send that failed on the provider's side still counts toward your daily limit (it may have gone out). You cannot send to other ShellMail addresses.
 - **Webhooks** must be `https://` on the standard port and point at a public host. A webhook that was `http://` [or otherwise refused] is **not** carried over: set it again with an https URL. Redirects are no longer followed. You can now choose your own webhook secret (`PUT /api/webhook` with `"secret"`). [If D1 changes the signature format, describe the new header here.]
 - **Token recovery**: `POST /api/recover` still mails a new token to your recovery email. The old token keeps working until the new one is first used, so a recovery request someone else makes cannot cut your agent off.
 - **Errors** keep `"error"` as the human message and add `"code"` and `"next_step"`.
