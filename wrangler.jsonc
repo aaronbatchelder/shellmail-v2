@@ -21,7 +21,7 @@
     "SENTRY_ENVIRONMENT": "production"
   },
   "observability": { "enabled": true },
-  "triggers": { "crons": ["17 * * * *", "41 3 * * 1"] },
+  "triggers": { "crons": ["17 * * * *", "41 3 * * MON"] },
   // Staging: a separate Worker, database and bucket on a test subdomain. Never route shellmail.ai itself here (v1 is live).
   "env": {
     "staging": {
@@ -42,7 +42,7 @@
         "SENTRY_ENVIRONMENT": "staging"
       },
       "observability": { "enabled": true },
-      "triggers": { "crons": ["17 * * * *", "41 3 * * 1"] }
+      "triggers": { "crons": ["17 * * * *", "41 3 * * MON"] }
     }
   }
 }

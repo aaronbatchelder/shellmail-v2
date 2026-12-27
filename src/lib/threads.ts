@@ -19,9 +19,10 @@ export async function threadIdOf(h: { references?: string | null; inReplyTo?: st
 
 export const THREAD_ID = /^th_[a-z2-7]{16}$/;
 
-// A well-formed message id as it appears in a header: angle brackets, no spaces, not absurdly long.
-export const MESSAGE_ID = /^<[^<>\s]{1,250}>$/;
-const IDS = /<[^<>\s]{1,250}>/g;
+// A well-formed message id as it appears in a header: angle brackets around printable US-ASCII other than
+// "<" and ">" (no space, control, DEL or non-ASCII, RFC 5322), not absurdly long.
+export const MESSAGE_ID = /^<[\x21-\x3b\x3d\x3f-\x7e]{1,250}>$/;
+const IDS = /<[\x21-\x3b\x3d\x3f-\x7e]{1,250}>/g;
 
 // The valid message ids in a header value, in order.
 export const messageIds = (value: string | null | undefined): string[] => (value ? value.match(IDS) ?? [] : []);
