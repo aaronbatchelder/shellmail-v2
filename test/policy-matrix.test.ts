@@ -2,6 +2,7 @@
 // tested in app.test.ts; here every rule is driven with every kind of credential.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { isV1Path } from "../src/lib/errors";
 import { ROUTES } from "../src/policy";
 import { call, deliver, deliverRaw, pass, signup, unparsable } from "./helpers";
 import { start } from "./start-helpers";
@@ -50,6 +51,11 @@ const ownerRoute = (own: Outcome, other: Outcome): Row => [UNAUTH, UNAUTH, UNAUT
 // A probation token is a sibling (same owner, neither creator nor assignee) with an inbox limit it has not reached.
 const agentRoute = (own: Outcome, other: Outcome, unclaimed: Outcome = CLAIM): Row => [UNAUTH, UNAUTH, UNAUTH, WRONG, own, WRONG, other, other, unclaimed, other];
 
+// The agent tokens here are Sandbox tokens (the unclaimed and probation ones too): v1 paths refuse them all.
+// test/v1-policy.test.ts drives them with Full tokens.
+const NOT_IN_PROFILE: Outcome = [403, "not_in_profile"];
+const fullRoute: Row = [UNAUTH, UNAUTH, UNAUTH, WRONG, NOT_IN_PROFILE, WRONG, NOT_IN_PROFILE, NOT_IN_PROFILE, NOT_IN_PROFILE, NOT_IN_PROFILE];
+
 const MATRIX: Record<string, Row> = {
   "GET /health": open(OK),
   "POST /v2/owners": open([202]),
@@ -83,6 +89,7 @@ const MATRIX: Record<string, Row> = {
   "GET /v2/inboxes/:id/emails": agentRoute(OK, GONE, GONE),
   // A verified owner's token has no demo inbox; the unclaimed one sends to its own.
   "POST /v2/demo/send": agentRoute(GONE, GONE, [202]),
+  ...Object.fromEntries(Object.keys(ROUTES).filter((k) => ROUTES[k]!.auth === "agent" && (ROUTES[k] as { minProfile: string }).minProfile === "full").map((k) => [k, fullRoute])),
 };
 
 const BODIES: Record<string, unknown> = {
@@ -130,6 +137,8 @@ async function world() {
     "/v2/inboxes/:id": inbox.inbox_id,
     "/v2/inboxes/:id/code": inbox.inbox_id,
     "/v2/inboxes/:id/emails": inbox.inbox_id,
+    "/api/mail/:id": email!.id,
+    "/api/mail/threads/:id": "th_aaaaaaaaaaaaaaaa",
   };
   return { tokens, ids, aIds: [inbox.inbox_id, inbox.address, email!.id, spare.id, revoked.id] };
 }
@@ -159,7 +168,8 @@ describe("policy matrix", () => {
     const before = await stateOfA();
     const r = await call(method, path.replace(":id", ids[path] ?? ""), { token: tokens[who], body: BODIES[route] });
     expect(r.status).toBe(status);
-    expect(r.json?.error).toBe(error);
+    // v1 paths put the code in `code` (their `error` is the message, as v1 sends it).
+    expect(isV1Path(route.split(" ")[1]!) ? r.json?.code : r.json?.error).toBe(error);
     if ((who.startsWith("other owner") || who === "unclaimed agent token") && ROUTES[route]!.auth !== "none") {
       for (const id of aIds) expect(r.text).not.toContain(id);
       expect(await stateOfA()).toEqual(before);

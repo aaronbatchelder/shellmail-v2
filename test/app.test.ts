@@ -15,7 +15,7 @@ afterEach(() => {
 it("serves /health through the router", async () => {
   const r = await call("GET", "/health");
   expect(r.status).toBe(200);
-  expect(r.json).toEqual({ ok: true });
+  expect(r.json).toMatchObject({ ok: true, status: "ok" });
 });
 
 it("returns a JSON 404 with a next step", async () => {

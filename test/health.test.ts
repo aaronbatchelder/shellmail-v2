@@ -6,7 +6,7 @@ import worker from "../src/index";
 it("answers /health", async () => {
   const res = await worker.fetch(new Request("https://shellmail.test/health"), env, createExecutionContext());
   expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({ ok: true });
+  expect(await res.json()).toEqual({ ok: true, service: "shellmail", status: "ok", domain: "shellmail.test" });
 });
 
 it("has the schema applied", async () => {

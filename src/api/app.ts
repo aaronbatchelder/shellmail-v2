@@ -2,7 +2,8 @@
 import { Hono, type Context, type Handler, type MiddlewareHandler } from "hono";
 import type { Env } from "../env";
 import { audit } from "../audit";
-import { ApiError, errorBody } from "../lib/errors";
+import { ApiError, errorBody, isV1Path, v1ErrorBody } from "../lib/errors";
+import { track } from "../metrics";
 import { ROUTES, authenticate, authorize, claimRequired, type Principal } from "../policy";
 import { nowIso } from "../lib/time";
 import { formatUserCode } from "../start";
@@ -17,15 +18,22 @@ export type AppEnv = {
 export function createApp(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   app.onError((err, c) => {
-    if (err instanceof ApiError) return c.json(errorBody(err), err.status as 400);
+    const body = isV1Path(c.req.path) ? v1ErrorBody : errorBody;
+    if (err instanceof ApiError) return c.json(body(err), err.status as 400);
     console.error("unhandled error", err);
     report.error(err);
-    return c.json({ error: "internal_error", message: "Something went wrong on our side.", next_step: "Try again; if it keeps failing, report it." }, 500);
+    return c.json(body(new ApiError(500, "internal_error", "Something went wrong on our side.", "Try again; if it keeps failing, report it.")), 500);
   });
-  app.notFound((c) =>
-    c.json({ error: "not_found", message: "No such endpoint.", next_step: "See the ShellMail v2 API docs." }, 404),
-  );
+  app.notFound((c) => {
+    const e = new ApiError(404, "not_found", "No such endpoint.", "See the ShellMail v2 API docs.");
+    return c.json(isV1Path(c.req.path) ? v1ErrorBody(e) : errorBody(e), 404);
+  });
   return app;
+}
+
+function credentialPrefix(header: string | undefined): "sm" | "sma" | "smo" | "other" {
+  const secret = /^Bearer\s+(\S+)$/i.exec(header?.trim() ?? "")?.[1] ?? "";
+  return secret.startsWith("sma_") ? "sma" : secret.startsWith("smo_") ? "smo" : secret.startsWith("sm_") ? "sm" : "other";
 }
 
 // An unclaimed token is told which link its human should open, if its session is still pending.
@@ -49,6 +57,9 @@ function guard(routeKey: string): MiddlewareHandler<AppEnv> {
   const middleware: MiddlewareHandler<AppEnv> = async (c, next) => {
     const principal = await authenticate(c.env.DB, c.req.header("Authorization"));
     c.set("principal", principal);
+    // A credential that matched nothing, by its prefix only: after cutover, a rise in "sm" means v1 tokens
+    // that did not migrate (docs/cutover-runbook.md, D).
+    if (principal.kind === "invalid") track(c.env, "token_auth_failed", { prefix: credentialPrefix(c.req.header("Authorization")) });
     const ids = {
       ownerId: principal.kind === "owner" || principal.kind === "agent" ? principal.ownerId : null,
       tokenId: principal.kind === "agent" ? principal.tokenId : null,
