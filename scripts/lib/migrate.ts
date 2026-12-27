@@ -59,6 +59,11 @@ const hashed = async (prefix: string, v: string) => `${prefix}-${await sha256B32
 const redactId = async (id: string | null) => (id ? `<${await hashed("m", id.toLowerCase())}@redacted.invalid>` : null);
 const redactDomain = async (d: string | null) => (d ? `${await hashed("d", d)}.invalid` : null);
 
+// NUL cannot be stored in a rendered SQL literal (scripts/lib/sql.ts drops it), so it is dropped here,
+// before any length is measured: a body cut into pieces must have the same length rendered as counted.
+const noNul = <T extends object>(row: T): T =>
+  Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === "string" ? v.replace(/\0/g, "") : v])) as T;
+
 const batches = <T>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / PRECHECK_BATCH) }, (_, i) => xs.slice(i * PRECHECK_BATCH, (i + 1) * PRECHECK_BATCH));
 
 export async function buildImport(
@@ -66,6 +71,7 @@ export async function buildImport(
   mapping: Pick<Mapping, "token_format">,
   opts: MigrateOptions,
 ): Promise<{ statements: Stmt[]; precheck: Stmt[]; report: Report }> {
+  input = { ...input, mail: input.mail?.map(noNul), sent: input.sent?.map(noNul), webhooks: input.webhooks?.map(noNul) };
   const out: Stmt[] = [];
   const report: Report = { addresses: 0, owners: 0, plans: {}, mail: 0, sent: 0, webhooks: 0, reserved_names: 0, chunked_bodies: 0, skipped: {}, notes: {} };
   const skip = (why: string) => (report.skipped[why] = (report.skipped[why] ?? 0) + 1);

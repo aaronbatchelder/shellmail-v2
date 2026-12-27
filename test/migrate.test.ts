@@ -171,6 +171,26 @@ describe("buildImport", () => {
   });
 });
 
+describe("NUL characters", () => {
+  it("are dropped before a long body is cut into pieces, so every piece still appends", async () => {
+    const body = "a\0b" + "Z".repeat(25_000) + "END";
+    const { statements } = await buildImport(
+      {
+        addresses: [addresses[1]!],
+        mail: [{ ...mail[0]!, id: "nul", address: "beta@shellmail.ai", subject: "s\0s", body_text: body, body_html: null, received_at: NOW }],
+      },
+      { token_format: "plaintext" },
+      { domain: "shellmail.test", now: NOW },
+    );
+    // As the operator applies it: rendered SQL, where NUL cannot survive.
+    for (const s of statements) await env.DB.prepare(render(s)).run();
+    const row = await env.DB.prepare("SELECT length(body_text) AS n, substr(body_text, -3) AS tail FROM v1_bodies").first();
+    expect(row).toEqual({ n: Array.from(body).length - 1, tail: "END" });
+    // Search text is capped at 20,000 characters; its pieces append the same way.
+    expect(await env.DB.prepare("SELECT length(body) AS n, substr(body, 1, 2) AS head FROM search_text").first()).toEqual({ n: 20_000, head: "ab" });
+  });
+});
+
 describe("Stage A owners", () => {
   it("never joins a token to an unclaimed owner, even on a verified recovery email", async () => {
     await env.DB.prepare("INSERT INTO owners (id, email, owner_key_hash, tier, unclaimed_expires_at, created_at) VALUES ('own_unclaimed', 'owner@example.com', 'x', 'unclaimed', '2999-01-01T00:00:00.000Z', ?)").bind(NOW).run();
