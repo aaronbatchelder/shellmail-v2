@@ -45,7 +45,7 @@ const withRaw = mail.map((m) => {
 const pairs = await v1TokenPairs(db.prepare(EXPORT_QUERIES.v1_addresses).all().map((r) => r.address));
 const { sql, mustRecover, report } = await buildExportBack(
   {
-    mail: withRaw, sent: db.prepare(EXPORT_QUERIES.sent).all(since), deletions: db.prepare(EXPORT_QUERIES.deletions).all(since),
+    mail: withRaw, sent: db.prepare(EXPORT_QUERIES.sent).all(since), deletions: db.prepare(EXPORT_QUERIES.deletions).all(),
     tokens: db.prepare(EXPORT_QUERIES.v1_tokens).all(pairs),
   },
   mapping.export_back,

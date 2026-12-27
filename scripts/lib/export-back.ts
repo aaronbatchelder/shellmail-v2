@@ -126,7 +126,8 @@ export async function buildExportBack(
   return { sql, mustRecover, report };
 }
 
-// Read-only queries over a local copy of v2's database. Bind the cutover time to each ? (lost: three times).
+// Read-only queries over a local copy of v2's database. Bind the cutover time to each ? (lost: three times;
+// deletions: none).
 export const EXPORT_QUERIES = {
   mail:
     "SELECT m.id, i.address, m.from_address, m.from_name, m.subject, m.received_at, m.r2_key, " +
@@ -137,7 +138,9 @@ export const EXPORT_QUERIES = {
   sent:
     "SELECT s.id, i.address, s.to_address, s.subject, s.body_text, s.body_html, s.created_at, s.message_id_header FROM sent_messages s " +
     "JOIN inboxes i ON i.id = s.inbox_id WHERE i.origin = 'v1' AND s.created_at >= ? AND s.status != 'failed' ORDER BY s.created_at",
-  deletions: "SELECT kind, ref FROM v1_deletions WHERE deleted_at >= ? ORDER BY deleted_at",
+  // Every tombstone, whatever its time: v1_deletions holds only what users deleted in v2, and one written
+  // between a delta run and the cutover time must reach v1 too.
+  deletions: "SELECT kind, ref FROM v1_deletions ORDER BY deleted_at",
   // Every migrated address, deleted or not, for v1TokenPairs.
   v1_addresses: "SELECT address FROM inboxes WHERE origin = 'v1' ORDER BY address",
   // Bind: JSON [{"a": address, "t": migrated token id}] from v1TokenPairs.
