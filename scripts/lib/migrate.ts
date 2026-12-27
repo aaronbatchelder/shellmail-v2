@@ -25,6 +25,8 @@ export interface MigrateOptions {
 }
 
 export interface Report {
+  // Addresses the import has statements for. Tokens actually created: this minus the pre-check's
+  // unverified_joins (those wait for the owner's decision), which only the database can count.
   addresses: number;
   owners: number;
   plans: Record<string, number>;

@@ -90,6 +90,8 @@ describe("buildImport", () => {
     // alpha's recovery email (unverified in v1) belongs to a v2 owner now: not joined.
     expect(await precheck(built.precheck)).toEqual({ address_conflicts_1: 0, unverified_joins_1: 1 });
     await apply(built.statements);
+    // What step 7 of docs/migration.md checks: tokens created = report.addresses minus unverified_joins.
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens WHERE v1_plan IS NOT NULL").first<{ n: number }>())!.n).toBe(built.report.addresses - 1);
     const labels = (await call("GET", "/v2/tokens", { token: owner_key })).json.tokens.map((t: any) => t.label).sort();
     expect(labels).toEqual(["beta@shellmail.test", "default"]);
     expect((await call("GET", "/api/mail", { token: TOKENS.alpha })).status).toBe(401);

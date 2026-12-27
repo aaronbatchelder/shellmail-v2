@@ -97,7 +97,7 @@ node --experimental-strip-types --no-warnings ~/shellmail-v2/scripts/migrate-v1.
   --test-address contract-prod --test-owner <owner email>
 ```
 
-The report is counts only. `addresses` must equal Q2's live count minus `skipped`; every `skipped` reason needs a decision before production (`recovery_email_invalid` and `address_unsupported` addresses are not migrated and their users must be told). `notes` counts addresses that migrate but need attention: `recovery_email_reserved` (Q15) and `recovery_unverified`. The test address token is printed once on stderr; keep it for the contract run only.
+The report is counts only. `addresses` (addresses the file has statements for; tokens created are this minus the pre-check's `unverified_joins`) must equal Q2's live count minus `skipped`; every `skipped` reason needs a decision before production (`recovery_email_invalid` and `address_unsupported` addresses are not migrated and their users must be told). `notes` counts addresses that migrate but need attention: `recovery_email_reserved` (Q15) and `recovery_unverified`. The test address token is printed once on stderr; keep it for the contract run only.
 
 Each build also writes `<out>.precheck.sql`: read-only queries, one count each.
 
@@ -143,7 +143,7 @@ The file can be applied again: ids are derived from v1's, appended body pieces c
 ## Step 7. Check (OWNER-RUN, read-only, counts only)
 
 ```sql
-SELECT COUNT(*) FROM tokens WHERE v1_plan IS NOT NULL;                         -- = report.addresses
+SELECT COUNT(*) FROM tokens WHERE v1_plan IS NOT NULL;                         -- = report.addresses minus the pre-check's unverified_joins total (first run; later, recovered tokens add to it)
 SELECT COUNT(*) FROM owners WHERE owner_key_hash LIKE 'unset:%';                -- <= report.owners
 SELECT COUNT(*) FROM tokens t WHERE t.v1_plan IS NOT NULL AND NOT EXISTS
   (SELECT 1 FROM inboxes i WHERE i.assigned_token = t.id AND i.keep = 1);      -- 0: every token has its address
