@@ -291,6 +291,15 @@ describe("redaction", () => {
     expect(sql).not.toContain(t1);
   });
 
+  it("names tokens after their redacted address, so the rollback export finds them in staging", async () => {
+    await apply((await build(REDACT_KEY, { mail: [] })).statements);
+    const { EXPORT_QUERIES, v1TokenPairs } = await import("../scripts/lib/export-back");
+    const addrs = (await env.DB.prepare(EXPORT_QUERIES.v1_addresses).all<{ address: string }>()).results.map((r) => r.address);
+    const states = (await env.DB.prepare(EXPORT_QUERIES.v1_tokens).bind(await v1TokenPairs(addrs)).all<{ profile: string | null }>()).results;
+    expect(states.length).toBe(4);
+    expect(states.every((t) => t.profile === "full")).toBe(true);
+  });
+
   it("names the test address's webhook after the address it really has", async () => {
     const test = { address: "contract-test@shellmail.test", token: "sm_test000000000000000000000000001", recovery_email: "t@example.com", plan: "reef", created_at: null, recovery_verified: 1, synthetic: true };
     const hooks = [{ address: "contract-test@shellmail.test", url: "https://hooks.example.com/t", secret: "s" }];

@@ -126,8 +126,11 @@ export async function buildImport(
     // Redacted: a token nobody knows, so staging accepts none of v1's.
     const tokenHash = redact ? await sha256Hex(`sm_${randomString(32)}`) : mapping.token_format === "plaintext" ? await sha256Hex(a.token) : a.token;
     const ownerId = await stableId("own", email);
-    const tokenId = await stableId("tok", v1Address);
-    const inboxId = await stableId("ibx", v1Address);
+    // Named after the v2 address: the rollback export (scripts/lib/export-back.ts, v1TokenPairs) finds each
+    // token from its inbox's address. In production that is v1's address; redacted, user-N's, so no id
+    // can be matched against a real address either.
+    const tokenId = await stableId("tok", redact ? address : v1Address);
+    const inboxId = await stableId("ibx", redact ? address : v1Address);
     inboxes.set(v1Address, inboxId);
     v2Addresses.set(v1Address, address);
     ours.addresses.push(address);
