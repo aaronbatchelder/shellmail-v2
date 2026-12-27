@@ -227,8 +227,12 @@ export async function buildImport(
         length += Array.from(part).length;
       }
     }
-    // v1's search matched bodies: the text part, capped like inbound mail's (src/inbound/handler.ts).
-    const searchable = Array.from((bodyText ?? "").toLowerCase()).slice(0, SEARCH_TEXT_CHARS).join("");
+    // As inbound mail's (src/inbound/handler.ts): the subject and sender lower-cased here (SQLite's lower() is
+    // ASCII only), then v1's body text, capped at SEARCH_TEXT_CHARS code points.
+    const subject = opts.redact ? `Subject ${n + 1}` : m.subject;
+    const fromName = opts.redact ? (m.from_name ? "Sender" : null) : m.from_name;
+    const body = Array.from((bodyText ?? "").toLowerCase()).slice(0, SEARCH_TEXT_CHARS).join("");
+    const searchable = [subject, fromName, from].filter((v) => v).map((v) => v!.toLowerCase()).concat(body ? [body] : []).join("\n");
     if (searchable.trim()) {
       out.push(...chunks(searchable).map((part, i, all) =>
         i === 0

@@ -172,6 +172,14 @@ describe("buildImport", () => {
     expect((await call("GET", "/api/webhook", { token: beta2 })).json.url).toBe("https://mine.example.com/hook");
   });
 
+  it("makes migrated subjects and senders searchable in any case, non-ASCII too, as inbound mail is", async () => {
+    const rows = [{ ...mail[0]!, subject: "ÄRGER im Büro", from_name: "Jürgen", body_text: "nothing", body_html: null }];
+    await apply((await buildImport({ addresses, mail: rows }, { token_format: "plaintext" }, { domain: "shellmail.test", now: NOW })).statements);
+    for (const q of ["ärger", "BÜRO", "jürgen"]) {
+      expect((await call("GET", `/api/mail/search?q=${encodeURIComponent(q)}`, { token: TOKENS.alpha })).json.count, q).toBe(1);
+    }
+  });
+
   it("accepts tokens v1 kept as SHA-256 hex", async () => {
     const rows = await Promise.all(addresses.slice(0, 1).map(async (a) => ({ ...a, token: await sha256Hex(a.token) })));
     await apply((await migrate({ format: "sha256_hex", rows })).statements);
@@ -212,8 +220,10 @@ describe("NUL characters", () => {
     for (const s of statements) await env.DB.prepare(render(s)).run();
     const row = await env.DB.prepare("SELECT length(body_text) AS n, substr(body_text, -3) AS tail FROM v1_bodies").first();
     expect(row).toEqual({ n: Array.from(body).length - 1, tail: "END" });
-    // Search text is capped at 20,000 characters; its pieces append the same way.
-    expect(await env.DB.prepare("SELECT length(body) AS n, substr(body, 1, 2) AS head FROM search_text").first()).toEqual({ n: 20_000, head: "ab" });
+    // Search text: subject and sender, then the body capped at 20,000 characters; its pieces append the same way.
+    const st = (await env.DB.prepare("SELECT body FROM search_text").first<{ body: string }>())!.body;
+    expect(st.startsWith("ss\n")).toBe(true);
+    expect(st.slice(st.lastIndexOf("\n") + 1)).toBe("ab" + "z".repeat(19_998));
   });
 });
 
