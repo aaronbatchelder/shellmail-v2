@@ -1,11 +1,13 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
+import { CLIENT_HEADER, clientOf } from "../client";
 import { newId, randomString } from "../lib/crypto";
 import { baseDomain, normalizeDomain, registrableHost, senderSite } from "../lib/domains";
 import { ApiError } from "../lib/errors";
 import { clampWait, clock, readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso, parseTtl } from "../lib/time";
+import { isSynthetic, metricsEnabled, track } from "../metrics";
 import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
 import { sandboxView, withheldView, type ExtractionRow, type MessageRow } from "./views";
@@ -127,6 +129,17 @@ export async function createInbox(c: Context<AppEnv>) {
     expires_at: expiresAt,
     created_at: nowIso(),
   });
+  const client = clientOf(c.req.header(CLIENT_HEADER));
+  const synthetic = isSynthetic(c.env, p.ownerId);
+  track(c.env, "inbox_created", { anchored: forDomain !== null, keep, synthetic, client });
+  // The owner's first inbox ever: the request that sets the mark counts it, so concurrent ones count it once.
+  // After the response. The canary is left out of the funnel.
+  if (metricsEnabled(c.env) && !synthetic) c.executionCtx.waitUntil(
+    c.env.DB.prepare("UPDATE owners SET first_inbox_at = ? WHERE id = ? AND first_inbox_at IS NULL")
+      .bind(row.created_at, p.ownerId)
+      .run()
+      .then((r) => { if (r.meta.changes === 1) track(c.env, "first_inbox", { client }); }, () => undefined),
+  );
   c.set("auditTarget", row.id);
   return c.json(view(row), 201);
 }

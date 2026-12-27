@@ -5,6 +5,7 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "test:scripts": "node --test scripts/*.test.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },

@@ -15,4 +15,16 @@ export interface Env {
   RESEND_API_KEY?: string;
   // Most inboxes one retention run purges (1-200, default 200).
   RETENTION_MAX_INBOXES?: string;
+  // Workers Analytics Engine dataset for product counters (src/metrics.ts). Optional.
+  METRICS?: AnalyticsEngineDataset;
+  // Owner id of the canary account; its traffic is marked synthetic in metrics. Not a secret. Optional.
+  CANARY_OWNER_ID?: string;
+  // Error reports (src/sentry.ts). Off unless SENTRY_DSN is set.
+  SENTRY_DSN?: string;
+  SENTRY_ENVIRONMENT?: string;
+  // Opt-in weekly telemetry from a self-hosted deployment (src/telemetry.ts): "on" to enable.
+  TELEMETRY?: string;
+  TELEMETRY_URL?: string;
+  // Hosted only: salt for hashing a telemetry sender's IP for rate limiting (src/api/telemetry.ts).
+  TELEMETRY_IP_SALT?: string;
 }

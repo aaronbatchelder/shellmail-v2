@@ -419,7 +419,8 @@ describe("wait_for_code polling budget", () => {
     const r = await getCode(token, inbox, "wait=60");
     expect(r.json).toMatchObject({ error: "timeout", waited_seconds: 60 });
     expect(sleeps).toEqual([...Array(10).fill(1000), ...Array(10).fill(2000), ...Array(10).fill(3000)]);
-    // Token lookup, last_used_at, inbox, 31 polls of one statement each, audit.
-    expect(prepare).toHaveBeenCalledTimes(35);
+    // Token lookup, last_used_at, inbox, 31 polls of one statement each, audit, and the metrics check for
+    // unreadable mail after a timeout (src/api/code-metrics.ts). Still well under Workers Free's 50.
+    expect(prepare).toHaveBeenCalledTimes(36);
   });
 });

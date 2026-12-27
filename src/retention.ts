@@ -3,6 +3,7 @@
 import type { Env } from "./env";
 import { DAY, HOUR } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
+import { clampCount, track, type Values } from "./metrics";
 import { purgeInbox } from "./purge";
 import { readSettings } from "./settings";
 
@@ -24,6 +25,19 @@ export interface RetentionSummary {
   codes_deleted: number;
   rate_events_deleted: number;
   audit_deleted: number;
+}
+
+// The values recorded for a run, picked by name, so a field added to RetentionSummary later can't make the
+// point fall outside the vocabulary and be dropped. To record a new field, append it to VALUES.retention_run too.
+// Counts past the vocabulary's limit are clamped to it, so a huge run is still recorded.
+export function retentionValues(s: RetentionSummary): Values<"retention_run"> {
+  return {
+    inboxes_purged: clampCount(s.inboxes_purged),
+    inboxes_failed: clampCount(s.inboxes_failed),
+    codes_deleted: clampCount(s.codes_deleted),
+    rate_events_deleted: clampCount(s.rate_events_deleted),
+    audit_deleted: clampCount(s.audit_deleted),
+  };
 }
 
 const errorName = (error: unknown) => (error instanceof Error ? error.name : typeof error);
@@ -140,10 +154,12 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
   const start = Date.now();
   const summary: RetentionSummary = { inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 };
   // One failing step must not stop the others.
+  let stepFailed = false;
   const step = async (name: string, run: () => Promise<void>) => {
     try {
       await run();
     } catch (error) {
+      stepFailed = true;
       console.error("retention_step_failed", JSON.stringify({ step: name, error: errorName(error) }));
     }
   };
@@ -160,5 +176,6 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
   await step("inboxes", () => purgeInboxes(env, start + budgetMs, summary));
 
   console.log("retention_run", JSON.stringify(summary));
+  track(env, "retention_run", { had_failures: stepFailed || summary.inboxes_failed > 0 }, retentionValues(summary));
   return summary;
 }

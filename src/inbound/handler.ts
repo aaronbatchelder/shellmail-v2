@@ -6,11 +6,13 @@ import { newId } from "../lib/crypto";
 import { domainOf, senderSite } from "../lib/domains";
 import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
+import { isSynthetic, track } from "../metrics";
 import { purgeInbox, queuePurge } from "../purge";
 import { readSettings } from "../settings";
 import { readAuthResults, verifySender } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
 import { scanFlags } from "./flags";
+import { forgeryReason } from "./forgery";
 import { cleanHtml, cleanText } from "./hidden-text";
 import { parseEmail, type ParsedEmail } from "./parse";
 
@@ -205,8 +207,11 @@ class InboxBusy extends Error {
 export async function handleEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
   const address = message.to.trim().toLowerCase();
   const recipientDomain = domainOf(address);
+  // The inbox's owner once known, so the canary's refused and deferred mail is marked synthetic too.
+  let ownerId: string | null = null;
   const reject = (reason: "unknown_address" | "too_large" | "inbox_full") => {
     console.warn("email_rejected", JSON.stringify({ recipient_domain: recipientDomain, reason }));
+    track(env, "email_received", { outcome: `rejected_${reason}` as const, verified: false, unparsed: false, flagged: false, synthetic: isSynthetic(env, ownerId) });
     message.setReject(REJECT_MESSAGE);
   };
   const messageId = newId("em");
@@ -222,6 +227,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       .bind(address, now)
       .first<InboxRow>();
     if (!inbox) return reject("unknown_address");
+    ownerId = inbox.owner_id;
     if (message.rawSize > MAX_MESSAGE_BYTES) return reject("too_large");
     const held = (await env.DB.prepare(INBOX_COUNTS_SQL).bind(new Date(Date.now() - HOUR).toISOString(), inbox.id).first<InboxCounts>())!;
     // Thrown, not rejected: the sender is told to try again later. Comes first, so a full inbox never rejects for good.
@@ -249,7 +255,20 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       // The site only: the labels in front of it are free text the sender chose.
       detail: { sender_site: senderSite(summary.senderDomain), sender_verified: summary.verified, flags: summary.flags },
     });
+    const flags = summary.flags;
+    const synthetic = isSynthetic(env, ownerId);
+    track(env, "email_received", {
+      outcome: "stored",
+      verified: summary.verified,
+      unparsed: flags.includes("unparsed") || flags.includes("html_unparsed"),
+      flagged: flags.includes("suspicious_content") || flags.includes("hidden_text_removed"),
+      synthetic,
+    });
+    // forgery_caught has no synthetic dimension: the canary's mail is left out here.
+    const forgery = synthetic ? null : forgeryReason(summary, inbox.for_domain);
+    if (forgery) track(env, "forgery_caught", { reason: forgery });
   } catch (error) {
+    track(env, "email_received", { outcome: error instanceof InboxBusy ? "deferred" : "store_failed", verified: false, unparsed: false, flagged: false, synthetic: isSynthetic(env, ownerId) });
     const event = error instanceof InboxBusy ? "email_deferred" : "email_store_failed";
     // A deferral is expected under a flood, not a fault: log it as a warning.
     (error instanceof InboxBusy ? console.warn : console.error)(
