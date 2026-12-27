@@ -9,6 +9,8 @@ describe("review 5: hidden text and links that still showed", () => {
   it.each([
     "font:0vw serif", "font:0cm serif", "font:bold 0vh/1 a", "font:0.0ex a", "font:0mm a", "font:0Q a", "font:0pc a", "font-size:0vmin",
     "color:rgb(0 0 0 / none)", "color:hsl(0 0% 0% / none)",
+    "color:hsl(none 0% 100%)", "color:hsl(0 none 100%)",
+    "background:black;color:rgb(none none none)", "background:black;color:hsl(0 0% none)",
     "position:absolute;clip:rect(auto auto 0 auto)", "position:absolute;clip:rect(auto, 0, auto, auto)",
   ])("hides %s", async (style) => {
     expect(await text(style)).toBe("");

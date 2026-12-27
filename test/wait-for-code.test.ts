@@ -91,6 +91,27 @@ describe("wait_for_code", () => {
     expect([r.status, r.json.error, r.json.emails_received]).toEqual([504, "timeout", 1]);
   });
 
+  // The URL says nothing; its label, or the words before it, say it signs you in.
+  it("reports another domain's opaque link labelled as a sign-in button", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await deliver({
+      from: "news@other.com", to: inbox.address, subject: "Hi", auth: pass("other.com"),
+      html: `<a href="https://other.com/c/9f">Sign in</a>`,
+    });
+    const r = await getCode(token, inbox);
+    expect([r.status, r.json.error]).toEqual([409, "ignored_other_domain"]);
+  });
+
+  it("reports another domain's opaque bare link introduced as a magic link", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await deliver({
+      from: "news@other.com", to: inbox.address, subject: "Hi", auth: pass("other.com"),
+      text: "Here is your magic link:\nhttps://other.com/c/9f",
+    });
+    const r = await getCode(token, inbox);
+    expect([r.status, r.json.error]).toEqual([409, "ignored_other_domain"]);
+  });
+
   it("reports a verification link that comes after more footer links than are stored", async () => {
     const { token, inbox } = await setup({ for: "acme.com" });
     const footer = Array.from({ length: 25 }, (_, i) => `https://other.com/page${i}`);

@@ -46,6 +46,11 @@ describe("header block", () => {
     expect(await judge(message([" X-A: a", ...TOP]))).toEqual(malformed);
   });
 
+  it("is malformed when it is empty, or ends at a bare-LF blank line with a CRLFCRLF far down the body", async () => {
+    expect(await judge(message([]))).toEqual(malformed);
+    expect(await judge(TOP.join("\n") + "\n\n" + "x".repeat(100_000) + "\r\n\r\nmore")).toEqual(malformed);
+  });
+
   it("is malformed when no blank line ends it", async () => {
     expect(await judge(TOP.join("\r\n"))).toEqual(malformed);
   });
