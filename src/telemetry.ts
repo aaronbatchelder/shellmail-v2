@@ -6,7 +6,7 @@ import { nowIso } from "./lib/time";
 import { COUNT_BUCKETS, bucket } from "./metrics";
 import { VERSION } from "./version";
 
-export const TELEMETRY_CRON = "41 3 * * 1"; // Mondays 03:41 UTC; also in wrangler.jsonc
+export const TELEMETRY_CRON = "41 3 * * MON"; // Mondays 03:41 UTC; also in wrangler.jsonc. A name: Cloudflare counts 1 as Sunday
 export const DEFAULT_TELEMETRY_URL = "https://shellmail.ai/v2/telemetry";
 
 export async function buildReport(db: D1Database) {

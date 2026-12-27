@@ -136,6 +136,17 @@ describe("sentryOptions", () => {
     expect([on.enabled, on.dataCollection?.userInfo, on.release]).toEqual([true, false, VERSION]);
     expect("sendDefaultPii" in on).toBe(false);
   });
+
+  // The Fetch integration would add sentry-trace and baggage (DSN public key, org id) to every outgoing fetch,
+  // the telemetry report and the mail provider included.
+  it("adds no trace headers to outgoing requests", () => {
+    const on = sentryOptions({ SENTRY_DSN: DSN } as Env);
+    expect(on.tracePropagationTargets).toEqual([]);
+    type Named = { name: string };
+    const defaults = ["Dedupe", "EventFilters", "Fetch", "LinkedErrors"].map((name) => ({ name }));
+    const kept = (on.integrations as unknown as (d: Named[]) => Named[])(defaults).map((i) => i.name);
+    expect(kept).toEqual(["EventFilters", "LinkedErrors"]);
+  });
 });
 
 describe("a captured error", () => {
@@ -260,6 +271,20 @@ describe("retention failures", () => {
     const tags = (step: string) => scrubEvent({ message: "retention_step_failed", tags: { step, token: SECRET } } as unknown as Sentry.ErrorEvent).tags;
     expect(tags("audit")).toEqual({ step: "audit" });
     expect(tags("owner@example.com")).toBeUndefined();
+  });
+
+  // Sentry groups messages by text, not tags: each step gets its own issue only through the fingerprint.
+  it("fingerprints a failed step by name and step, and drops any other fingerprint", () => {
+    const fp = (o: object) => scrubEvent({ message: "retention_step_failed", ...o } as unknown as Sentry.ErrorEvent).fingerprint;
+    expect(fp({ tags: { step: "audit" }, fingerprint: ["x"] })).toEqual(["retention_step_failed", "audit"]);
+    expect(fp({ fingerprint: [SECRET] })).toBeUndefined();
+    expect(fp({ tags: { step: SECRET }, fingerprint: [SECRET] })).toBeUndefined();
+  });
+
+  it("sends each failed step with its own fingerprint", () => {
+    const capture = vi.spyOn(Sentry, "captureMessage").mockImplementation(() => "");
+    report.message("retention_step_failed", { step: "inboxes" });
+    expect(capture.mock.calls[0]![1]).toMatchObject({ tags: { step: "inboxes" }, fingerprint: ["retention_step_failed", "inboxes"] });
   });
 
   it("reaches Sentry from the scheduled handler, after the run finishes", async () => {

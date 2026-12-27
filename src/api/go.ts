@@ -166,7 +166,9 @@ function linkMail(c: Context<AppEnv>, s: Session, token: string) {
   return {
     subject: "Approve your agent on ShellMail",
     text:
-      `An agent${s.client ? ` (${s.client})` : ""} asked to use ShellMail with the code ${formatUserCode(s.user_code)}.\n\n` +
+      // Never the code: approving into an existing account means typing the code the owner's own agent shows,
+      // and the same mail goes to new and existing accounts alike.
+      `An agent${s.client ? ` (${s.client})` : ""} asked to use ShellMail.\n\n` +
       `If that was your agent, open this link to approve or deny it:\n${url}\n\n` +
       "The link expires in 24 hours. If you did not ask for this, ignore this email: nothing happens until someone presses Approve.",
   };
@@ -548,8 +550,11 @@ export const decideNotice = pageRoute(async (c) => {
     return renderPage("Agent revoked", paragraph("Its token no longer works. You can close this page."));
   }
   if (action === "keep") {
-    // Keeping lifts the probation, so a mail scanner submitting the form must not be able to.
-    if (turnstileMode(c.env) === "on" && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c), expectFor(c, "go-notice")))) {
+    // Keeping lifts the probation, so a mail scanner submitting the form must not be able to. Fails closed
+    // when Turnstile should be on but isn't configured, like the other /go forms.
+    const mode = turnstileMode(c.env);
+    if (mode === "unavailable") throw unavailable();
+    if (mode === "on" && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c), expectFor(c, "go-notice")))) {
       return noticeForm(c, t, { error: "The check that you are a person did not pass. Try again.", status: 403 });
     }
     await c.env.DB.prepare("UPDATE tokens SET probation_until = NULL WHERE id = ?").bind(t.id).run();

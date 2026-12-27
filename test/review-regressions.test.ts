@@ -162,6 +162,8 @@ describe("I-5: consent phishing into an existing account", () => {
     const shown = await page("GET", link);
     expect(shown.text).toContain("Someone may have sent you this link");
     expect(shown.text).not.toContain(s.user_code);
+    // Nor does the link mail: the victim could copy it from there.
+    expect(memoryOutbox.map((m) => m.text).join("\n")).not.toContain(s.user_code);
     expect(shown.text).toContain('name="confirm_code"');
     const wrong = await approve(link, {}, { confirm_code: "BBBB-BBBB" });
     expect(wrong.status).toBe(400);
@@ -169,6 +171,15 @@ describe("I-5: consent phishing into an existing account", () => {
     expect((await poll(s.session_secret)).json.status).toBe("pending");
     // A deny needs no code.
     expect(shown.text).toContain('value="deny"');
+  });
+
+  it("P5: parallel requests cannot take a probated agent past 3 inboxes", async () => {
+    const { s, link } = await phish();
+    expect((await approve(link, {}, { confirm_code: s.user_code })).status).toBe(200);
+    const tok = (await poll(s.session_secret)).json.agent_token;
+    const made = await Promise.all(Array.from({ length: 6 }, () => call("POST", "/v2/inboxes", { token: tok, body: {} })));
+    expect(made.filter((r) => r.status === 201)).toHaveLength(2); // the demo inbox is the third
+    expect(new Set(made.filter((r) => r.status !== 201).map((r) => `${r.status} ${r.json.error}`))).toEqual(new Set(["403 probation_limit"]));
   });
 
   it("P5: an added agent is mailed to the owner, with a POST-only revoke, and is on probation", async () => {
@@ -208,6 +219,18 @@ describe("I-5: consent phishing into an existing account", () => {
     expect((await page("POST", noticePath, { action: "keep" })).status).toBe(200);
     const tok = (await poll(s.session_secret)).json.agent_token;
     for (let i = 0; i < 4; i++) expect((await call("POST", "/v2/inboxes", { token: tok, body: {} })).status).toBe(201);
+  });
+
+  it("keeping fails closed without Turnstile keys off memory mode; revoking still works", async () => {
+    const { s, link } = await phish();
+    await approve(link, {}, { confirm_code: s.user_code });
+    const noticePath = /(\/go\/notice\/[a-z2-7]{32})/.exec(memoryOutbox.at(-1)!.text)![1]!;
+    const off = { env: { MAILER_MODE: "resend" as const, RESEND_API_KEY: "re_x" } };
+    expect((await page("POST", noticePath, { action: "keep" }, off)).status).toBe(503);
+    const tok = (await poll(s.session_secret)).json.agent_token;
+    for (let i = 0; i < 2; i++) await call("POST", "/v2/inboxes", { token: tok, body: {} });
+    expect((await call("POST", "/v2/inboxes", { token: tok, body: {} })).json.error).toBe("probation_limit");
+    expect((await page("POST", noticePath, { action: "revoke" }, off)).status).toBe(200);
   });
 
   it("refuses the approval when the notice can't be mailed (owner-mail budget spent)", async () => {
