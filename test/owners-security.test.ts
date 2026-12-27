@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { getMailer, memoryOutbox } from "../src/mailer";
 import { sha256Hex } from "../src/lib/crypto";
-import { call, signup } from "./helpers";
+import { call, emailKey, signup } from "./helpers";
 
 const lastCode = () => /\b(\d{6})\b/.exec(memoryOutbox.at(-1)!.text)![1];
 const wrongFor = (code: string) => (code === "000000" ? "111111" : "000000");
@@ -120,7 +120,8 @@ describe("rate limits", () => {
   it.each(["/v2/owners", "/v2/owners/recover"])("cap code emails at 10 a day per email on %s", async (path) => {
     // Older than the hourly window, inside the daily one.
     const earlier = new Date(Date.now() - 2 * 3_600_000).toISOString();
-    const seed = () => env.DB.prepare("INSERT INTO rate_events (key, ts) VALUES ('code-day:d@example.com', ?)").bind(earlier).run();
+    const key = await emailKey("code-day", "d@example.com");
+    const seed = () => env.DB.prepare("INSERT INTO rate_events (key, ts) VALUES (?, ?)").bind(key, earlier).run();
     for (let i = 0; i < 9; i++) await seed();
     const ask = () => call("POST", path, { body: { email: "d@example.com" } });
     expect((await ask()).status).toBe(202);
@@ -137,7 +138,7 @@ describe("rate limits", () => {
     // No CF-Connecting-IP in tests, so every call shares one IP bucket (20 per hour).
     for (let i = 0; i < 20; i++) await start(`ip${i}@example.com`);
     expect((await start("victim@example.com")).status).toBe(429);
-    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = 'code:victim@example.com'").first<{ n: number }>();
+    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = ?").bind(await emailKey("code", "victim@example.com")).first<{ n: number }>();
     expect(n!.n).toBe(0);
   });
 });

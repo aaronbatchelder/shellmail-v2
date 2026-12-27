@@ -3,15 +3,21 @@ import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test"
 import { env } from "cloudflare:workers";
 import worker from "../src/index";
 import { memoryOutbox } from "../src/mailer";
+import { emailRateKey } from "../src/lib/ratekeys";
 
-export async function call(method: string, path: string, opts: { token?: string; body?: unknown } = {}) {
+// The rate_events key a code request for `email` records under `name`, with the test RATE_KEY_SECRET.
+export const emailKey = async (name: "code" | "code-day", email: string) => `${name}:${await emailRateKey(env.RATE_KEY_SECRET!, email)}`;
+
+// `ip` sets CF-Connecting-IP; `env` overrides bindings for this one call.
+export async function call(method: string, path: string, opts: { token?: string; body?: unknown; ip?: string; env?: Partial<Cloudflare.Env> } = {}) {
   const headers: Record<string, string> = {};
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  if (opts.ip) headers["CF-Connecting-IP"] = opts.ip;
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   const ctx = createExecutionContext();
   const res = await worker.fetch(
     new Request(`https://shellmail.test${path}`, { method, headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined }),
-    env,
+    opts.env ? { ...env, ...opts.env } : env,
     ctx,
   );
   await waitOnExecutionContext(ctx);
