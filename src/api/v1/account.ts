@@ -121,6 +121,9 @@ export async function deleteAddress(c: Context<AppEnv>) {
   await c.env.DB.batch([
     // The token, and any replacement POST /api/recover issued for it.
     c.env.DB.prepare("UPDATE tokens SET revoked_at = ?1, v2_changed_at = ?1 WHERE (id = ?2 OR replaces_token_id = ?2) AND revoked_at IS NULL").bind(now, box.tokenId),
+    // With the token: once it is revoked the caller can't retry, so the address must stop taking mail now and
+    // be one retention finishes purging if the purge below fails.
+    c.env.DB.prepare("UPDATE inboxes SET expires_at = ?1 WHERE id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)").bind(now, box.inboxId),
     c.env.DB.prepare("DELETE FROM webhooks WHERE token_id = ?").bind(box.tokenId),
     ...(box.origin === "v1" ? [c.env.DB.prepare("INSERT INTO v1_deletions (kind, ref, deleted_at) VALUES ('address', ?, ?)").bind(box.address, now)] : []),
   ]);
