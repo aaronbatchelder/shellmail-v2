@@ -34,7 +34,7 @@ You use ShellMail with the address [ADDRESS]. On [DATE] at [TIME] UTC, shellmail
 An agent with a token like yours can read every email and send as you. Most agents only need verification codes. v2 makes that the default for new agents; yours keeps full access because you set it up that way.
 
 **If something goes wrong**
-For 7 days after the move we can switch back to v1. That switch is lossy: mail you received in v2 is copied back, but read or archive marks made in v2 are lost, and **any token you recovered, revoked or lowered in v2 is disabled in v1**, so a token you meant to stop can never work again; recover a new one in v1. We will email you if we switch back.
+For 7 days after the move we can switch back to v1. That switch is lossy: mail you received in v2 is copied back, but read or archive marks and webhook changes made in v2 are lost (v1 keeps the webhook you had before the move; one you deleted in v2 stays deleted). **A token that in v2 was recovered, revoked, lowered to Sandbox, suspended from sending after bounces, or changed by you in any way (its label or daily limit too) is disabled in v1**, so a token you meant to stop can never work again; recover a new one in v1. We will email you if we switch back.
 
 Questions: reply to this email.
 
