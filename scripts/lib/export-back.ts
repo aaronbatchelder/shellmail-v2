@@ -71,6 +71,11 @@ export async function buildExportBack(
   const sql: string[] = [];
   const report: ExportReport = { tokens_disabled: 0, mail: 0, mail_without_body: 0, sent: 0, deletions: 0, skipped_templates: [] };
   const deleted = new Set(input.deletions.filter((d) => d.kind === "address").map((d) => d.ref));
+  // An address deleted in v2 must not come back to life in v1, token and all: without delete_address there is
+  // no statement that removes it, so refuse rather than leave its token working.
+  if (deleted.size && !templates.delete_address) {
+    throw new Error("mapping.export_back.delete_address is required: v2 deleted addresses that v1 would serve again");
+  }
   // Addresses deleted in v2 go with delete_address below; every other changed token is disabled first.
   const mustRecover = (input.tokens ?? []).filter((t) => mustDisable(t) && !deleted.has(t.address)).map((t) => t.address);
   if (mustRecover.length && !templates.disable_token) {

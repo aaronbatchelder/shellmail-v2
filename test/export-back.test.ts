@@ -51,4 +51,16 @@ describe("export-back", () => {
     expect(sql.at(-1)).toBe("DELETE FROM addrs WHERE addr = 'deleted@shellmail.ai';");
     expect(report.tokens_disabled).toBe(4);
   });
+
+  it("skips disabling a deleted address's token only when delete_address will delete it; otherwise refuses", async () => {
+    const input = {
+      mail: [], sent: [], deletions: [{ kind: "address", ref: "gone@shellmail.ai" }],
+      tokens: [{ address: "gone@shellmail.ai", revoked_at: "t", v2_changed_at: "t", send_suspended_at: null, profile: "full" }],
+    };
+    const noDelete = { mail_insert: templates.mail_insert, disable_token: "UPDATE a SET t = 'x' WHERE addr = :address" };
+    await expect(buildExportBack(input, noDelete)).rejects.toThrow(/delete_address is required/);
+    const { sql, mustRecover } = await buildExportBack(input, { ...noDelete, delete_address: templates.delete_address });
+    expect(sql).toEqual(["DELETE FROM addrs WHERE addr = 'gone@shellmail.ai';"]);
+    expect(mustRecover).toEqual([]);
+  });
 });
