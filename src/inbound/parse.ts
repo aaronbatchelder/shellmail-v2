@@ -31,10 +31,25 @@ const CONTINUATION = /^[ \t]+[^ \t]/; // a line of only whitespace ends the bloc
 // postal-mime ends the header block at a line it can't read, at a bare-LF blank line, and folds on a bare CR. A DKIM
 // verifier may read on, and check headers further down than the ones we see. So the block, up to the first
 // CRLFCRLF, has to be one that can be read only one way, and hold as many fields as the parser found.
+// Where the first CRLFCRLF starts, or -1 if a NUL, bare LF or bare CR comes first: then the block is malformed
+// anyway, and the body (up to the whole message) is never scanned or decoded.
+function headerEnd(bytes: Uint8Array): number {
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    if (b === 0 || b === 10) return -1;
+    if (b === 13) {
+      if (bytes[i + 1] !== 10) return -1;
+      if (bytes[i + 2] === 13 && bytes[i + 3] === 10) return i;
+      i++;
+    }
+  }
+  return -1;
+}
+
 function isHeaderMalformed(raw: ArrayBuffer, parsedFields: number): boolean {
   const bytes = new Uint8Array(raw);
-  const end = bytes.findIndex((b, i) => b === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10);
-  if (end < 0) return true;
+  const end = headerEnd(bytes);
+  if (end <= 0) return true;
   const lines = new TextDecoder("latin1").decode(bytes.subarray(0, end)).split("\r\n");
   let fields = 0;
   for (const [i, line] of lines.entries()) {
