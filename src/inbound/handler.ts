@@ -8,6 +8,7 @@ import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
 import { isSynthetic, track } from "../metrics";
 import { purgeInbox, queuePurge } from "../purge";
+import { threadIdOf } from "../lib/threads";
 import { readSettings } from "../settings";
 import { demoSenderAccepted, isDemoInbox } from "../start";
 import { readAuthResults, verifySender } from "./auth-results";
@@ -67,6 +68,7 @@ interface Summary {
   subject: string | null;
   messageId: string | null;
   inReplyTo: string | null;
+  references: string | null;
   senderDomain: string | null;
   verified: boolean;
   auth: object | null;
@@ -93,6 +95,7 @@ const unparsed = (): Summary => ({
   subject: null,
   messageId: null,
   inReplyTo: null,
+  references: null,
   senderDomain: null,
   verified: false,
   auth: null,
@@ -119,6 +122,7 @@ async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Dat
     subject: subjectUnsigned ? null : truncate(parsed.subject, MAX_SUBJECT_CHARS),
     messageId: truncate(parsed.messageId, MAX_HEADER_CHARS),
     inReplyTo: truncate(parsed.inReplyTo, MAX_HEADER_CHARS),
+    references: truncate(parsed.references, MAX_HEADER_CHARS),
     senderDomain,
     verified,
     // <style> rules trip on ordinary preheaders, so this is recorded but is not a flag.
@@ -135,14 +139,15 @@ async function store(
   m: { id: string; inboxId: string; receivedAt: string; size: number; r2Key: string | null },
   s: Summary,
 ): Promise<void> {
+  const threadId = await threadIdOf(s, m.id);
   const stmts = [
     db
       .prepare(
-        "INSERT INTO messages (id, inbox_id, received_at, from_address, from_name, subject, message_id_header, in_reply_to, thread_id, " +
-          "sender_domain, sender_site, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, inbox_id, received_at, from_address, from_name, subject, message_id_header, in_reply_to, references_header, thread_id, " +
+          "sender_domain, sender_site, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .bind(
-        m.id, m.inboxId, m.receivedAt, s.fromAddress, s.fromName, s.subject, s.messageId, s.inReplyTo, s.inReplyTo ?? s.messageId,
+        m.id, m.inboxId, m.receivedAt, s.fromAddress, s.fromName, s.subject, s.messageId, s.inReplyTo, s.references, threadId,
         s.senderDomain, senderSite(s.senderDomain), s.verified ? 1 : 0, s.auth && JSON.stringify(s.auth), m.size, m.r2Key, JSON.stringify(s.flags), m.r2Key ? 1 : 0,
       ),
     ...s.codes.map((value, i) =>
@@ -182,6 +187,7 @@ export async function writeDemoMessage(env: Env, inbox: { id: string; ownerId: s
     subject,
     messageId: `<${newId("em")}@shellmail-demo>`,
     inReplyTo: null,
+    references: null,
     senderDomain: domainOf(from),
     verified: true,
     auth: { source: "verified-demo" },

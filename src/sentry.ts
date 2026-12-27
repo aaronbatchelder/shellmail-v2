@@ -12,12 +12,12 @@ import { ROUTES } from "./policy";
 import { VERSION } from "./version";
 
 const MAX_TEXT = 200;
-const ID = /\b(?:ibx|em|tok|own|ex|ses)_[a-z0-9]+\b/gi;
+const ID = /\b(?:ibx|em|tok|own|ex|ses|snt|th|whk)_[a-z0-9]+\b/gi;
 
 // Free text from an error: whatever it says, these never leave.
 export function scrubText(s: string): string {
   return s
-    .replace(/\bsm[aost]_[A-Za-z0-9_-]+/g, "<secret>")
+    .replace(/\bsm[aost]?_[A-Za-z0-9_-]+/g, "<secret>")
     .replace(/\bhttps?:\/\/\S+/gi, "<url>")
     .replace(/[^\s@<>()"']+@[^\s@<>()"']+/g, "<email>")
     .replace(ID, ":id")
@@ -72,7 +72,7 @@ const exception = (e: Exception): Exception => ({
 });
 
 // The retention steps (src/retention.ts), the only tag value an event may carry.
-export const RETENTION_STEPS = ["owner_codes", "rate_events", "audit", "unclaimed", "start_sessions", "inboxes"] as const;
+export const RETENTION_STEPS = ["owner_codes", "rate_events", "audit", "unclaimed", "start_sessions", "messages", "sent", "v1_deletions", "inboxes"] as const;
 export type RetentionStep = (typeof RETENTION_STEPS)[number];
 const stepTag = (tags: Event["tags"]) => {
   const step = tags?.step;

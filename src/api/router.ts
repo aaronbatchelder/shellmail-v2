@@ -2,10 +2,11 @@
 import { createApp, register } from "./app";
 import { withCodeMetrics } from "./code-metrics";
 import { createInbox, deleteInbox, listEmails, listInboxes, waitForCode } from "./inboxes";
-import { createToken, deleteOwnerInbox, listAudit, listOwnerInboxes, listTokens, rawEmail, revokeToken, updateSettings } from "./owner-admin";
+import { createToken, deleteOwnerInbox, listAudit, listOwnerInboxes, listTokens, rawEmail, revokeToken, updateSettings, updateToken } from "./owner-admin";
 import { createOwner, recoverOwner, verifyOwner } from "./owners";
 import { decideLink, decideNotice, sendLink, showLink, showNotice, showStart } from "./go";
 import { pollSession, sendDemo, startSession } from "./start";
+import { me } from "./me";
 import { receiveTelemetry } from "./telemetry";
 
 export const app = createApp();
@@ -25,11 +26,13 @@ register(app, "POST /v2/owners/verify", verifyOwner);
 register(app, "POST /v2/owners/recover", recoverOwner);
 register(app, "POST /v2/tokens", createToken);
 register(app, "GET /v2/tokens", listTokens);
+register(app, "PATCH /v2/tokens/:id", updateToken);
 register(app, "DELETE /v2/tokens/:id", revokeToken);
 register(app, "PUT /v2/settings", updateSettings);
 register(app, "GET /v2/owner/inboxes", listOwnerInboxes);
 register(app, "DELETE /v2/owner/inboxes/:id", deleteOwnerInbox);
 register(app, "GET /v2/audit", listAudit);
+register(app, "GET /v2/me", me);
 register(app, "POST /v2/inboxes", createInbox);
 register(app, "GET /v2/inboxes", listInboxes);
 register(app, "DELETE /v2/inboxes/:id", deleteInbox);

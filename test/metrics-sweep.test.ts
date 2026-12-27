@@ -9,7 +9,7 @@ import { callWith, captureMetrics } from "./metrics-helpers";
 afterEach(() => vi.restoreAllMocks());
 
 // The ids and secrets this service makes: a prefix and 16 base32 characters (src/lib/crypto.ts).
-const ID = /\b(?:ibx|em|tok|own|ex)_[a-z2-7]{16}\b|\bsm[aot]_/;
+const ID = /\b(?:ibx|em|tok|own|ex)_[a-z2-7]{16}\b|\bsm[aost]?_/;
 
 it("records only vocabulary values, and nothing from the mail, across a whole session", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});

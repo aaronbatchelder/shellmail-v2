@@ -6,3 +6,11 @@ node_modules/
 __pycache__/
 *.pyc
 .claude/
+
+# Migration work files: hold tokens, hashes and mail. Never commit.
+v1-mapping.json
+*.sqlite
+v1-copy*.sql
+v2-import*.sql
+export-back*.sql
+migration-work/
