@@ -1,0 +1,76 @@
+// test/lib.test.ts
+import { describe, expect, it } from "vitest";
+import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../src/lib/crypto";
+import { parseTtl } from "../src/lib/time";
+import { baseDomain, domainOf, hostMatches, normalizeDomain } from "../src/lib/domains";
+import { clampWait } from "../src/lib/http";
+
+describe("crypto", () => {
+  it("makes prefixed ids and secrets", () => {
+    expect(newId("ibx")).toMatch(/^ibx_[a-z2-7]{16}$/);
+    expect(newSecret("sma")).toMatch(/^sma_[a-z2-7]{32}$/);
+    expect(newSecret("sma")).not.toBe(newSecret("sma"));
+  });
+  it("makes 6-digit codes", () => {
+    for (let i = 0; i < 50; i++) expect(randomCode6()).toMatch(/^\d{6}$/);
+  });
+  it("hashes and compares", async () => {
+    expect(await sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expect(safeEqual("abc", "abc")).toBe(true);
+    expect(safeEqual("abc", "abd")).toBe(false);
+    expect(safeEqual("abc", "abcd")).toBe(false);
+  });
+});
+
+describe("time", () => {
+  it("parses ttl strings", () => {
+    expect(parseTtl("30m")).toBe(30 * 60_000);
+    expect(parseTtl("2h")).toBe(2 * 3_600_000);
+    expect(parseTtl("7d")).toBe(7 * 86_400_000);
+    expect(parseTtl("0h")).toBeNull();
+    expect(parseTtl("5y")).toBeNull();
+    expect(parseTtl("abc")).toBeNull();
+  });
+});
+
+describe("domains", () => {
+  it("normalizes urls and hosts", () => {
+    expect(normalizeDomain("https://www.Acme-Cloud.io/signup?x=1")).toBe("acme-cloud.io");
+    expect(normalizeDomain("app.acme.com")).toBe("app.acme.com");
+    expect(normalizeDomain("not a domain")).toBeNull();
+    expect(normalizeDomain("localhost")).toBeNull();
+  });
+  it("matches hosts to domains", () => {
+    expect(hostMatches("mail.acme.com", "acme.com")).toBe(true);
+    expect(hostMatches("acme.com", "acme.com")).toBe(true);
+    expect(hostMatches("acme.com.evil.io", "acme.com")).toBe(false);
+    expect(hostMatches("notacme.com", "acme.com")).toBe(false);
+  });
+  it("finds sender and base domains", () => {
+    expect(domainOf("No-Reply@Mail.Acme.com")).toBe("mail.acme.com");
+    expect(domainOf("bad")).toBeNull();
+    expect(baseDomain("a.b.acme.com")).toBe("acme.com");
+    expect(baseDomain("shop.acme.co.uk")).toBe("acme.co.uk");
+    expect(baseDomain("myapp.vercel.app")).toBe("myapp.vercel.app");
+    expect(baseDomain("evil.vercel.app")).not.toBe(baseDomain("myapp.vercel.app"));
+  });
+  it("resists url and address tricks", () => {
+    expect(normalizeDomain("https://acme.com:x@evil.io/p")).toBeNull();
+    expect(normalizeDomain("https://acme.com.evil.io")).toBe("acme.com.evil.io");
+    expect(normalizeDomain("acme.com.")).toBe("acme.com");
+    expect(domainOf("a@acme.com/evil.io")).toBeNull();
+    expect(domainOf("a@acme.com:evil.io")).toBeNull();
+    expect(domainOf("a@www.x.com")).toBe("www.x.com");
+  });
+});
+
+describe("http", () => {
+  it("clamps wait seconds", () => {
+    expect(clampWait(undefined)).toBe(30);
+    expect(clampWait("5")).toBe(5);
+    expect(clampWait("999")).toBe(60);
+    expect(clampWait("-3")).toBe(0);
+    expect(clampWait("x")).toBe(30);
+    expect(clampWait("")).toBe(30);
+  });
+});

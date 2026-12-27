@@ -42,7 +42,7 @@ v2 is written from this spec and from v1's public interface (README, `openapi.js
 
 **Inbox visibility:** an agent token sees only inboxes it created plus inboxes the owner assigned to it. The owner key sees all of the owner's inboxes. Full ⊇ Reader ⊇ Sandbox: a token may call every v2 endpoint its profile or a lower profile allows.
 
-If `POST /v2/owners` gets an email that already belongs to an owner (including a migrated v1 owner), it sends a recovery code instead and says so.
+If `POST /v2/owners` gets an email that already belongs to an owner (including a migrated v1 owner), it sends a recovery code instead. The response is the same either way, so it does not reveal whether an account exists.
 
 A Full token calling v2 Reader endpoints gets the labelled view regardless of `reader_mode`; raw access stays on v1 paths.
 
@@ -61,7 +61,7 @@ A Full token calling v2 Reader endpoints gets the labelled view regardless of `r
 - Policy is deny-by-default. Each endpoint and MCP tool declares the profiles that may call it; anything undeclared is refused.
 - MCP `tools/list` returns only the tools the token's profile allows.
 - REST calls outside the profile return `not_in_profile` (403) naming the profile that would allow it.
-- Every refusal is written to the audit log.
+- Every refusal of a known owner or agent is written to the audit log. Requests with no valid credential belong to no owner; they go to the Worker logs instead, so strangers cannot grow the database.
 
 ## 5. Inboxes
 

@@ -60,6 +60,8 @@ test/*.test.ts               One test file per unit
 
 ---
 
+> **Note (2026-12-25):** the code as built on branch `phase-1-sandbox-core` is the source of truth. Review fixes there (race-safe codes and rate limits, identical signup responses, hardened domain parsing, guard checks) supersede the code blocks below where they differ.
+
 ### Task 1: Scaffold the project
 
 **Files:**
@@ -1103,7 +1105,6 @@ describe("signup", () => {
   it("sends a code and returns an owner key and a sandbox agent token", async () => {
     const start = await call("POST", "/v2/owners", { body: { email: "New@Example.com " } });
     expect(start.status).toBe(202);
-    expect(start.json.purpose).toBe("signup");
     expect(memoryOutbox.at(-1)!.to).toBe("new@example.com");
 
     const done = await call("POST", "/v2/owners/verify", { body: { email: "new@example.com", code: lastCode(), intended_use: "codes" } });
@@ -1153,7 +1154,7 @@ describe("existing owners and recovery", () => {
     await signup("dup@example.com");
     const r = await call("POST", "/v2/owners", { body: { email: "dup@example.com" } });
     expect(r.status).toBe(202);
-    expect(r.json.purpose).toBe("recover");
+    expect(memoryOutbox.at(-1)!.subject).toMatch(/recovery/);
   });
 
   it("recovery issues a new owner key and revokes the old one", async () => {
@@ -1260,8 +1261,7 @@ export async function createOwner(c: Context<AppEnv>) {
   return c.json(
     {
       status: "code_sent",
-      purpose,
-      message: existing ? "This email already has a ShellMail account, so we sent a recovery code." : "We sent a 6-digit code to that email.",
+      message: "We sent a 6-digit code to that email.", // identical for new and existing emails
       next_step: "POST /v2/owners/verify with the email and the code.",
     },
     202,
