@@ -97,6 +97,17 @@ describe("buildImport", () => {
     expect(await env.DB.prepare("SELECT reason FROM v1_reserved_names WHERE local = 'alpha'").first()).toEqual({ reason: "v1_live" });
   });
 
+  it("opts a joined v2 owner in to Full tokens, as it does a new one", async () => {
+    await signup("owner@example.com");
+    await apply((await migrate()).statements);
+    const row = await env.DB.prepare("SELECT full_tokens_allowed FROM owners WHERE email = 'owner@example.com'").first();
+    expect(row).toEqual({ full_tokens_allowed: 1 });
+    // An owner nothing was joined to is left as it was.
+    await signup("bystander@example.com");
+    await apply((await migrate()).statements);
+    expect(await env.DB.prepare("SELECT full_tokens_allowed FROM owners WHERE email = 'bystander@example.com'").first()).toEqual({ full_tokens_allowed: 0 });
+  });
+
   it("fails, never skips, when v2 already gave one of the addresses to someone else", async () => {
     await signup("someone@example.com");
     const owner = (await env.DB.prepare("SELECT id FROM owners WHERE email = 'someone@example.com'").first<{ id: string }>())!.id;

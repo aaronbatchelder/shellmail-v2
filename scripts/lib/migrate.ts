@@ -140,6 +140,8 @@ export async function buildImport(
           "WHERE tokens.v2_changed_at IS NULL AND tokens.revoked_at IS NULL",
         tokenId, tokenHash, PLAN_QUOTAS[plan]!, plan, address, created, email, ownerId, verified,
       ),
+      // A v2 owner the token was joined to is opted in to Full tokens like a new one (FULL_TOKEN_POLICY).
+      stmt("UPDATE owners SET full_tokens_allowed = 1 WHERE id = (SELECT owner_id FROM tokens WHERE id = ?) AND full_tokens_allowed = 0", tokenId),
       // Only DO NOTHING on this id: an address v2 gave someone else fails the run (UNIQUE inboxes.address).
       stmt(
         "INSERT INTO inboxes (id, owner_id, assigned_token, address, keep, expires_at, created_at, origin, message_ttl_days) " +
