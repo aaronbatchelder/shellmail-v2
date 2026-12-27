@@ -111,7 +111,9 @@ const unparsed = (): Summary => ({
 const SEARCH_TEXT_CHARS = 20_000;
 // Lower-cased here, not by SQLite (whose lower() knows only ASCII), and cut by code point so no character is
 // split. The v1 search lower-cases its query the same way.
-const searchable = (text: string) => Array.from(text.toLowerCase()).slice(0, SEARCH_TEXT_CHARS).join("");
+// Cut first (to twice as many code units, so at least SEARCH_TEXT_CHARS code points remain), so a 10 MB body
+// is never split into an array of characters.
+const searchable = (text: string) => Array.from(truncate(text, SEARCH_TEXT_CHARS * 2 + 16)!.toLowerCase()).slice(0, SEARCH_TEXT_CHARS).join("");
 
 async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, forDomain: string | null, env: Env): Promise<Summary> {
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
