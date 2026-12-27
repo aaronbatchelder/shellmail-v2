@@ -130,10 +130,11 @@ export async function createInbox(c: Context<AppEnv>) {
     created_at: nowIso(),
   });
   const client = clientOf(c.req.header(CLIENT_HEADER));
-  track(c.env, "inbox_created", { anchored: forDomain !== null, keep, synthetic: isSynthetic(c.env, p.ownerId), client });
+  const synthetic = isSynthetic(c.env, p.ownerId);
+  track(c.env, "inbox_created", { anchored: forDomain !== null, keep, synthetic, client });
   // The owner's first inbox ever: the request that sets the mark counts it, so concurrent ones count it once.
-  // After the response.
-  if (metricsEnabled(c.env)) c.executionCtx.waitUntil(
+  // After the response. The canary is left out of the funnel.
+  if (metricsEnabled(c.env) && !synthetic) c.executionCtx.waitUntil(
     c.env.DB.prepare("UPDATE owners SET first_inbox_at = ? WHERE id = ? AND first_inbox_at IS NULL")
       .bind(row.created_at, p.ownerId)
       .run()

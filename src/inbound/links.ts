@@ -2,7 +2,9 @@ import { baseDomain, isValidHost } from "../lib/domains";
 
 export interface LinkResult {
   kept: { url: string; host: string; rank: number }[];
-  ignored: { url: string; host: string | null; reason: string }[];
+  // `rank` is what another domain's link would have had on its own domain's mail: above 0 only for a
+  // verification-like link that is not boilerplate. 0 for every other refusal.
+  ignored: { url: string; host: string | null; reason: string; rank: number }[];
 }
 
 const VERIFY_HINT = /verif|confirm|activat|magic|token|log[-_]?in|sign[-_]?in|one[-_]?time|auth|reset/i;
@@ -72,8 +74,9 @@ export function extractLinks(hrefs: string[], text: string, site: string | null,
     seen.add(url);
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
     const reason = refusal(u, host, site);
-    if (reason) out.ignored.push({ url, host, reason });
-    else out.kept.push({ url, host, rank: actions.has(url) || VERIFY_HINT.test(url) ? 10 : 0 });
+    const rank = actions.has(url) || VERIFY_HINT.test(url) ? 10 : 0;
+    if (!reason) out.kept.push({ url, host, rank });
+    else out.ignored.push({ url, host, reason, rank: reason === "other_domain" && !refusal(u, host, host) ? rank : 0 });
   }
   out.kept.sort((a, b) => b.rank - a.rank);
   return out;

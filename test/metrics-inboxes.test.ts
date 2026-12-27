@@ -1,4 +1,6 @@
+import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
+import type { Env } from "../src/env";
 import { signup } from "./helpers";
 import { callWith, captureMetrics } from "./metrics-helpers";
 
@@ -35,4 +37,13 @@ it("counts a first inbox exactly once when two are created at the same moment", 
   const created = await Promise.all([1, 2, 3].map(() => callWith("POST", "/v2/inboxes", { token, body: {} })));
   expect(created.map((r) => r.status)).toEqual([201, 201, 201]);
   expect(m.of("first_inbox")).toEqual([["none"]]);
+});
+
+it("does not count the canary's first inbox", async () => {
+  const { agent_token: token } = await signup("canary-first@example.com");
+  const owner = (await env.DB.prepare("SELECT id FROM owners WHERE email = ?").bind("canary-first@example.com").first<{ id: string }>())!.id;
+  const m = captureMetrics();
+  await callWith("POST", "/v2/inboxes", { token, body: {}, env: { ...env, CANARY_OWNER_ID: owner } as Env });
+  expect(m.of("inbox_created").map((d) => d[2])).toEqual(["true"]);
+  expect(m.of("first_inbox")).toEqual([]);
 });

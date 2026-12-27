@@ -156,10 +156,12 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
   const start = Date.now();
   const summary: RetentionSummary = { inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0 };
   // One failing step must not stop the others.
+  let stepFailed = false;
   const step = async (name: RetentionStep, run: () => Promise<void>) => {
     try {
       await run();
     } catch (error) {
+      stepFailed = true;
       console.error("retention_step_failed", JSON.stringify({ step: name, error: errorName(error) }));
       // The step name only: the error itself can carry ids.
       report.message("retention_step_failed", { step: name });
@@ -178,6 +180,6 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
   await step("inboxes", () => purgeInboxes(env, start + budgetMs, summary));
 
   console.log("retention_run", JSON.stringify(summary));
-  track(env, "retention_run", { had_failures: summary.inboxes_failed > 0 }, retentionValues(summary));
+  track(env, "retention_run", { had_failures: stepFailed || summary.inboxes_failed > 0 }, retentionValues(summary));
   return summary;
 }
