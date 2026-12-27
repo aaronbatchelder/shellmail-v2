@@ -136,7 +136,7 @@ npx wrangler d1 execute shellmail-v2 --remote --file v2-names.sql
 npx wrangler d1 execute shellmail-v2 --remote --file v2-import.sql
 ```
 
-The file can be applied again: ids are derived from v1's, appended body pieces check the length they extend, and nothing a user deleted or changed in v2 comes back (tombstones in `v1_deletions`, `v2_changed_at` on tokens and webhooks). What v1 changed between runs does come through: a re-run takes v1's newer token hash, plan and webhook unless v2 changed that row. That is what makes the delta run after cutover safe.
+The file can be applied again: ids are derived from v1's, appended body pieces check the length they extend, and nothing a user deleted or changed in v2 comes back (tombstones in `v1_deletions`, `v2_changed_at` on tokens and webhooks). What v1 changed between runs does come through: a re-run takes v1's newer token hash, plan and webhook unless v2 changed that row, and for copied mail v1's read and archive marks, and drops mail v1 no longer has (deleted or expired there), unless the user marked that message in v2 since (`v1_bodies.v2_changed_at`). Mail is dropped only in the addresses of the run, and not at all when the export has no mail rows (so a broken mail query cannot empty v2). That is what makes the delta run after cutover safe.
 
 **Atomicity.** `wrangler d1 execute --file` may apply a large file in several batches, so a failure can leave part of it applied. Every statement is idempotent: fix the cause and run the same file again. Never edit the file by hand to "skip" a failing statement; a failure is a collision to decide (step 5b).
 

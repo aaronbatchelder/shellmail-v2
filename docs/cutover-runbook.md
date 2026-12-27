@@ -65,7 +65,7 @@ Times are UTC. Write each one down as you go: `FREEZE_AT` and `CUTOVER_AT` are n
 - [ ] C6. Switch, in the dashboard, exactly the A3 plan:
   - Email Routing catch-all → Worker `shellmail-v2`.
   - Workers routes to `shellmail-v2`: `shellmail.ai/api/*`, `shellmail.ai/v2/*`, `shellmail.ai/health`, `shellmail.ai/internal/*` (+ www per A3). The more specific routes win over v1's `shellmail.ai/*`.
-- [ ] C7. Delta: rebuild `v2-names.sql` and the import from a fresh export (C1), pre-check (C2), apply both. It adds mail that reached v1 before C6 and refreshes any v1 row v2 has not changed. **Re-run the step 7 checks** with the delta report's numbers.
+- [ ] C7. Delta: rebuild `v2-names.sql` and the import from a fresh export (C1), pre-check (C2), apply both. It adds mail that reached v1 before C6, refreshes any v1 row v2 has not changed (read and archive marks of copied mail included), and drops copied mail v1 no longer has unless the user marked it in v2. **Re-run the step 7 checks** with the delta report's numbers.
 - [ ] C8. Full contract on shellmail.ai: same command with `--base https://shellmail.ai --allow-send --send-to <an outside mailbox you read> --receive-manual --allow-destroy` → all PASS (send the two emails it asks for from that mailbox). (Deletes the `contract-prod` address at the end.)
 - [ ] C9. Real check with the owner's own v1 token: `npx shellmail@1 inbox`, `npx shellmail@1 otp -w 30` while signing up somewhere, `npx shellmail@1 send` to yourself.
 - [ ] C10. Canary in `v1` mode (canary/wrangler.jsonc, `CANARY_MODE=v1`, a Full `sm_` token of an owner-run address and its `V1_ADDRESS`): one run passes, meaning a verified sender's code arrives through `GET /api/mail/otp` on shellmail.ai. Keep it running through section D.

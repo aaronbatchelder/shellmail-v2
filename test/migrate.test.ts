@@ -205,6 +205,40 @@ describe("buildImport", () => {
   });
 });
 
+describe("the delta run", () => {
+  const row = (id: string, o: Partial<(typeof mail)[number]> = {}) =>
+    ({ ...mail[0]!, id, subject: `S ${id}`, received_at: "2026-12-28T10:00:00Z", message_id: `<${id}@example.net>`, is_read: 0, is_archived: 0, ...o });
+  const run = (rows: (typeof mail)[number][]) =>
+    buildImport({ addresses, mail: rows }, { token_format: "plaintext" }, { domain: "shellmail.test", now: NOW }).then((b) => apply(b.statements));
+  const ids = async () =>
+    (await env.DB.prepare("SELECT b.v1_id, m.read_at IS NOT NULL AS r, m.archived_at IS NOT NULL AS a FROM messages m JOIN v1_bodies b ON b.message_id = m.id ORDER BY b.v1_id").all()).results;
+
+  it("drops mail v1 no longer has, unless changed in v2, and carries v1's read and archive marks", async () => {
+    await run([row("d1"), row("d2"), row("d3")]);
+    // In v2 meanwhile: the user marked d3 read.
+    const d3 = (await call("GET", "/api/mail", { token: TOKENS.alpha })).json.emails.find((e: any) => e.subject === "S d3").id;
+    await call("PATCH", `/api/mail/${d3}`, { token: TOKENS.alpha, body: { is_read: true } });
+    // In v1 meanwhile: d1 and d3 deleted, d2 read and archived.
+    await run([row("d2", { is_read: 1, is_archived: 1 })]);
+    expect(await ids()).toEqual([{ v1_id: "d2", r: 1, a: 1 }, { v1_id: "d3", r: 1, a: 0 }]);
+    // Nothing of d1 is left behind, and v1's own deletion is no tombstone.
+    for (const t of ["extractions", "search_text"]) {
+      expect((await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE message_id NOT IN (SELECT id FROM messages)`).first<{ n: number }>())!.n, t).toBe(0);
+    }
+    expect(await count("v1_deletions")).toBe(0);
+    expect(await count("v1_delta")).toBe(0);
+    // v1 marking d2 unread again comes through too.
+    await run([row("d2")]);
+    expect((await ids())[0]).toEqual({ v1_id: "d2", r: 0, a: 0 });
+  });
+
+  it("drops nothing when the export has no mail at all (a broken mail query must not empty v2)", async () => {
+    await run([row("d1")]);
+    await run([]);
+    expect(await ids()).toEqual([{ v1_id: "d1", r: 0, a: 0 }]);
+  });
+});
+
 describe("NUL characters", () => {
   it("are dropped before a long body is cut into pieces, so every piece still appends", async () => {
     const body = "a\0b" + "Z".repeat(25_000) + "END";

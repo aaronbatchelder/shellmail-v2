@@ -179,10 +179,12 @@ export async function buildImport(
 
   // Copied only into an inbox that is still live: an address deleted in v2 stays deleted.
   const LIVE = "FROM inboxes i WHERE i.id = ? AND i.deleted_at IS NULL";
+  const seen: string[] = []; // every v1 mail id of this export, copied or not (delta run, below)
   for (const [n, m] of (input.mail ?? []).entries()) {
     const inboxId = inboxes.get(m.address.trim().toLowerCase());
     const received = isoOf(m.received_at);
     if (!inboxId) { skip("mail_without_address"); continue; }
+    seen.push(m.id);
     if (!received) { skip("mail_bad_date"); continue; }
     if (received < mailCutoff) { skip("mail_older_than_ttl"); continue; }
     const id = await stableId("em", m.id);
@@ -202,6 +204,12 @@ export async function buildImport(
         id, received, from, opts.redact ? (m.from_name ? "Sender" : null) : m.from_name, opts.redact ? `Subject ${n + 1}` : m.subject,
         opts.redact ? await redactId(m.message_id) : m.message_id, opts.redact ? await redactId(m.in_reply_to) : m.in_reply_to,
         threadId, senderDomain, site, m.is_read ? received : null, m.is_archived ? received : null, inboxId, m.id,
+      ),
+      // Re-run: v1's read and archive marks, unless the user changed them in v2 since.
+      stmt(
+        "UPDATE messages SET read_at = CASE WHEN ? = 1 THEN coalesce(read_at, ?) END, archived_at = CASE WHEN ? = 1 THEN coalesce(archived_at, ?) END " +
+          "WHERE id = ? AND EXISTS (SELECT 1 FROM v1_bodies b WHERE b.message_id = messages.id AND b.v2_changed_at IS NULL)",
+        m.is_read ? 1 : 0, received, m.is_archived ? 1 : 0, received, id,
       ),
     );
     const code = m.otp_code && (opts.redact ? m.otp_code.replace(/\d/g, "0") : m.otp_code);
@@ -242,6 +250,29 @@ export async function buildImport(
     }
     if (text.length > 1 || html.length > 1) report.chunked_bodies++;
     report.mail++;
+  }
+
+  // Delta run: mail copied by an earlier run that v1 no longer has (deleted there, or expired) goes, unless the
+  // user changed it in v2. Only in this run's addresses, and never when the export has no mail at all: a
+  // mail query that returned nothing must not empty v2.
+  if (seen.length) {
+    out.push(stmt("DELETE FROM v1_delta"));
+    for (const group of batches(seen)) out.push(stmt("INSERT OR IGNORE INTO v1_delta (kind, id) SELECT 'seen', value FROM json_each(?)", JSON.stringify(group)));
+    for (const group of batches(ours.inboxIds)) {
+      out.push(stmt(
+        "INSERT OR IGNORE INTO v1_delta (kind, id) SELECT 'drop', m.id FROM messages m JOIN v1_bodies b ON b.message_id = m.id " +
+          "WHERE m.inbox_id IN (SELECT value FROM json_each(?)) AND b.v2_changed_at IS NULL AND NOT EXISTS (SELECT 1 FROM v1_delta s WHERE s.kind = 'seen' AND s.id = b.v1_id)",
+        JSON.stringify(group),
+      ));
+    }
+    const DROP = "(SELECT id FROM v1_delta WHERE kind = 'drop')";
+    out.push(
+      stmt(`DELETE FROM extractions WHERE message_id IN ${DROP}`),
+      stmt(`DELETE FROM search_text WHERE message_id IN ${DROP}`),
+      stmt(`DELETE FROM v1_bodies WHERE message_id IN ${DROP}`),
+      stmt(`DELETE FROM messages WHERE id IN ${DROP}`),
+      stmt("DELETE FROM v1_delta"),
+    );
   }
 
   for (const [n, s] of (input.sent ?? []).entries()) {

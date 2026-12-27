@@ -58,7 +58,11 @@ export async function updateMail(c: Context<AppEnv>) {
     binds.push(v ? nowIso() : null);
   }
   if (!sets.length) throw new ApiError(400, "nothing_to_update", "Send is_read or is_archived.", 'Send {"is_read": true} or {"is_archived": true}.');
-  await c.env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ? AND inbox_id = ?`).bind(...binds, m.id, box.inboxId).run();
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ? AND inbox_id = ?`).bind(...binds, m.id, box.inboxId),
+    // A message copied from v1: the migration's delta run must not undo this (scripts/lib/migrate.ts).
+    c.env.DB.prepare("UPDATE v1_bodies SET v2_changed_at = ? WHERE message_id = ?").bind(nowIso(), m.id),
+  ]);
   const after = await loadSummary(c, box, m.id);
   c.set("auditTarget", m.id);
   return c.json({ ok: true, id: m.id, is_read: after.read_at !== null, is_archived: after.archived_at !== null });
