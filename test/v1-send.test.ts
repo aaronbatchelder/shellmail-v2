@@ -1,7 +1,8 @@
 // test/v1-send.test.ts
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryMailer, memoryOutbox } from "../src/mailer";
+import { purgeInbox } from "../src/purge";
 import { migratedAccount, mailTo, onlyEmailId, v1 } from "./v1-helpers";
 
 beforeEach(() => {
@@ -133,6 +134,58 @@ describe("POST /api/mail/send", () => {
     const row = await env.DB.prepare("SELECT target, detail_json FROM audit_log WHERE action = 'POST /api/mail/send'").first<{ target: string; detail_json: string }>();
     expect(JSON.parse(row!.detail_json)).toEqual({ to_domain: "example.com", reply: false });
     expect(JSON.stringify(row)).not.toMatch(/user@|Hello|Hi there/);
+  });
+});
+
+describe("review 7", () => {
+  afterEach(() => vi.restoreAllMocks());
+  // Every statement whose SQL starts with `prefix` fails when run, as D1 does.
+  const failing = (prefix: string) => {
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+      if (!sql.startsWith(prefix)) return prepare(sql);
+      const down = { run: () => Promise.reject(new Error("d1 down")) };
+      return { ...down, bind: () => down } as unknown as D1PreparedStatement;
+    });
+  };
+
+  it("keeps sends counted after the inbox is purged, with their content gone", async () => {
+    const a = await migratedAccount({ plan: "reef" });
+    expect((await send(a.token, hello)).status).toBe(201);
+    await purgeInbox(env, a.inboxId);
+    const row = await env.DB.prepare("SELECT to_address, subject, body_text, body_html, reply_to_email, provider_id FROM sent_messages").first();
+    expect(row).toEqual({ to_address: "", subject: "", body_text: null, body_html: null, reply_to_email: null, provider_id: "mem_1" });
+    // Still counted toward the owner's cap: a second address of the same owner is refused.
+    const b = await migratedAccount({ local: "other", plan: "reef" });
+    expect((await v1("POST", "/api/mail/send", b.token, hello, { SEND_OWNER_DAILY_CAP: "1" })).json.code).toBe("send_capacity_reached");
+  });
+
+  it("reports a send the provider accepted as sent, even if recording it fails", async () => {
+    const a = await migratedAccount();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    failing("UPDATE sent_messages SET status = 'sent'");
+    const r = await send(a.token, hello);
+    expect(r.status).toBe(201);
+    expect(memoryOutbox).toHaveLength(1);
+    vi.restoreAllMocks();
+    expect(await env.DB.prepare("SELECT status FROM sent_messages").first<string>("status")).not.toBe("failed");
+  });
+
+  it("keeps the provider's error when recording the failure fails too", async () => {
+    const a = await migratedAccount();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    memoryMailer.failNext = true;
+    failing("UPDATE sent_messages SET status = 'failed'");
+    expect((await send(a.token, hello)).status).toBe(502);
+  });
+
+  it("refuses a recipient domain that is not a valid host", async () => {
+    const a = await migratedAccount();
+    for (const to of ["user@.shellmail.test", "user@..com", "user@-a.com", "user@a-.com", `user@${"a".repeat(250)}.com`]) {
+      expect((await send(a.token, { ...hello, to })).json, to).toMatchObject({ field: "to", code: "invalid_field" });
+    }
+    expect(memoryOutbox).toEqual([]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM sent_messages").first<number>("n")).toBe(0);
   });
 });
 
