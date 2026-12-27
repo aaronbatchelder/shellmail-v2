@@ -160,6 +160,8 @@ Every error returns `{error, message, next_step}`. Error text never includes ema
 | `ignored_unverified` | Only unverified senders sent codes or links | Wait again; do not act on the ignored emails |
 | `timeout` (HTTP 504) | No usable code arrived before the wait ended | Wait again or resend from the site |
 | `mailer_unavailable` (HTTP 503) | The server cannot send owner codes (misconfigured) | Try later; operators set `RESEND_API_KEY` |
+| `mailer_busy` (HTTP 503) | The server has sent its daily cap of owner code emails (`OWNER_MAIL_DAILY_CAP`) | Try again in the hours given; also returned as `retry_after_hours` |
+| `rate_limit_unavailable` (HTTP 503) | Hosted server cannot key rate limits (misconfigured) | Try later; operators set `RATE_KEY_SECRET` |
 | `timeout` | Nothing matched before the timeout | How long it waited, whether anything arrived, check the address used |
 | `inbox_expired` | Inbox expired or deleted | Expiry time; create a new inbox |
 | `not_in_profile` | Tool not allowed for this token | The profile that allows it; ask the owner |
@@ -167,6 +169,7 @@ Every error returns `{error, message, next_step}`. Error text never includes ema
 | `no_code_found` | Email arrived but no code could be extracted | Sender and subject; the owner can inspect the raw email |
 | `rate_limited` | Too many requests | When to retry |
 | `too_many_inboxes` | The owner's live-inbox cap is reached | Delete an inbox or wait for one to expire |
+| `too_many_tokens` (HTTP 429) | The owner's live agent-token cap is reached | Revoke unused tokens with `DELETE /v2/tokens/{id}` |
 | `safety_unavailable` | Reader safety model unreachable | Fails closed: bodies withheld |
 | `gone` | v1 signup path after cutover | Upgrade command |
 

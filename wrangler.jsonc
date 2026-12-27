@@ -8,7 +8,8 @@
   "r2_buckets": [{ "binding": "MAIL", "bucket_name": "shellmail-v2-mail" }],
   // Product counters (src/metrics.ts). Optional: remove it and nothing is recorded.
   "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "shellmail_v2_events" }],
-  // Secret RATE_KEY_SECRET (wrangler secret put) keys the IP rate-limit buckets; hosted must set it (docs/deploy.md).
+  // Secret RATE_KEY_SECRET (wrangler secret put) keys the IP and per-email rate-limit buckets; hosted must set it (docs/deploy.md).
+  // Optional var RESERVED_EMAIL_DOMAINS: comma list of more domains refused as owner emails, besides DOMAIN (docs/deploy.md).
   // Optional var OWNER_MAIL_DAILY_CAP: code emails per rolling 24 h across all owners (default 80, for Resend Free).
   // Optional var RETENTION_MAX_INBOXES: inboxes purged per hourly run (default and cap 200). About 8 suits Workers Free.
   "vars": {
