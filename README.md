@@ -21,8 +21,9 @@ the web page, and no response to the agent ever contains an owner key.
         "message": "Ask your human to open verify_url and approve ..."}
 
    Keep `session_secret` out of the model's context. `demo` is `null` when the server has no `TRY_DOMAIN`, when
-   you send `"demo": false`, or when the day's demo cap is reached. Limits: 3 an hour and 10 a day per network
-   (/32 or /64), 30 a day per /24 or /48, and a service-wide hourly cap (`503 start_busy`).
+   you send `"demo": false`, or when the day's demo cap is reached. Limits: 10 an hour and 20 a day per network
+   (/32 or /64), 30 a day per /24 or /48 (`429 rate_limited` with `retry_after_s`, and a `next_step` saying when
+   to retry), and a service-wide hourly cap (`503 start_busy`).
 2. Relay to the human: "To use ShellMail on real sites, open <verify_url>; check it shows <user_code>." The link
    lasts 72 hours. The page asks for their email, checks Turnstile and emails them a sign-in link (one email per
    code); the link opens a page with **Approve** and **Deny**, best opened in the same browser. Approving creates

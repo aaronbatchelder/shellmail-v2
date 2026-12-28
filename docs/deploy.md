@@ -33,7 +33,7 @@ Settings (all optional):
 
 Limits:
 
-- `POST /v2/start`: 3 an hour and 10 a day per /32 or /64, 30 a day per /24 or /48 (HMAC keys, as for owner codes), and `START_HOURLY_CAP` across all callers.
+- `POST /v2/start`: 10 an hour and 20 a day per /32 or /64, 30 a day per /24 or /48 (HMAC keys, as for owner codes), and `START_HOURLY_CAP` across all callers. A refusal is `429 rate_limited` with `retry_after_s` and a `next_step` naming the wait and the UTC time it ends.
 - `POST /v2/start/poll`: 120 a minute per session, counting only polls that answer at once (`wait=0`, or a session no longer pending); a pending long-poll writes no rate row. Sessions last 72 hours.
 - Sign-in links: the owner-code limits (5 an hour and 10 a day per email identity, 20 an hour per narrow network, 80 per wide) and `OWNER_MAIL_DAILY_CAP`, which link mail and owner notices share with code mail. A link lasts 24 hours and allows 5 POSTs. One live link per email, and one email per session: once a link was sent, links to another email are refused (`409`). The link is stored before it is mailed.
 - Per user code: 10 attempts a day (link requests, failed Turnstile checks included, and approve or deny decisions). Codes or links that match nothing: 30 an hour per /24 or /48, then `429`; and 2,000 an hour across everyone, then `503` for all, with a `go_abuse` count and one Sentry `go_miss_flood` message an hour.

@@ -8,7 +8,7 @@ import { newId, newSecret, randomCode6, randomString, sha256Hex } from "../lib/c
 import { domainOf } from "../lib/domains";
 import { ApiError } from "../lib/errors";
 import { clampWait, clock, readBody } from "../lib/http";
-import { DAY, HOUR, checkRate, takeRate } from "../lib/ratelimit";
+import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
 import { ipBuckets, rateKeySecret } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 import type { Env } from "../env";
@@ -31,8 +31,9 @@ import {
 import { writeDemoMessage } from "../inbound/handler";
 import { agentOf } from "./inboxes";
 
-const START_PER_HOUR = 3;
-const START_PER_DAY = 10;
+// Per network: testers on one office or home network share a narrow bucket, so a few restarts must fit.
+const START_PER_HOUR = 10;
+const START_PER_DAY = 20;
 const START_WIDE_PER_DAY = 30;
 const DEFAULT_DEMO_DAILY_CAP = 1000;
 const POLLS_PER_MINUTE = 120;
@@ -51,6 +52,24 @@ function startHourlyCap(env: Env): number {
 function demoCap(env: Env): number {
   const n = Number(env.START_DEMO_DAILY_CAP?.trim() || NaN);
   return Number.isInteger(n) && n >= 0 ? n : DEFAULT_DEMO_DAILY_CAP;
+}
+
+// Like checkRate, but the refusal says when this network may start again: retry_after_s, and the wait in words.
+async function startRate(db: D1Database, key: string, limit: number, windowMs: number): Promise<void> {
+  if (await takeRate(db, key, limit, windowMs)) return;
+  const now = Date.now();
+  const at = (await rateFreesAt(db, key, windowMs, limit)) ?? now + windowMs;
+  const seconds = Math.max(1, Math.ceil((at - now) / 1000));
+  const minutes = Math.ceil(seconds / 60);
+  const wait = minutes < 120 ? `${minutes} minute${minutes === 1 ? "" : "s"}` : `${Math.ceil(minutes / 60)} hours`;
+  const until = new Date(at).toISOString().slice(11, 16);
+  throw new ApiError(
+    429,
+    "rate_limited",
+    `Too many sessions were started from this network (at most ${limit} ${windowMs >= DAY ? "a day" : "an hour"}).`,
+    `Wait ${wait} (until ${until} UTC), then start a new session (POST /v2/start). If you already have a session or token, keep using it instead.`,
+    { retry_after_s: seconds },
+  );
 }
 
 const origin = (c: Context<AppEnv>) => new URL(c.req.url).origin;
@@ -73,9 +92,9 @@ export async function startSession(c: Context<AppEnv>) {
 
   const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
   const { narrow, wide } = await ipBuckets(ip, rateKeySecret(c.env));
-  await checkRate(c.env.DB, `start-ip:${narrow}`, START_PER_HOUR, HOUR);
-  await checkRate(c.env.DB, `start-ip-day:${narrow}`, START_PER_DAY, DAY);
-  await checkRate(c.env.DB, `start-net-day:${wide}`, START_WIDE_PER_DAY, DAY);
+  await startRate(c.env.DB, `start-ip:${narrow}`, START_PER_HOUR, HOUR);
+  await startRate(c.env.DB, `start-ip-day:${narrow}`, START_PER_DAY, DAY);
+  await startRate(c.env.DB, `start-net-day:${wide}`, START_WIDE_PER_DAY, DAY);
   // Across all callers: each session writes an owner, a token and a session row, so the whole service is capped.
   if (!(await takeRate(c.env.DB, "start-global", startHourlyCap(c.env), HOUR))) {
     throw new ApiError(503, "start_busy", "Too many agents are starting right now.", "Wait up to 60 minutes, then start a new session (POST /v2/start).");
