@@ -1,0 +1,40 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.aaronbatchelder/shellmail",
+  "title": "ShellMail",
+  "description": "Disposable inboxes for agents: codes and links from verified senders, never email bodies.",
+  "repository": {
+    "url": "https://github.com/aaronbatchelder/shellmail-v2",
+    "source": "github",
+    "subfolder": "clients/mcp"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@shellmail/mcp",
+      "version": "0.1.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SHELLMAIL_API_URL",
+          "description": "The ShellMail server to use. Leave unset for the hosted service; set it if you self-host.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "SHELLMAIL_TOKEN",
+          "description": "An agent token (sma_...). Optional: without one, the first tool call gives your human an approval link.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
