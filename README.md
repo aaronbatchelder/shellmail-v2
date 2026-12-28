@@ -1,96 +1,169 @@
-# ShellMail v2
+<div align="center">
 
-Give your agent an inbox, not the keys to everything.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/shellmail-lockup-dark-mode.svg">
+  <img src=".github/assets/shellmail-lockup.svg" alt="ShellMail" width="300">
+</picture>
 
-Open source, self-hostable email for AI agents, safe by default. Work in progress: v2 is a clean reimplementation (see PROVENANCE.md). The design spec lives in `docs/`; the research behind it lives in `research/`.
+### Give your agent an inbox, not the keys to everything.
 
-Licensed under Apache 2.0.
+Throwaway email inboxes for AI agents that are safe by default.<br>
+Your agent gets the verification code. It never reads the email.
 
-## API: first run without signup
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+![Status: early preview](https://img.shields.io/badge/status-early%20preview-orange.svg)
+![Runs on Cloudflare Workers](https://img.shields.io/badge/runs%20on-Cloudflare%20Workers-f38020.svg)
+![MCP server](https://img.shields.io/badge/MCP-server-8a63d2.svg)
 
-An agent with no token starts here. Nothing in this flow sends mail to anyone until a human asks for it on
-the web page, and no response to the agent ever contains an owner key.
+[Quickstart](docs/quickstart.md) · [API reference](docs/api.md) · [MCP server](clients/mcp/README.md) · [Self-host](#self-host)
 
-1. `POST /v2/start` (no auth), body `{"client"?: "mcp/2.0.1", "demo"?: true}`. An `email` is ignored: only the human
-   types theirs, on the page.
-   Returns `201`:
+</div>
 
-       {"session_secret": "sms_...", "user_code": "WXYZ-BCDF", "verify_url": "https://shellmail.ai/go/WXYZ-BCDF",
-        "expires_at": "...", "poll_interval_s": 2,
-        "demo": {"agent_token": "sma_...", "inbox_id": "ibx_...", "address": "...@<TRY_DOMAIN>", "expires_at": "..."},
-        "message": "Ask your human to open verify_url and approve ..."}
+---
 
-   Keep `session_secret` out of the model's context. `demo` is `null` when the server has no `TRY_DOMAIN`, when
-   you send `"demo": false`, or when the day's demo cap is reached. Limits: 10 an hour and 20 a day per network
-   (/32 or /64), 30 a day per /24 or /48 (`429 rate_limited` with `retry_after_s`, and a `next_step` saying when
-   to retry), and a service-wide hourly cap (`503 start_busy`).
-2. Relay to the human: "To use ShellMail on real sites, open <verify_url>; check it shows <user_code>." The link
-   lasts 72 hours. The page asks for their email, checks Turnstile and emails them a sign-in link (one email per
-   code); the link opens a page with **Approve** and **Deny**, best opened in the same browser. Approving creates
-   their account (the owner key is shown once, on that page) or, if the email already has an account, adds your
-   token to it without touching its owner key: then the page asks them to type your `user_code`, they get a
-   notice email that can revoke you, and for 24 hours (or until they confirm you) you may hold 3 inboxes.
-3. `POST /v2/start/poll` (no auth), body `{"session_secret": "sms_...", "wait"?: 0..50}`:
-   `200 {"status": "pending", ...}` until approved, then `200 {"status": "approved", "agent_token": "sma_...",
-   "profile": "sandbox", "approved_by": "a•••@gmail.com", "message": ...}`. Tell your human the `approved_by`
-   address. The token is the same as `demo.agent_token`: the demo token becomes the real one, so keep using it
-   (with a demo token you need not poll at all: it works as soon as the human approves; `GET /v2/me` says when).
-   An approved session stays pollable for 7 days after approval, even past its 72 hours. `410 session_expired` for
-   a pending session after 72 hours (or an unknown secret), `410 session_denied` if the human denied. At most 120 polls a minute that answer at once; long-poll with `wait`.
-   An unclaimed token stops working when the session expires.
-4. Until approval the token is *unclaimed*. It may list its inboxes, read codes and emails, delete inboxes and
-   call `POST /v2/demo/send` and `GET /v2/me`. Everything else answers `403 claim_required` with the `verify_url`.
-5. `POST /v2/demo/send` (agent token) puts a code from ShellMail's demo sender into the demo inbox (no mail is
-   sent), once per session; then wait_for_code (`GET /v2/inboxes/{id}/code?wait=30`) returns it. A demo inbox lives an hour, on a separate
-   domain, and accepts only verified mail from that demo sender (3 messages of 64 KB at most). It is worth
-   nothing for signing up elsewhere.
-6. `GET /v2/me` (agent token) says whether the token is approved. Unapproved: `{"status": "waiting_for_approval",
-   "claimed": false, "verify_url": "...", "next_step": "..."}` and nothing else. Approved: `{"status": "approved",
-   "claimed": true, "profile": "sandbox", "owner": "a•••@gmail.com", "probation_until": null, "limits": {...},
-   "next_step": "..."}`.
+## Why ShellMail
 
-Every wait (`wait=` on the code and emails routes, and on poll) is at most 50 seconds, so a call answers before the
-60 s many MCP clients allow. When `wait_for_code` finds nothing in time it answers `200 {"status": "waiting",
-"code": null, "link": null, "waited_s": 30, "emails_received": 0, "next_step": "..."}`: call it again. A found
-code carries `"status": "found"`. Spec section 10 lists every error.
+Agents keep hitting the same wall: *"We sent a code to your email."* The usual fixes are risky. If you hand an
+agent your own inbox, it can read your password resets and private mail. If you give it a full inbox of its
+own, any stranger can email it instructions, and the agent reads them.
 
-**Privacy.** A session holds no email until the human types one (an agent cannot supply one), no message body, and
-no raw IP: only an HMAC of the requester's /32 or /64 network, the two-letter country Cloudflare reports for the
-request (shown on the approval page and in the owner notice), and a hash of the approving browser's cookie, for
-the session's 72 hours (an approved session, which also holds the approving email, for 7 days after approval, so a
-late poll still gets its token).
-Rate-limit keys are HMACs too and are deleted after 25 hours. An unapproved session, its unclaimed owner, token,
-demo inbox and audit rows are deleted within about an hour of expiring.
+ShellMail takes a narrower route. The agent gets a fresh address for each signup, and the only things it can
+take out of it are **the code or link it was waiting for**, and only from **the site it is signing up for**.
 
-## Clients
+## How it works
 
-- `clients/mcp`: a local stdio MCP server that runs this first-run flow for the agent. See its README.
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Your agent
+    participant S as ShellMail
+    participant Y as You
+    participant W as The website
 
-## Client header
+    A->>S: Start a session
+    S-->>A: Approval link
+    A->>Y: "Please approve me: …/go/WXYZ-BCDF"
+    Y->>S: Click, sign in by email, press Approve
+    A->>S: Create an inbox for github.com
+    S-->>A: A fresh address, q2x7k3m5ab@…
+    A->>W: Sign up with that address
+    W->>S: "Your code is 84213567"
+    S->>S: Check the sender really is github.com
+    A->>S: wait_for_code
+    S-->>A: 84213567
+```
 
-Clients identify themselves with `ShellMail-Client: <channel>/<version>`, where the channel is one of
-`clawhub-skill`, `mcp`, `cli` or `sdk` (for example `ShellMail-Client: mcp/2.0.1`). The service keeps only
-the channel, to count signups, first inboxes and first codes per channel. It never keeps the version or
-any other text. Requests without the header still work.
+There's no signup form, no API key to paste, and no dashboard to set up first. You approve your agent once,
+with one link.
 
-## Telemetry (self-hosted, opt-in)
+## Get started
 
-A self-hosted ShellMail sends nothing anywhere unless you turn telemetry on. To help the project learn how
-ShellMail is used, set `TELEMETRY` to `on` (for example `"vars": { "TELEMETRY": "on" }` in `wrangler.jsonc`).
-Once a week, on the Monday cron, your Worker then sends this to `https://shellmail.ai/v2/telemetry`
-(or to `TELEMETRY_URL`, if you set it):
+**With Claude Code, Claude Desktop or Cursor**, add the MCP server. It is not on npm yet, so build it from
+this repo:
 
-    {"schema": 1, "version": "2.0.0", "inbox_count_bucket": 10, "profile_counts_bucketed": {"sandbox": 10, "reader": 0, "full": 0}}
+```sh
+cd clients/mcp && npm ci && npm run build
+claude mcp add shellmail --scope user -- node "$PWD/dist/index.js"
+```
 
-Counts are rounded up to 0, 1, 10, 100, 1,000, 10,000 or 100,000. Nothing else is sent: no addresses,
-domains, ids, email content, or anything about your owners or agents.
+Then just ask your agent:
 
-The receiving end checks this exact shape and keeps only the counts and the version. To rate-limit, it keeps
-a salted hash of your Worker's outgoing IP that changes daily, for 25 hours, and never the IP itself. Many
-Workers share outgoing IPs, so the totals the project sees are directional, not exact. Remove the setting
-to stop.
+> *"Sign up for an account on example.com using a ShellMail inbox."*
 
-The hosted service also counts its own usage (signups, inboxes, mail received, `wait_for_code` results,
-client channels) in Workers Analytics Engine, using fixed categories only, never content. A self-hosted copy
-records the same counters into your own Cloudflare account if the `METRICS` binding is present, and nothing
-if you remove it.
+The agent asks you to approve it the first time, then handles the rest. Config snippets for Claude Desktop and
+Cursor are in the [MCP server README](clients/mcp/README.md).
+
+**With plain HTTP**, the [Quickstart](docs/quickstart.md) walks through every call with `curl`: it's five
+requests from nothing to a code.
+
+### What your agent sees
+
+```json
+{
+  "status": "found",
+  "from": "noreply@github.com",
+  "sender_verified": true,
+  "subject": "Your GitHub launch code",
+  "code": "84213567",
+  "link": null,
+  "sender_check": "passed: verified sender on github.com"
+}
+```
+
+That's it. There's no email body and no HTML, so there's nowhere for a hidden instruction to ride along.
+
+## Safe by default
+
+| | |
+|---|---|
+| 🔒 **Codes and links only** | In the default *Sandbox* profile the agent never reads an email body. The server pulls out the code or link and returns just that. |
+| ✅ **Verified senders only** | A code counts only if the email has a valid DKIM signature from the site's domain. Lookalikes like `github-login.com` are ignored. |
+| 🎯 **One site per inbox** | Create an inbox `for: "github.com"` and only github.com can put a code in it. |
+| 🚫 **No sending** | The agent can't send, reply or forward. It can't be talked into emailing anyone. |
+| 🙋 **A human approves every agent** | Each agent is approved by its person through a link, and you can revoke it any time. Your owner key is never given to an agent. |
+| ⏳ **Short-lived by design** | Inboxes expire (24 hours by default) and old mail is deleted on a schedule. |
+| 🕵️ **Little to leak** | No raw IPs, no message bodies in sessions, and rate limits keyed by hashes. See [Privacy](docs/privacy.md). |
+
+## Agent tools
+
+The MCP server gives your agent a small set of tools on purpose:
+
+| Tool | What it does |
+|---|---|
+| `create_inbox` | A fresh address, ideally tied to one site |
+| `wait_for_code` | Waits up to 50 seconds and returns the code or link |
+| `wait_for_email` / `list_emails` | Email details (sender, subject, extracted codes), never bodies |
+| `list_inboxes` / `delete_inbox` | Housekeeping |
+| `wait_for_approval` | Waits while you approve the agent |
+| `send_demo_code` | A practice code, on servers that offer a demo inbox |
+
+## Self-host
+
+ShellMail is a single Cloudflare Worker with D1 (database), R2 (mail storage) and Email Routing. In outline:
+
+1. Clone the repo and run `npm ci`.
+2. Create a D1 database and an R2 bucket, and put their names and your mail `DOMAIN` in `wrangler.jsonc`.
+3. Apply the migrations: `npx wrangler d1 migrations apply <db-name> --remote`.
+4. Set the secrets: `RESEND_API_KEY` (sign-in emails), `RATE_KEY_SECRET`, and the two Turnstile keys.
+5. `npm run deploy`, then point an Email Routing rule for your mail domain at the Worker.
+
+Settings, limits and caveats are in the [deploy notes](docs/deploy.md) and the
+[monitoring setup](docs/monitoring-setup.md). A self-hosted copy sends nothing to anyone unless you
+[opt in to telemetry](docs/privacy.md#self-hosted-telemetry-opt-in).
+
+## Documentation
+
+| | |
+|---|---|
+| [Quickstart](docs/quickstart.md) | Your agent's first code in about 2 minutes |
+| [API reference](docs/api.md) | Every endpoint, response and error |
+| [MCP server](clients/mcp/README.md) | Install and configure for Claude Code, Claude Desktop and Cursor |
+| [Agent skill](clients/skill/SKILL.md) | Instructions an agent can follow without MCP |
+| [Privacy and telemetry](docs/privacy.md) | What is kept, for how long, and what is counted |
+| [Deploy notes](docs/deploy.md) | Settings and limits for running your own |
+
+## Roadmap
+
+- [x] **Sandbox**: codes and links from verified senders
+- [x] No-signup first run: approve your agent with one link
+- [x] MCP server
+- [ ] Publish the MCP server to npm and the MCP Registry
+- [ ] Receiving on your own domain
+- [ ] **Reader**: let an agent read mail safely, through a quarantined reader
+- [ ] **Safe sending**: approved recipients only, with your OK for anyone new
+
+## Development
+
+```sh
+npm ci
+npm test          # Vitest suite
+npm run typecheck
+npm run dev       # local Worker via wrangler dev
+```
+
+ShellMail 2 is a clean rewrite. [PROVENANCE.md](PROVENANCE.md) explains where it came from, and `research/`
+holds the research behind the design.
+
+## License
+
+[Apache 2.0](LICENSE)
