@@ -40,6 +40,11 @@ const HELD: [HoldReason, Fixture][] = [
   ["account_change", { name: "2FA disabled, reversed", subject: "Security notice", text: "Two-factor authentication has been disabled on your account." }],
   ["account_change", { name: "Confirm your new email address", subject: "Confirm your new email address", text: "Click below to confirm your new email address for Acme.", links: ["https://acme.com/e/confirm?t=1"] }],
   ["new_sign_in", { name: "Non-breaking hyphen in sign\u2011in", subject: "Notice", text: "We noticed a new sign\u2011in to your account." }],
+  ["account_change", { name: "Reset code with a newsletter signup footer", subject: "Your Acme code", text: "Use 482913 to reset your password. Sign up for our newsletter!" }],
+  ["new_sign_in", { name: "New sign-in from a device named Welcome", subject: "Your Acme code", text: 'We noticed a new sign-in from device "Welcome". If this was you, enter 482913.' }],
+  ["new_sign_in", { name: "Sign-in attempt with a sign-up footer", subject: "Your Acme code", text: "Someone is trying to sign in to your Acme account from a new device. Code: 482913\n\nDon't have an account? Sign up" }],
+  ["new_sign_in", { name: "Sign-in attempt under a welcome subject", subject: "Welcome to Acme", text: "Someone is trying to sign in to your account. Code: 482913" }],
+  ["account_change", { name: "Password change code under a signup subject", subject: "Thanks for signing up", text: "Use 482913 to change your password." }],
 ];
 
 // A sign-in link or login code: held unless it is the first mail the inbox ever got from the site.
