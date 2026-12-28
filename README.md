@@ -141,6 +141,9 @@ Settings, limits and caveats are in the [deploy notes](docs/deploy.md) and the
 | [Agent skill](clients/skill/SKILL.md) | Instructions an agent can follow without MCP |
 | [Privacy and telemetry](docs/privacy.md) | What is kept, for how long, and what is counted |
 | [Deploy notes](docs/deploy.md) | Settings and limits for running your own |
+| [Threat model](docs/threat-model.md) | What ShellMail defends against, and what it does not stop |
+| [Security policy](SECURITY.md) | How to report a vulnerability |
+| [Contributing](CONTRIBUTING.md) | Dev setup, safety invariants and pull requests |
 
 ## Roadmap
 
