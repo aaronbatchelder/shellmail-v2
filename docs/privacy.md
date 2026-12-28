@@ -22,7 +22,7 @@ token, demo inbox and audit rows are deleted within about an hour of expiring.
 Mail is kept for its inbox's life (24 hours by default, up to 30 days, or until deleted for a `keep` inbox), unless
 the owner turns on `discard_bodies`. When an inbox expires or is deleted, its mail goes with it, but the inbox
 record (address, its site, owner and token ids) is kept so an address is never handed out twice. Owner accounts
-are kept until the owner asks for deletion. The audit log is kept 90 days by default.
+are not deleted automatically. The audit log is kept 90 days by default.
 
 ## Client header
 
