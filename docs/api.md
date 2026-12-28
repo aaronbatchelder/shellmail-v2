@@ -103,7 +103,8 @@ are never returned to the agent, by any call. It is held when it asks to:
 | `sign_in` | A magic sign-in link or login code, **unless it is the first verified email the inbox ever got from that site**. A fresh address has no account yet, so that first one is the agent's own signup. After any earlier email from the site (handed over or not), an account may exist, and the link may be someone else signing in |
 
 Ordinary signup mail ("verify your email", "confirm your account", "your code is 123456") is not held, nor is a
-security phrase that appears only in a signup email's footer ("forgot your password?"). The rules are fixed
+mild account phrase in a signup email's footer ("you can change your password in settings"). Strong phrases
+("reset your password", "someone is trying to sign in", "new sign-in") hold mail whatever else it says. The rules are fixed
 English phrases and link paths, and lean towards holding: an unusual signup email may be held too.
 wait_for_code reports a held email once as `409 held_for_owner`: tell your human, who can review it in their
 ShellMail account. Owners also get one email a day listing new held mail by site (no codes or subjects), and
@@ -334,7 +335,7 @@ The endpoints below return emails in one of two shapes. Neither ever contains a 
 | `subject` | First 120 characters; `null` unless `sender_verified` |
 | `codes` | Extracted verification codes, best first. Empty when withheld (see `code_withheld`) |
 | `links` | Extracted verification or sign-in links on the sender's own domain, best first. Empty when withheld |
-| `code_withheld` | Only when the email had codes or links that this response leaves out: `held_for_owner`, `already_delivered`, `superseded` or `arrived_unrequested`. Always set on held mail. `subject` is then `null`, since subjects often repeat the code |
+| `code_withheld` | Only when the email had codes or links that this response leaves out: `held_for_owner`, `already_delivered`, `superseded` or `arrived_unrequested`. Always set on held mail. `subject` is then `null`, since subjects often repeat the code; it is also `null` on mail nobody asked for (outside the window) even with nothing extracted |
 | `held` | Only on [held mail](#mail-held-for-the-owner): the `reason` |
 | `flags` | Warnings, for example `sender_unverified`, `suspicious_content`, `hidden_text_removed` |
 

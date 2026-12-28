@@ -50,6 +50,22 @@ describe("withheld mail never shows its subject", () => {
     expect((await getCode(token, inbox)).text).not.toContain("482913");
   });
 
+  it("unrequested mail with nothing extracted (the code may be in a form the extractor missed)", async () => {
+    const { token, inbox } = await setup();
+    await env.DB.prepare("UPDATE inboxes SET created_at = ? WHERE id = ?").bind(ago(60 * MIN), inbox.inbox_id).run();
+    await deliver({ from: "no-reply@acme.com", to: inbox.address, subject: "Acme: four-eight-two-nine", text: "Welcome aboard", auth: pass("acme.com") });
+    const r = await list(token, inbox);
+    expect(r.json.emails[0]).toMatchObject({ subject: null });
+    expect(r.json.emails[0].code_withheld).toBeUndefined();
+    expect(r.text).not.toContain("four-eight");
+  });
+
+  it("requested mail with nothing extracted keeps its subject", async () => {
+    const { token, inbox } = await setup();
+    await deliver({ from: "no-reply@acme.com", to: inbox.address, subject: "Welcome to Acme", text: "Welcome aboard", auth: pass("acme.com") });
+    expect((await list(token, inbox)).json.emails[0]).toMatchObject({ subject: "Welcome to Acme" });
+  });
+
   it("held_for_owner", async () => {
     const { token, inbox } = await setup();
     await subjectCode(inbox.address, "482913", "482913 is your Acme device verification code");

@@ -53,6 +53,19 @@ describe("retry_key", () => {
     expect((await getCode(otherToken, inbox, "&retry_key=k-aaaaaaaa1")).status).toBe(404);
   });
 
+  it("replays only the very email it stored, never a neighbour", async () => {
+    const { token, inbox } = await setup();
+    const other = (await call("POST", "/v2/inboxes", { token, body: { for: "acme.com" } })).json;
+    await codeMail(other.address, "111111"); // an older row in another inbox
+    await codeMail(inbox.address, "482913");
+    await getCode(token, inbox, "&retry_key=k-aaaaaaaa1");
+    await codeMail(inbox.address, "582913");
+    // Point the stored key at the other inbox's email: the next row after it in this inbox must not be replayed.
+    await env.DB.prepare("UPDATE code_retries SET email_id = (SELECT id FROM messages WHERE inbox_id = ?)").bind(other.inbox_id).run();
+    const r = await getCode(token, inbox, "&retry_key=k-aaaaaaaa1");
+    expect(r.json.code).not.toBe("482913");
+  });
+
   it("refuses a malformed key", async () => {
     const { token, inbox } = await setup();
     for (const key of ["short", "x".repeat(65), "bad key!"]) {

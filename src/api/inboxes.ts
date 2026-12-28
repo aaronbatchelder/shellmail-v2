@@ -384,12 +384,16 @@ async function retryKeyHash(c: Context<AppEnv>, inboxId: string): Promise<string
 // The found answer for a message the same retry_key was already given, if it is still within the window.
 async function retried(c: Context<AppEnv>, inbox: InboxRow, site: string | null, keyHash: string) {
   const row = await c.env.DB
-    .prepare("SELECT m.rowid AS n FROM code_retries r JOIN messages m ON m.id = r.email_id WHERE r.key_hash = ? AND r.inbox_id = ? AND r.created_at > ?")
+    .prepare(
+      "SELECT m.id, m.rowid AS n FROM code_retries r JOIN messages m ON m.id = r.email_id AND m.inbox_id = r.inbox_id " +
+        "WHERE r.key_hash = ? AND r.inbox_id = ? AND r.created_at > ?",
+    )
     .bind(keyHash, inbox.id, new Date(Date.now() - RETRY_WINDOW_MS).toISOString())
-    .first<{ n: number }>();
+    .first<{ id: string; n: number }>();
   if (!row) return null;
+  // The poll statement reads that one row (rowid n), and the id is checked again: never a neighbour.
   const [m] = await poll(c, inbox.id, site, { sql: POLL_NEXT, limit: 1, afterRow: row.n - 1 });
-  return m && !senderProblem(m, site) && !isUnreadable(m) && !m.held_reason ? m : null;
+  return m && m.id === row.id && !senderProblem(m, site) && !isUnreadable(m) && !m.held_reason ? m : null;
 }
 
 export async function waitForCode(c: Context<AppEnv>) {
@@ -589,7 +593,10 @@ export async function listEmails(c: Context<AppEnv>) {
         const ex = extractionsOf(m);
         // The subject goes too: it often repeats the code ("482913 is your code").
         if (m.held_reason) return { ...sandboxView(m, []), subject: null, code_withheld: "held_for_owner", held: m.held_reason };
-        if (!ex.length || delivered.has(m.id)) return sandboxView(m, ex);
+        // Mail nobody asked for shows no subject even with nothing extracted: it may hold a code in a form the
+        // extractor missed.
+        if (!ex.length) return requested(m, callStart) ? sandboxView(m, ex) : { ...sandboxView(m, ex), subject: null };
+        if (delivered.has(m.id)) return sandboxView(m, ex);
         // A concurrent call that showed it first counts as delivered.
         const withheld = codeWithheld(m, callStart) ?? (m.arrival < lastDelivered ? "superseded" : "already_delivered");
         return { ...sandboxView(m, []), subject: null, code_withheld: withheld };
