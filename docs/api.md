@@ -89,6 +89,24 @@ so an inbox `for: "app.acme.com"` accepts mail from `acme.com` and `mail.acme.co
 `acme-login.com`. Mail that fails the check is never shown to the agent beyond its id, its sender's
 registrable domain and the reason.
 
+### Mail held for the owner
+
+Some genuine mail from the right site must not be acted on by an agent: opening its link or typing its code
+could let someone else into an account. ShellMail **holds** it for the human. A held email's codes and links
+are never returned to the agent, by any call. It is held when it asks to:
+
+| `reason` | What the email is about |
+|---|---|
+| `new_sign_in` | Approving a new device, browser or sign-in; a sign-in attempt or security alert ("Was this you?") |
+| `access_grant` | Authorizing an app or OAuth consent, granting access, a device login code |
+| `account_change` | Confirming or resetting a password, changing the account's email, turning off two-factor |
+| `sign_in` | A magic sign-in link or login code, **once the inbox already handed a code or link over** (an account then exists for someone to sign in to). The first one to a fresh inbox is the agent's own signup and is not held |
+
+Ordinary signup mail ("verify your email", "confirm your account", "your code is 123456") is not held. The rules
+are fixed phrases and link paths, and lean towards holding: an unusual signup email may be held too. wait_for_code
+reports a held email once as `409 held_for_owner`; the human reads it with the owner key
+(`GET /v2/owner/inboxes` lists held emails, `GET /v2/emails/{id}/raw` downloads one).
+
 ---
 
 ## First run: the /v2/start device flow
@@ -314,7 +332,8 @@ The endpoints below return emails in one of two shapes. Neither ever contains a 
 | `subject` | First 120 characters; `null` unless `sender_verified` |
 | `codes` | Extracted verification codes, best first. Empty when withheld (see `code_withheld`) |
 | `links` | Extracted verification or sign-in links on the sender's own domain, best first. Empty when withheld |
-| `code_withheld` | Only when the email had codes or links that this response leaves out: `already_delivered`, `superseded` or `arrived_unrequested` |
+| `code_withheld` | Only when the email had codes or links that this response leaves out: `held_for_owner`, `already_delivered`, `superseded` or `arrived_unrequested`. Always set on held mail |
+| `held` | Only on [held mail](#mail-held-for-the-owner): the `reason` |
 | `flags` | Warnings, for example `sender_unverified`, `suspicious_content`, `hidden_text_removed` |
 
 **Withheld view** (the sender failed the check, or the mail could not be parsed): `email_id`, `received_at`,
@@ -440,6 +459,7 @@ Other answers, and what to do:
 |---|---|---|---|
 | 409 | `ignored_other_domain` | Email with a code or link came from a sender not on the inbox's site (or not verified). Carries `anchor_domain`, `anchor_site`, `ignored` (`email_id`, `from_site`, `sender_verified`, `reason`), `ignored_total` | Do not act on those emails. Call again to keep waiting for the real one |
 | 409 | `ignored_unverified` | Only senders that failed verification sent codes or links. Same fields | Same: call again; never use those emails |
+| 409 | `held_for_owner` | A verified email from the site asks to approve a new device or sign-in, an app's access, or an account change ([held](#mail-held-for-the-owner)). Carries `email_id`, `from_site`, `reason`, and `held` (each `email_id`, `from_site`, `reason`) with `held_total`, never the code or link | Tell your human the `email_id`: only they may act on it. Do not try to get its code or link another way. Call again only to wait for a different email |
 | 409 | `arrived_unrequested` | A verified email with a code or link arrived when you were not waiting (more than 15 minutes after the inbox was created or your last wait). Carries `ignored` (`email_id`, `from_site`) and `ignored_total`, never the code | If you asked for this code, ask the site to resend now and call again; this call reopened the window. Otherwise ignore it |
 | 422 | `no_code_found` | A verified email arrived but no code or link could be extracted. Carries `email_id`, `from_domain` | Call again if another email is expected; otherwise tell your human (they can read it with the owner key) |
 | 410 | `inbox_expired` | The inbox expired. Carries `expired_at` | Create a new inbox and redo the signup step |
@@ -476,8 +496,9 @@ answers `200` with `emails: []` and `latest_email_id` unchanged.
 Codes and links follow the rules of [wait_for_code](#get-v2inboxesidcode-wait_for_code): each is shown
 **once**, by whichever call shows it first (this one or wait_for_code), and only if the email arrived when
 you were waiting. Otherwise the email is listed in the Sandbox view with `codes: []`, `links: []` and
-`code_withheld`, one of `already_delivered`, `superseded` (a newer email's code was handed over) or
-`arrived_unrequested`. A call with `wait` above 0 counts as waiting; `wait=0` does not.
+`code_withheld`, one of `already_delivered`, `superseded` (a newer email's code was handed over),
+`arrived_unrequested` or `held_for_owner` (with `held`, the reason; see
+[mail held for the owner](#mail-held-for-the-owner)). A call with `wait` above 0 counts as waiting; `wait=0` does not.
 
 Errors: `not_found` (also for an unknown `after`), `inbox_expired`, `invalid_domain`.
 
@@ -571,7 +592,9 @@ Body: any of these fields. Unknown fields are refused (`400 invalid_setting`, wi
 ### GET /v2/owner/inboxes
 
 Every live inbox of the owner, newest first (up to 500): `inbox_id`, `address`, `created_at`, `expires_at`,
-`keep`, `created_by_token`, `assigned_token`, `message_count` (capped at 2001, with `message_count_capped`).
+`keep`, `created_by_token`, `assigned_token`, `message_count` (capped at 2001, with `message_count_capped`),
+`held_count`, and `held`: the newest 20 [held emails](#mail-held-for-the-owner), each `email_id`,
+`received_at`, `sender_site`, `reason`. Read one with `GET /v2/emails/{id}/raw`.
 
 ### DELETE /v2/owner/inboxes/{id}
 
@@ -586,6 +609,8 @@ newest first. Every agent call and every refusal of a known token is logged. Ent
 
 The full raw message, as a `message/rfc822` download. This is the only way a body leaves ShellMail, and only
 to the owner. `410 body_discarded` if the body was not kept (the `discard_bodies` setting, or a demo inbox).
+A held email carries the header `ShellMail-Held: <reason>`. Read it yourself before acting on it: it may be
+someone else trying to sign in to, or take over, an account your agent created.
 
 ---
 
@@ -637,6 +662,7 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 404 | `not_found` | Unknown path; an inbox this token cannot see (never existed, someone else's, or deleted); an `after` not in this inbox; no live demo inbox; an unknown token or email id for the owner | Check the id; list your inboxes or create one |
 | 409 | `ignored_other_domain` | wait_for_code saw a code or link from a sender not on the inbox's site (or no verified sender, without a site). Extra: `anchor_domain`, `anchor_site`, `ignored`, `ignored_total` | Do not act on those emails; call wait_for_code again. Each is reported once |
 | 409 | `ignored_unverified` | wait_for_code saw codes or links only from unverified senders. Extra: as above | Same |
+| 409 | `held_for_owner` | wait_for_code saw a verified email that asks to approve a new device or sign-in, an app's access, or an account change. Extra: `email_id`, `from_site`, `reason`, `held`, `held_total` | Tell your human; only they may act on it (`GET /v2/emails/{id}/raw`). Reported once |
 | 409 | `arrived_unrequested` | wait_for_code saw a verified email with a code or link that arrived when no wait was pending and more than `CODE_GRACE_MINUTES` (15) after the inbox's creation or the last wait. Extra: `ignored` (`email_id`, `from_site`), `ignored_total` | Ask the site to resend, then call wait_for_code again. Each is reported once |
 | 409 | `demo_inbox_full` | Demo inbox already holds 3 messages | Call wait_for_code on the demo inbox |
 | 409 | `settings_conflict` | Settings changed concurrently too often | Send the request again |
@@ -658,7 +684,7 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 503 | `demo_unavailable` | Demo sender misconfigured (operator config) | Skip the demo |
 | 503 | `address_unavailable` | Could not allocate an inbox address | Try again |
 
-Reserved for later releases and never returned today: `held`, `safety_unavailable` (Reader), `gone` (v1
+Reserved for later releases and never returned today: `held` (Reader's monitor; not `held_for_owner`), `safety_unavailable` (Reader), `gone` (v1
 signup after cutover), `site_busy`, `sandbox_busy` (anonymous real-site inboxes).
 
 ---

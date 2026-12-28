@@ -119,6 +119,18 @@ describe("each tool", () => {
     expect(await h!.call("wait_for_code", { inbox_id: IBX })).toMatchObject({ isError: true, json: unrequested });
   });
 
+  it("wait_for_code: tells the agent its human must handle held mail", async () => {
+    await withToken({});
+    const { tools } = await h!.client.listTools();
+    expect(tools.find((t) => t.name === "wait_for_code")!.description).toMatch(/held_for_owner[^.]*human/);
+  });
+
+  it("wait_for_code: passes held_for_owner through with the email id, site, reason and next step", async () => {
+    const held = err("held_for_owner", { email_id: "eml_6", from_site: "github.com", reason: "new_sign_in", held: [], held_total: 1 });
+    await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 409, body: held } });
+    expect(await h!.call("wait_for_code", { inbox_id: IBX })).toMatchObject({ isError: true, json: held });
+  });
+
   it("wait_for_email: waits after a cursor, trusted senders only by default", async () => {
     const page = { emails: [{ email_id: "eml_3", codes: [], links: [] }], has_more: false, latest_email_id: "eml_3" };
     const api = await withToken({ [`GET /v2/inboxes/${IBX}/emails`]: { status: 200, body: page } });

@@ -90,6 +90,9 @@ That is your agent's first code.
 - `409 ignored_*`: ShellMail blocked a suspicious email. Run it again to keep waiting for the real one.
 - `409 arrived_unrequested`: the email came long after you created the inbox or last waited. Ask the site to
   resend, then run it again.
+- `409 held_for_owner`: the email asks to approve a new device or sign-in, an app's access, or an account
+  change. Only you (the human) should act on it: read it with your owner key
+  (`GET /v2/emails/{email_id}/raw`).
 
 Each code is returned once: running it again after `found` waits for a new email. Mail counts if it arrives
 while you wait, or within 15 minutes of creating the inbox or your last wait.

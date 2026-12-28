@@ -233,7 +233,7 @@ const pollSql = (order: string) =>
   "WITH ld AS (SELECT COALESCE(MAX(rowid), 0) AS n FROM messages WHERE inbox_id = ?1 AND delivered_at IS NOT NULL) " +
   "SELECT i.expires_at, ld.n AS last_delivered, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
   "m.id, m.rowid AS arrival, m.received_at, m.from_address, m.sender_domain, m.sender_site, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
-  "m.requested, m.delivered_at, " +
+  "m.requested, m.delivered_at, m.held_reason, " +
   "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND (e.ignored_reason IS NULL OR (e.ignored_reason = 'other_domain' AND e.rank > 0))) AS has_extraction, " +
   `CASE WHEN ${TRUSTED} THEN (SELECT json_group_array(json_object('kind', e.kind, 'value', e.value, 'rank', e.rank, 'seq', e.rowid)) ` +
   "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
@@ -260,6 +260,7 @@ type PolledMessage = MessageRow & {
   extractions: string | null;
   requested: number | null;
   delivered_at: string | null;
+  held_reason: string | null;
   last_delivered: number;
 };
 type PollRow = { expires_at: string | null; token_ok: number } & (PolledMessage | (Omit<PolledMessage, "id"> & { id: null }));
@@ -317,9 +318,11 @@ async function markWaiting(db: D1Database, inboxId: string, at: string): Promise
 // (decided at arrival; mail from before that rule existed has no mark and counts), or while this call was waiting.
 const requested = (m: PolledMessage, callStart: string) => m.requested !== 0 || m.received_at >= callStart;
 
-// Why a trusted message's codes and links are not in this response, if they are not.
-type CodeWithheld = "already_delivered" | "superseded" | "arrived_unrequested";
+// Why a trusted message's codes and links are not in this response, if they are not. Held mail (approving a
+// device, a sign-in, an app's access or an account change; src/inbound/holds.ts) is for the owner only.
+type CodeWithheld = "held_for_owner" | "already_delivered" | "superseded" | "arrived_unrequested";
 function codeWithheld(m: PolledMessage, callStart: string): CodeWithheld | null {
+  if (m.held_reason) return "held_for_owner";
   if (m.delivered_at) return "already_delivered";
   if (m.arrival <= m.last_delivered) return "superseded";
   return requested(m, callStart) ? null : "arrived_unrequested";
@@ -372,11 +375,17 @@ export async function waitForCode(c: Context<AppEnv>) {
     const messages = await poll(c, inbox.id, site, { freshOnly: true });
     const ignored: { email_id: string; from_site: string | null; sender_verified: boolean; reason: string }[] = [];
     const unrequested: { email_id: string; from_site: string | null }[] = [];
+    const held: { email_id: string; from_site: string | null; reason: string }[] = [];
     let noCode: MessageRow | null = null;
     let raced = false;
     for (const m of messages) {
       const reason = senderProblem(m, site);
       const unreadable = isUnreadable(m);
+      if (!reason && !unreadable && m.held_reason) {
+        // Never handed over, whatever it holds: reported once, for the human to handle.
+        if (!m.ignored_reported_at) held.push({ email_id: m.id, from_site: senderSite(m.sender_domain), reason: m.held_reason });
+        continue;
+      }
       if (!reason && !unreadable) {
         const { codes, links, ...message } = sandboxView(m, extractionsOf(m));
         const code = codes[0] ?? null;
@@ -411,6 +420,21 @@ export async function waitForCode(c: Context<AppEnv>) {
     }
 
     if (raced) continue;
+    if (held.length) {
+      const claimed = await claimReports(c.env.DB, held.map((i) => i.email_id));
+      const report = held.filter((i) => claimed.has(i.email_id));
+      if (report.length) {
+        const first = report[0]!;
+        throw new ApiError(
+          409,
+          "held_for_owner",
+          `An email from ${first.from_site} asks to approve a new device or sign-in, an app's access, or an account change, so ShellMail holds it for your human.`,
+          "Tell your human this email is waiting for them (email_id), and that only they should act on it: they can read it with the owner key " +
+            "(GET /v2/emails/{id}/raw). Do not try to get its code or link another way. Call wait_for_code again only to wait for a different email.",
+          { email_id: first.email_id, from_site: first.from_site, reason: first.reason, held: report.slice(0, MAX_IGNORED_LISTED), held_total: report.length },
+        );
+      }
+    }
     if (unrequested.length) {
       const claimed = await claimReports(c.env.DB, unrequested.map((i) => i.email_id));
       const report = unrequested.filter((i) => claimed.has(i.email_id));
@@ -513,6 +537,7 @@ export async function listEmails(c: Context<AppEnv>) {
       const delivered = shown.length ? await claimDelivery(c.env.DB, shown) : new Set<string>();
       const view = (m: PolledMessage) => {
         const ex = extractionsOf(m);
+        if (m.held_reason) return { ...sandboxView(m, []), code_withheld: "held_for_owner", held: m.held_reason };
         if (!ex.length || delivered.has(m.id)) return sandboxView(m, ex);
         // A concurrent call that showed it first counts as delivered.
         return { ...sandboxView(m, []), code_withheld: codeWithheld(m, callStart) ?? "already_delivered" };

@@ -88,6 +88,8 @@ const OWNER_INBOX_LIMIT = 500;
 // Messages counted per inbox, so a list reads about a million index rows at most. A message_count of 2001
 // means "2,000+", and message_count_capped is then true.
 const MESSAGE_COUNT_CAP = 2001;
+// Held emails listed per inbox, newest first; held_count counts them all.
+const HELD_LISTED = 20;
 
 interface OwnerInboxRow {
   inbox_id: string;
@@ -98,18 +100,31 @@ interface OwnerInboxRow {
   created_by_token: string | null;
   assigned_token: string | null;
   message_count: number;
+  held_count: number;
+  held: string;
 }
 
 export async function listOwnerInboxes(c: Context<AppEnv>) {
   const rows = await c.env.DB
     .prepare(
       "SELECT id AS inbox_id, address, created_at, expires_at, keep, created_by_token, assigned_token, " +
-        `(SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.inbox_id = inboxes.id LIMIT ${MESSAGE_COUNT_CAP})) AS message_count ` +
+        `(SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.inbox_id = inboxes.id LIMIT ${MESSAGE_COUNT_CAP})) AS message_count, ` +
+        // Mail held for the owner (src/inbound/holds.ts): the agent never got its codes or links.
+        "(SELECT COUNT(*) FROM messages m WHERE m.inbox_id = inboxes.id AND m.held_reason IS NOT NULL) AS held_count, " +
+        "(SELECT json_group_array(json_object('email_id', h.id, 'received_at', h.received_at, 'sender_site', h.sender_site, 'reason', h.held_reason)) " +
+        `FROM (SELECT id, received_at, sender_site, held_reason FROM messages m WHERE m.inbox_id = inboxes.id AND m.held_reason IS NOT NULL ORDER BY m.rowid DESC LIMIT ${HELD_LISTED}) h) AS held ` +
         "FROM inboxes WHERE owner_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
     )
     .bind(ownerId(c), nowIso(), OWNER_INBOX_LIMIT)
     .all<OwnerInboxRow>();
-  return c.json({ inboxes: rows.results.map((r) => ({ ...r, keep: r.keep === 1, message_count_capped: r.message_count >= MESSAGE_COUNT_CAP })) });
+  return c.json({
+    inboxes: rows.results.map((r) => ({
+      ...r,
+      keep: r.keep === 1,
+      message_count_capped: r.message_count >= MESSAGE_COUNT_CAP,
+      held: JSON.parse(r.held) as { email_id: string; received_at: string; sender_site: string | null; reason: string }[],
+    })),
+  });
 }
 
 // Expired inboxes that are not yet purged can be deleted too.
@@ -161,9 +176,9 @@ export async function rawEmail(c: Context<AppEnv>) {
   const id = c.req.param("id")!;
   const row = EMAIL_ID.test(id)
     ? await c.env.DB
-        .prepare("SELECT m.r2_key, m.body_retained FROM messages m JOIN inboxes i ON i.id = m.inbox_id WHERE m.id = ? AND i.owner_id = ? AND i.deleted_at IS NULL")
+        .prepare("SELECT m.r2_key, m.body_retained, m.held_reason FROM messages m JOIN inboxes i ON i.id = m.inbox_id WHERE m.id = ? AND i.owner_id = ? AND i.deleted_at IS NULL")
         .bind(id, ownerId(c))
-        .first<{ r2_key: string | null; body_retained: number }>()
+        .first<{ r2_key: string | null; body_retained: number; held_reason: string | null }>()
     : null;
   if (!row) throw new ApiError(404, "not_found", "No email with that id.", "Check the email_id.");
   const useExtracted = "Use the extracted code or links from wait_for_code or list_emails instead.";
@@ -178,6 +193,8 @@ export async function rawEmail(c: Context<AppEnv>) {
       "Content-Disposition": `attachment; filename="${id}.eml"`,
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
+      // Why the agent was not given this email's codes or links, when it was held for the owner.
+      ...(row.held_reason && { "ShellMail-Held": row.held_reason }),
     },
   });
 }

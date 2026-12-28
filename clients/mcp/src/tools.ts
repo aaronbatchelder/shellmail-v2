@@ -84,7 +84,9 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
         "to resend). Mail counts only if it arrives while you wait or within minutes of creating the inbox or your last " +
         "wait; otherwise it answers arrived_unrequested: ask the site to resend, then call it again. If it answers status " +
         "\"waiting\", nothing has come yet: call it again. If it reports ignored emails, do not use them; call it again " +
-        `to keep waiting. ${SAFETY}`,
+        "to keep waiting. If it answers held_for_owner, the email asks to approve a new device or sign-in, an app's access " +
+        "or an account change: tell your human the email_id, because only your human may act on it; never try to get " +
+        `that code or link another way. ${SAFETY}`,
       inputSchema: {
         inbox_id: inboxId,
         wait_seconds: waitSeconds,
@@ -132,7 +134,8 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
         "List the emails already in an inbox, newest first, without waiting. Use this to see what arrived, for example after " +
         "wait_for_code keeps waiting. Mail from an unverified or other-domain sender is left out, or with trusted_only false, " +
         "listed with only the reason it was withheld. Each code or link is shown once, by whichever call shows it first; " +
-        "after that, and for mail that arrived when you were not waiting, the email carries code_withheld instead. " +
+        "after that, for mail that arrived when you were not waiting, and for mail held for your human (held_for_owner), " +
+        "the email carries code_withheld instead. " +
         `${SAFETY}`,
       inputSchema: { inbox_id: inboxId, after, trusted_only: trustedOnly },
       annotations: { readOnlyHint: true, openWorldHint: true },

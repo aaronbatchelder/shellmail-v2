@@ -48,3 +48,12 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - `requested` is decided at arrival from `last_wait_at`. A wait that starts at the same moment as a delivery is covered by also counting mail received after the call started.
 - Older undelivered codes are `superseded` by arrival order (rowid), not by `received_at`.
 - `wait_for_code` metrics (src/api/code-metrics.ts) do not yet count `arrived_unrequested` as an outcome.
+
+## Mail held for the owner (launch safety, migration 0014, src/inbound/holds.ts)
+- Deterministic English phrases and link paths only. Mail in other languages, or worded in a way the table does not know, is not held: the codes/links in it are still handed over (once, while waiting, from the inbox's own site).
+- Leans towards holding: a signup email that mentions changing your password or a new device, or a welcome email saying "sign in to" after a code was already handed over, is held too. Holds are reported once and do not stop later mail.
+- `sign_in` (magic link or login code) is held only once the inbox has handed something over. A passwordless site that signs in by email therefore works for the first signup, but a later sign-in to the same account needs the human.
+- The whole email is held, not only the matching link: a held email gives the agent no code or link at all.
+- The subject is read for holding even when the sender's signature does not cover it (it is never shown); a forged unsigned subject can only cause a hold, never a release.
+- Held mail is listed to the owner only through `GET /v2/owner/inboxes` (20 newest per inbox) and the raw download; there is no owner page or notice email yet. Consider emailing the owner when mail is held.
+- Classifying with a model (Reader's monitor) could replace or back up the phrases later; it must only ever add holds.
