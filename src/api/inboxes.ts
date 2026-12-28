@@ -8,6 +8,7 @@ import { MAX_WAIT_S, clampWait, clock, readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso, parseTtl } from "../lib/time";
 import { isSynthetic, metricsEnabled, track } from "../metrics";
+import { UNAUTHORIZED_NEXT_STEP } from "../policy";
 import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
 import { sandboxView, withheldView, type ExtractionRow, type MessageRow } from "./views";
@@ -235,7 +236,7 @@ async function poll(
   const { results } = await c.env.DB.prepare(sql).bind(inboxId, p.ownerId, p.tokenId, limit, site, afterRow, trustedOnly ? 1 : 0).all<PollRow>();
   const inbox = results[0];
   if (!inbox) throw inboxNotFound();
-  if (!inbox.token_ok) throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", "Send Authorization: Bearer <token>.");
+  if (!inbox.token_ok) throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", UNAUTHORIZED_NEXT_STEP);
   if (inbox.expires_at && inbox.expires_at <= nowIso()) throw inboxExpired(inbox.expires_at);
   return results.filter((r): r is PollRow & PolledMessage => r.id !== null);
 }

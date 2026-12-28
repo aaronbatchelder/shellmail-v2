@@ -158,7 +158,7 @@ describe("POST /v2/start/poll", () => {
     for (let i = 0; i < 2; i++) {
       const r = await poll(s.session_secret);
       expect([r.status, r.json.error]).toEqual([410, "session_expired"]);
-      expect(r.json.next_step).toBe("POST /v2/start again.");
+      expect(r.json.next_step).toBe("Start a new session (POST /v2/start).");
     }
     expect(await env.DB.prepare("SELECT status FROM start_sessions").first<string>("status")).toBe("expired");
     expect(m.of("start_funnel").filter(([step]) => step === "expired_unapproved")).toHaveLength(1);

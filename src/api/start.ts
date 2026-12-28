@@ -78,7 +78,7 @@ export async function startSession(c: Context<AppEnv>) {
   await checkRate(c.env.DB, `start-net-day:${wide}`, START_WIDE_PER_DAY, DAY);
   // Across all callers: each session writes an owner, a token and a session row, so the whole service is capped.
   if (!(await takeRate(c.env.DB, "start-global", startHourlyCap(c.env), HOUR))) {
-    throw new ApiError(503, "start_busy", "Too many agents are starting right now.", "Wait up to 60 minutes and POST /v2/start again.");
+    throw new ApiError(503, "start_busy", "Too many agents are starting right now.", "Wait up to 60 minutes, then start a new session (POST /v2/start).");
   }
 
   const domain = tryDomain(c.env);
@@ -146,8 +146,11 @@ export async function startSession(c: Context<AppEnv>) {
       demo: demo ? { agent_token: token, inbox_id: inboxId, address, expires_at: demoExpiresAt } : null,
       message:
         "Ask your human to open verify_url and approve, and show them user_code: the page asks them to check it. " +
-        "Once approved, POST /v2/start/poll returns approved_by (masked): tell your human which account you joined. " +
-        (demo ? "Until then, only the demo inbox works: POST /v2/demo/send, then wait_for_code on it." : "Until then, poll for your agent token."),
+        "Then wait for approval by polling with session_secret (POST /v2/start/poll); it returns approved_by (masked): tell your human which account you joined. " +
+        (demo
+          ? "Until then, only the demo inbox works: send yourself a demo code (POST /v2/demo/send), then call wait_for_code on it. " +
+            "demo.agent_token is your token: once approved it works everywhere, and no new token is issued."
+          : "The poll returns your agent token once approved."),
     },
     201,
   );
@@ -167,7 +170,9 @@ const sessionGone = (code: "session_expired" | "session_denied") =>
     410,
     code,
     code === "session_expired" ? "This session has expired, or does not exist." : "The human denied this session.",
-    "POST /v2/start again.",
+    code === "session_expired"
+      ? "Start a new session (POST /v2/start)."
+      : "This session's token no longer works. Ask your human before trying again; to retry, start a new session (POST /v2/start).",
   );
 
 // Marks a pending session past its expiry as expired. Only the request that changes it counts it.
@@ -180,7 +185,7 @@ export async function pollSession(c: Context<AppEnv>) {
   const body = await readBody(c);
   const secret = typeof body.session_secret === "string" ? body.session_secret : "";
   if (!SESSION_SECRET.test(secret)) {
-    throw new ApiError(400, "invalid_session_secret", "`session_secret` must be the value POST /v2/start returned.", "Send {\"session_secret\": \"sms_...\"}.");
+    throw new ApiError(400, "invalid_session_secret", "`session_secret` must be the value POST /v2/start returned.", "Send the session_secret your session start returned, as {\"session_secret\": \"sms_...\"}.");
   }
   const waitS = clampWait(typeof body.wait === "number" || typeof body.wait === "string" ? String(body.wait) : undefined, 0);
   const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client, email FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
@@ -201,7 +206,9 @@ export async function pollSession(c: Context<AppEnv>) {
         agent_token: await agentTokenFor(secret),
         profile: "sandbox",
         approved_by: by,
-        message: `Approved by ${by ?? "your human"}. Tell your human this address; if it is not theirs, stop using this token and POST /v2/start again.`,
+        message:
+          `Approved by ${by ?? "your human"}. agent_token is the same token the demo gave you, if you had one: it works now on every Sandbox route, and no new token is issued. ` +
+          "Tell your human this address; if it is not theirs, stop using this token and start a new session (POST /v2/start).",
       });
     }
     if (s.status === "denied") throw sessionGone("session_denied");
@@ -234,7 +241,7 @@ export async function sendDemo(c: Context<AppEnv>) {
         .bind(p.tokenId, p.ownerId, now, domain)
         .first<{ id: string; client: string | null; demo_sent_at: string | null; inbox_id: string; address: string }>()
     : null;
-  if (!row) throw new ApiError(404, "not_found", "This token has no live demo inbox.", "Demo inboxes come from POST /v2/start and last an hour; start again for a new one.");
+  if (!row) throw new ApiError(404, "not_found", "This token has no live demo inbox.", "Demo inboxes come only with a new session and last an hour; start one for another (POST /v2/start).");
   const alreadySent = () => new ApiError(429, "demo_already_sent", "The demo code was already sent for this session.", `Call wait_for_code on ${row.inbox_id}.`);
   if (row.demo_sent_at) throw alreadySent();
   if (demoSender(c.env) === ownerSender(c.env)) {
@@ -254,7 +261,7 @@ export async function sendDemo(c: Context<AppEnv>) {
   funnel(c.env, "demo_code_sent", row.client);
   c.set("auditTarget", row.inbox_id);
   return c.json(
-    { status: "sent", inbox_id: row.inbox_id, next_step: `Call wait_for_code on ${row.inbox_id} (GET /v2/inboxes/${row.inbox_id}/code?wait=30). It arrives within seconds.` },
+    { status: "sent", inbox_id: row.inbox_id, next_step: `Wait for the code with wait_for_code on ${row.inbox_id} (GET /v2/inboxes/${row.inbox_id}/code?wait=30). It arrives within seconds.` },
     202,
   );
 }

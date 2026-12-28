@@ -14,7 +14,7 @@ describe("claim_required", () => {
     const r = await call("POST", "/v2/inboxes", { token: s.demo.agent_token, body: { for: "acme.com" } });
     expect(r.status).toBe(403);
     expect(r.json).toMatchObject({ error: "claim_required", verify_url: s.verify_url });
-    expect(r.json.next_step).toBe(`Ask your human to open ${s.verify_url} and approve this agent.`);
+    expect(r.json.next_step).toBe(`Ask your human to open ${s.verify_url} and approve this agent. After that this same token works here; no new token is issued.`);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM inboxes").first<number>("n")).toBe(1); // only the demo
     // The refusal is audited on the unclaimed owner, like any refusal of a known agent.
     const row = await env.DB.prepare("SELECT action, result FROM audit_log").first();
