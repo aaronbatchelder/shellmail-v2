@@ -119,7 +119,8 @@ async function check(env: CanaryEnv, mode: "fresh" | "fixed", deps: Deps): Promi
     let address: string;
     let cursor = "start";
     if (mode === "fresh") {
-      const { json } = await api("create", "POST", "/v2/inboxes", { body: { ttl: TTL }, ok: [201] });
+      // Bound to the canary's sending site, as every inbox must be (`for` is required).
+      const { json } = await api("create", "POST", "/v2/inboxes", { body: { for: env.FROM_DOMAIN, ttl: TTL }, ok: [201] });
       if (!json?.inbox_id || !json?.address) throw new Failed("create");
       id = created = json.inbox_id;
       address = json.address;

@@ -4,13 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/lib/crypto";
 import { purgeInbox } from "../src/purge";
 import { runRetention } from "../src/retention";
-import { call, deliver, pass, signup } from "./helpers";
+import { call, deliver, pass, signup, inboxBody } from "./helpers";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const create = async (token: string, body?: unknown) => (await call("POST", "/v2/inboxes", { token, body })).json;
+const create = async (token: string, body?: unknown) => (await call("POST", "/v2/inboxes", { token, body: inboxBody(body) })).json;
 const mail = (to: string) => ({ from: "a@acme.com", to, subject: "Your code", text: "Your code is 482913", auth: pass("acme.com") });
 const count = async (table: "messages" | "extractions" | "inboxes") =>
   (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n;
@@ -28,9 +28,9 @@ function forceAddresses(...draws: number[]) {
 }
 
 describe("create_inbox", () => {
-  it("creates a disposable inbox with no arguments", async () => {
+  it("creates a disposable inbox with only any_sender", async () => {
     const { agent_token } = await signup();
-    const r = await call("POST", "/v2/inboxes", { token: agent_token });
+    const r = await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } });
     expect(r.status).toBe(201);
     expect(r.json.address).toMatch(/^[a-z2-7]{10}@shellmail\.test$/);
     expect(r.json.inbox_id).toMatch(/^ibx_[a-z2-7]{16}$/);
@@ -58,7 +58,7 @@ describe("create_inbox", () => {
   it("refuses a `keep` that is not a boolean", async () => {
     const { agent_token } = await signup();
     for (const keep of ["true", 1, 0, "", {}]) {
-      const r = await call("POST", "/v2/inboxes", { token: agent_token, body: { keep } });
+      const r = await call("POST", "/v2/inboxes", { token: agent_token, body: { keep, any_sender: true } });
       expect([r.status, r.json.error], JSON.stringify(keep)).toEqual([400, "invalid_keep"]);
     }
     expect(await count("inboxes")).toBe(0);
@@ -96,7 +96,7 @@ describe("create_inbox", () => {
     const { agent_token } = await signup();
     forceAddresses(0, 0, 0, 0, 1);
     expect((await create(agent_token)).address).toBe("aaaaaaaaaa@shellmail.test");
-    const second = await call("POST", "/v2/inboxes", { token: agent_token });
+    const second = await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } });
     expect(second.status).toBe(201);
     expect(second.json.address).toBe("bbbbbbbbbb@shellmail.test");
   });
@@ -105,7 +105,7 @@ describe("create_inbox", () => {
     const { agent_token } = await signup();
     forceAddresses(0, 0, 0, 0, 0, 1);
     await create(agent_token);
-    const r = await call("POST", "/v2/inboxes", { token: agent_token });
+    const r = await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } });
     expect([r.status, r.json.error]).toEqual([503, "address_unavailable"]);
     expect(await count("inboxes")).toBe(1);
   });
@@ -122,7 +122,7 @@ describe("create_inbox", () => {
       .run();
     expect((await create(agent_token)).error).toBe("too_many_inboxes");
     await call("DELETE", `/v2/inboxes/${first.inbox_id}`, { token: agent_token });
-    expect((await call("POST", "/v2/inboxes", { token: agent_token })).status).toBe(201);
+    expect((await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } })).status).toBe(201);
   });
 });
 

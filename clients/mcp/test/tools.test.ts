@@ -51,7 +51,26 @@ describe("each tool", () => {
 
   it("create_inbox: passes too_many_inboxes through", async () => {
     await withToken({ "POST /v2/inboxes": { status: 429, body: err("too_many_inboxes") } });
-    expect(await h!.call("create_inbox")).toMatchObject({ isError: true, json: err("too_many_inboxes") });
+    expect(await h!.call("create_inbox", { for: "github.com" })).toMatchObject({ isError: true, json: err("too_many_inboxes") });
+  });
+
+  it("create_inbox: `for` is required, and any_sender is an explicit, discouraged opt-out", async () => {
+    const api = await withToken({ "POST /v2/inboxes": { status: 201, body: { inbox_id: IBX } } });
+    const { tools } = await h!.client.listTools();
+    const schema = tools.find((t) => t.name === "create_inbox")!.inputSchema as { required?: string[]; properties: Record<string, { description?: string }> };
+    expect(schema.required).toContain("for");
+    expect(schema.properties.any_sender!.description).toMatch(/discouraged/i);
+    const missing = await h!.client.callTool({ name: "create_inbox", arguments: {} }).catch(() => ({ isError: true }));
+    expect(missing.isError).toBe(true);
+    expect(api.calls).toHaveLength(0);
+    await h!.call("create_inbox", { for: null, any_sender: true });
+    expect(api.calls[0]!.body).toEqual({ any_sender: true });
+  });
+
+  it("create_inbox: passes for_required through with its next step", async () => {
+    const body = err("for_required");
+    await withToken({ "POST /v2/inboxes": { status: 400, body } });
+    expect(await h!.call("create_inbox", { for: null })).toMatchObject({ isError: true, json: body });
   });
 
   it("wait_for_code: long-polls with the default wait and from_domain", async () => {

@@ -58,11 +58,11 @@ describe("retention of unclaimed owners and sessions", () => {
     const { page, goPath } = await import("./start-helpers");
     const { runRetention } = await import("../src/retention");
     const { owner_key, agent_token } = await signup("kept@example.com");
-    const keptInbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: {} })).json;
+    const keptInbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } })).json;
     const s = (await start()).json;
     await page("POST", goPath(s.verify_url), { email: "h@example.com" });
     await deliver({ from: `demo@${env.DOMAIN}`, to: s.demo.address, subject: "Code", text: "Your verification code is 482913", auth: pass(env.DOMAIN) });
-    await call("POST", "/v2/inboxes", { token: s.demo.agent_token, body: {} }); // an audited refusal
+    await call("POST", "/v2/inboxes", { token: s.demo.agent_token, body: { any_sender: true } }); // an audited refusal
     expect(await count("audit_log WHERE owner_id = (SELECT id FROM owners WHERE tier = 'unclaimed')")).toBeGreaterThan(0);
     await age();
 

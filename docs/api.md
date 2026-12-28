@@ -82,8 +82,9 @@ while it is still pending. If nobody approves it, it stops working 72 hours afte
 ### Sender checks
 
 ShellMail returns a code or link only from a **verified sender**: the receiving server's authentication
-results must show a DKIM signature aligned with the From domain. If the inbox was created with `for` (or the
-call passes `from_domain`), the sender must also be on that site. Sites are compared by registrable domain,
+results must show a DKIM signature aligned with the From domain. Every inbox is created `for` one site (unless
+the agent explicitly opted out with `any_sender`), and the sender must also be on that site. On an
+`any_sender` inbox, a call may pass `from_domain` to check a site anyway. Sites are compared by registrable domain,
 so an inbox `for: "app.acme.com"` accepts mail from `acme.com` and `mail.acme.com` but not from
 `acme-login.com`. Mail that fails the check is never shown to the agent beyond its id, its sender's
 registrable domain and the reason.
@@ -328,7 +329,8 @@ Create an inbox. Approved tokens only (otherwise `403 claim_required`). Body opt
 
 | Field | Type | Notes |
 |---|---|---|
-| `for` | string, optional | The site you are signing up for: a domain (`github.com`) or URL. **Recommended**: codes then count only from that site |
+| `for` | string, **required** | The site you are signing up for: a domain (`github.com`) or URL. Codes and links then count only from that site. Without it the call answers `400 for_required` |
+| `any_sender` | boolean, optional | **Discouraged.** `true` creates an inbox bound to no site: a code from *any* verified sender then counts. Only when you cannot know the site; not together with `for` (`400 invalid_any_sender`) |
 | `ttl` | string, optional | Lifetime like `30m`, `2h`, `7d` (1 to 4 digits, then `m`, `h` or `d`). Default and maximum come from the owner's settings (24h and 30d unless changed) |
 | `keep` | boolean, optional | A persistent inbox with no expiry, if the owner allows it. `ttl` is ignored when `keep` is true |
 
@@ -341,13 +343,13 @@ curl -s -X POST https://api.shellmail.ai/v2/inboxes \
 `201`:
 
 ```json
-{ "inbox_id": "ibx_...", "address": "q2x7k3m5ab@<mail domain>", "for_domain": "github.com", "expires_at": "...", "created_at": "..." }
+{ "inbox_id": "ibx_...", "address": "q2x7k3m5ab@<mail domain>", "for_domain": "github.com", "any_sender": false, "expires_at": "...", "created_at": "..." }
 ```
 
 Create one inbox per signup. `for` is stored as the host you gave; a bare public suffix (`co.uk`,
 `github.io`) is refused with `400 invalid_domain`.
 
-Errors: `invalid_domain`, `invalid_ttl`, `ttl_too_long` (carries `max_ttl`), `invalid_keep`,
+Errors: `for_required`, `invalid_any_sender`, `invalid_domain`, `invalid_ttl`, `ttl_too_long` (carries `max_ttl`), `invalid_keep`,
 `keep_not_allowed`, `too_many_inboxes`, `probation_limit`, `rate_limited`, `claim_required`,
 `address_unavailable`.
 
@@ -359,7 +361,8 @@ List this token's live inboxes, newest first (up to 500). Expired inboxes are le
 curl -s https://api.shellmail.ai/v2/inboxes -H "Authorization: Bearer $SHELLMAIL_TOKEN"
 ```
 
-`200`: `{"inboxes": [{"inbox_id", "address", "for_domain", "expires_at", "created_at"}, ...]}`
+`200`: `{"inboxes": [{"inbox_id", "address", "for_domain", "any_sender", "expires_at", "created_at"}, ...]}`. Inboxes made
+before `for` was required have `for_domain: null` and count as `any_sender`.
 
 ### GET /v2/inboxes/{id}/code (wait_for_code)
 
@@ -369,7 +372,7 @@ Wait for a verification code or link and return the best one from the newest ema
 | Query | Notes |
 |---|---|
 | `wait` | Seconds to wait, 0 to 50. Default **30** |
-| `from_domain` | Site the sender must be on, for an inbox created without `for`. Ignored (and said so in `sender_check`) when the inbox has `for` |
+| `from_domain` | Site the sender must be on, for an `any_sender` inbox. Ignored (and said so in `sender_check`) when the inbox has `for` |
 
 ```bash
 curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/code?wait=50" \
@@ -397,8 +400,8 @@ It always answers `200` with a `status`, unless something is wrong (see the tabl
 ```
 
 - `code` or `link` (or both) is set. A link is meant to be opened to finish the signup.
-- `sender_check` starts with `passed` when a site was checked, or `not checked` when the inbox had no `for`
-  and you passed no `from_domain` (any verified sender then counts). Prefer `for`.
+- `sender_check` starts with `passed` when a site was checked, or is `not checked: inbox created with
+  any_sender` when the inbox has no site and you passed no `from_domain` (any verified sender then counts).
 - It answers at once if a matching email is already there, and calling it again returns the same code. If you
   asked the site to resend, the newest matching email wins.
 
@@ -441,7 +444,7 @@ List emails in an inbox, newest first, 50 at a time, each in the Sandbox or with
 | `wait` | Seconds to wait for at least one email, 0 to 50. Default **0** (answer at once). With `wait`, this is "wait for any email" |
 | `after` | An `email_id`: return only emails that arrived after it. `after=start` pages from the oldest |
 | `trusted_only` | `true` to leave out emails that fail the sender check |
-| `from_domain` | As for wait_for_code, when the inbox has no `for` |
+| `from_domain` | As for wait_for_code, for an `any_sender` inbox |
 
 ```bash
 curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/emails?trusted_only=true" -H "Authorization: Bearer $SHELLMAIL_TOKEN"
@@ -593,6 +596,8 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 400 | `invalid_json` | Body is not a JSON object (or is missing where required) | Send a JSON object with `Content-Type: application/json` |
 | 400 | `invalid_demo` | `demo` on `/v2/start` is not a boolean | Send `true`, `false` or leave it out |
 | 400 | `invalid_session_secret` | Poll without a well-formed `session_secret` | Send the `sms_...` value your session start returned |
+| 400 | `for_required` | `POST /v2/inboxes` without `for` (and without `any_sender: true`) | Pass the site you are signing up for, like `{"for": "github.com"}` |
+| 400 | `invalid_any_sender` | `any_sender` is not a boolean, or is `true` together with `for` | Leave `any_sender` out and pass `for` |
 | 400 | `invalid_domain` | `for` or `from_domain` is not a site, or is a bare public suffix | Pass the site's domain, like `acme.com` |
 | 400 | `invalid_ttl` | `ttl` is not like `30m`, `2h`, `7d` | Fix it or leave it out |
 | 400 | `ttl_too_long` | `ttl` exceeds the owner's maximum. Extra: `max_ttl` | Use a shorter `ttl` |
@@ -633,7 +638,7 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 503 | `address_unavailable` | Could not allocate an inbox address | Try again |
 
 Reserved for later releases and never returned today: `held`, `safety_unavailable` (Reader), `gone` (v1
-signup after cutover), `site_busy`, `sandbox_busy`, `for_required` (anonymous real-site inboxes).
+signup after cutover), `site_busy`, `sandbox_busy` (anonymous real-site inboxes).
 
 ---
 

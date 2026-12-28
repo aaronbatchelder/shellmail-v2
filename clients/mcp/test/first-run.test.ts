@@ -39,7 +39,7 @@ describe("first run with no token", () => {
   it("stores the pending session in a user-only file, and no token yet", async () => {
     const api = fakeApi({ "POST /v2/start": START_REPLY });
     h = await connect(api.fetch);
-    await h.call("create_inbox");
+    await h.call("create_inbox", { for: "github.com" });
     const session = join(h.configDir, "session.json");
     expect(await mode(h.configDir)).toBe(0o700);
     expect(await mode(session)).toBe(0o600);
@@ -54,7 +54,7 @@ describe("first run with no token", () => {
       "POST /v2/inboxes": INBOX,
     });
     h = await connect(api.fetch);
-    await h.call("create_inbox");
+    await h.call("create_inbox", { for: "github.com" });
 
     const pending = await h.call("wait_for_approval", { wait_seconds: 20 });
     expect(pending.isError).toBe(false);
@@ -83,7 +83,7 @@ describe("first run with no token", () => {
   it("notices approval on an ordinary call and tells the agent who approved", async () => {
     const api = fakeApi({ "POST /v2/start": START_REPLY, "POST /v2/start/poll": APPROVED_REPLY, "POST /v2/inboxes": INBOX });
     h = await connect(api.fetch);
-    await h.call("create_inbox");
+    await h.call("create_inbox", { for: "github.com" });
     const r = await h.call("create_inbox", { for: "github.com" });
     expect(r.isError).toBe(false);
     expect(r.json.inbox_id).toBe("ibx_aaaaaaaaaaaaaaaa");
@@ -106,7 +106,7 @@ describe("first run with no token", () => {
     expect((first.json.first_run as Record<string, unknown>).verify_url).toBe(`${API}/go/WXYZ-BCDF`);
     expect(api.calls.find((c) => c.path === "/v2/inboxes")!.headers.authorization).toBe("Bearer sma_demotoken");
 
-    const r = await h.call("create_inbox");
+    const r = await h.call("create_inbox", { for: "github.com" });
     expect(r.isError).toBe(true);
     expect(r.json).toEqual(claim);
   });
@@ -114,7 +114,7 @@ describe("first run with no token", () => {
   it("without a demo inbox, says approval is pending and names the link", async () => {
     const api = fakeApi({ "POST /v2/start": { status: 201, body: { ...START_REPLY.body, demo: null } }, "POST /v2/start/poll": PENDING_REPLY });
     h = await connect(api.fetch);
-    const start = await h.call("create_inbox");
+    const start = await h.call("create_inbox", { for: "github.com" });
     expect(start.json.demo_inbox).toBeNull();
     const r = await h.call("wait_for_code", { inbox_id: "ibx_aaaaaaaaaaaaaaaa" });
     expect(r.isError).toBe(true);
@@ -140,7 +140,7 @@ describe("first run with no token", () => {
     const denied = { error: "session_denied", message: "The human denied this session.", next_step: "Start a new session (POST /v2/start)." };
     const api = fakeApi({ "POST /v2/start": START_REPLY, "POST /v2/start/poll": { status: 410, body: denied } });
     h = await connect(api.fetch);
-    await h.call("create_inbox");
+    await h.call("create_inbox", { for: "github.com" });
     const r = await h.call("wait_for_approval");
     expect(r.isError).toBe(true);
     expect(r.json).toEqual(denied);
@@ -163,7 +163,7 @@ describe("first run with no token", () => {
         "GET /v2/me": { status: 200, body: { status: "approved", claimed: true, profile: "sandbox", owner: "a•••@example.com" } },
       });
       h = await connect(api.fetch);
-      await h.call("create_inbox");
+      await h.call("create_inbox", { for: "github.com" });
       const r = await h.call("wait_for_approval");
       expect(r.isError).toBe(false);
       expect(r.json).toMatchObject({ status: "approved", approved_by: "a•••@example.com" });
@@ -179,7 +179,7 @@ describe("first run with no token", () => {
         "GET /v2/me": { status: 401, body: { error: "unauthorized", message: "m", next_step: "n" } },
       });
       h = await connect(api.fetch);
-      await h.call("create_inbox");
+      await h.call("create_inbox", { for: "github.com" });
       const r = await h.call("wait_for_approval");
       expect(r).toMatchObject({ isError: true, json: expired });
       expect(await exists(join(h.configDir, "session.json"))).toBe(false);
@@ -193,7 +193,7 @@ describe("first run with no token", () => {
         "GET /v2/me": { status: 503, body: { error: "internal_error", message: "m", next_step: "n" } },
       });
       h = await connect(api.fetch);
-      await h.call("create_inbox");
+      await h.call("create_inbox", { for: "github.com" });
       const r = await h.call("wait_for_approval");
       expect(r).toMatchObject({ isError: true, json: expired });
       expect(await exists(join(h.configDir, "session.json"))).toBe(true);
@@ -202,7 +202,7 @@ describe("first run with no token", () => {
     it("without a demo token there is nothing to ask, so the session is forgotten", async () => {
       const api = fakeApi({ "POST /v2/start": { status: 201, body: { ...START_REPLY.body, demo: null } }, "POST /v2/start/poll": { status: 410, body: expired } });
       h = await connect(api.fetch);
-      await h.call("create_inbox");
+      await h.call("create_inbox", { for: "github.com" });
       expect(await h.call("wait_for_approval")).toMatchObject({ isError: true, json: expired });
       expect(api.count("GET /v2/me")).toBe(0);
       expect(await exists(join(h.configDir, "session.json"))).toBe(false);
@@ -212,7 +212,7 @@ describe("first run with no token", () => {
   it("send_demo_code without a demo inbox says so, as a normal result, without calling the API", async () => {
     const api = fakeApi({ "POST /v2/start": { status: 201, body: { ...START_REPLY.body, demo: null } }, "POST /v2/start/poll": PENDING_REPLY });
     h = await connect(api.fetch);
-    await h.call("create_inbox");
+    await h.call("create_inbox", { for: "github.com" });
     const r = await h.call("send_demo_code");
     expect(r.isError).toBe(false);
     expect(r.json).toMatchObject({ status: "no_demo" });
@@ -224,7 +224,7 @@ describe("first run with no token", () => {
     const busy = { error: "start_busy", message: "Too many agents are starting right now.", next_step: "Wait up to 60 minutes and POST /v2/start again." };
     const api = fakeApi({ "POST /v2/start": { status: 503, body: busy } });
     h = await connect(api.fetch);
-    const r = await h.call("create_inbox");
+    const r = await h.call("create_inbox", { for: "github.com" });
     expect(r.isError).toBe(true);
     expect(r.json).toEqual(busy);
   });
@@ -232,7 +232,7 @@ describe("first run with no token", () => {
   it("starts only one session when tools are called at once", async () => {
     const api = fakeApi({ "POST /v2/start": START_REPLY, "GET /v2/inboxes": { status: 200, body: { inboxes: [] } } });
     h = await connect(api.fetch);
-    await Promise.all([h.call("create_inbox"), h.call("list_inboxes"), h.call("wait_for_approval")]);
+    await Promise.all([h.call("create_inbox", { for: "github.com" }), h.call("list_inboxes"), h.call("wait_for_approval")]);
     expect(api.count("POST /v2/start")).toBe(1);
   });
 
@@ -241,7 +241,7 @@ describe("first run with no token", () => {
     h = await connect(api.fetch);
     await mkdir(h.configDir, { recursive: true });
     await writeFile(join(h.configDir, "session.json"), JSON.stringify({ ...START_REPLY.body, api_url: "https://other.test" }));
-    await h.call("create_inbox");
+    await h.call("create_inbox", { for: "github.com" });
     expect(api.count("POST /v2/start/poll")).toBe(0);
     expect(api.count("POST /v2/start")).toBe(1);
   });
@@ -255,7 +255,7 @@ describe("token sources", () => {
     await writeFile(join(configDir, "token"), "sma_fromfile\n", { mode: 0o600 });
     const api = fakeApi({ "POST /v2/inboxes": INBOX });
     h = await connect(api.fetch, { envToken: "sma_fromenv", configDir });
-    const r = await h.call("create_inbox");
+    const r = await h.call("create_inbox", { for: "github.com" });
     expect(r.isError).toBe(false);
     expect(api.calls).toHaveLength(1);
     expect(api.calls[0].headers.authorization).toBe("Bearer sma_fromenv");

@@ -18,7 +18,7 @@ it("records only vocabulary values, and nothing from the mail, across a whole se
   const client = { "ShellMail-Client": "mcp/9.8.7" };
   const { agent_token: token } = await signup("sweep-owner@example.com");
   const anchored = (await callWith("POST", "/v2/inboxes", { token, body: { for: "acme-cloud.io" }, headers: client })).json;
-  const kept = (await callWith("POST", "/v2/inboxes", { token, body: { keep: true } })).json;
+  const kept = (await callWith("POST", "/v2/inboxes", { token, body: { keep: true, any_sender: true } })).json;
 
   await deliver({ from: "x_evil@acme-cloud-io.com", fromName: "X_EVIL_NAME", to: anchored.address, subject: "X_EVIL_SUBJECT", text: "Your code is 987654", auth: pass("acme-cloud-io.com") });
   await deliver({ from: "spoof@acme-cloud.io", to: anchored.address, subject: "X_EVIL_SUBJECT", text: "Your code is 987654" });

@@ -73,7 +73,7 @@ describe("agent-facing next steps", () => {
 describe("approval says the same token keeps working", () => {
   it("claim_required says no new token is issued", async () => {
     const s = (await start()).json;
-    const r = await call("POST", "/v2/inboxes", { token: s.demo.agent_token, body: {} });
+    const r = await call("POST", "/v2/inboxes", { token: s.demo.agent_token, body: { any_sender: true } });
     expect(r.json.error).toBe("claim_required");
     expect(r.json.next_step).toMatch(/this same token works here; no new token is issued/);
   });

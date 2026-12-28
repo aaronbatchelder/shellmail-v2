@@ -2,11 +2,11 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clock } from "../src/lib/http";
 import { isoIn } from "../src/lib/time";
-import { call, deliver, deliverRaw, pass, signup } from "./helpers";
+import { call, deliver, deliverRaw, pass, signup, inboxBody } from "./helpers";
 
 async function setup(body?: object) {
   const { agent_token } = await signup();
-  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body })).json;
+  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: inboxBody(body) })).json;
   return { token: agent_token, inbox };
 }
 

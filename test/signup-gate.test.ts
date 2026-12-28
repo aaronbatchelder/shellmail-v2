@@ -63,7 +63,7 @@ describe("reserved owner emails", () => {
 
   it("closes the recursive signup: an owner's own inbox cannot become a new owner's email", async () => {
     const { agent_token } = await signup("first@example.com");
-    const inbox = await call("POST", "/v2/inboxes", { token: agent_token, body: {} });
+    const inbox = await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } });
     expect(inbox.status).toBe(201);
     expect(inbox.json.address).toMatch(new RegExp(`@${env.DOMAIN.replace(/\./g, "\\.")}$`));
     memoryOutbox.length = 0;

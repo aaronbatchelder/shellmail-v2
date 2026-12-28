@@ -18,13 +18,16 @@ export interface InboxRow {
   owner_id: string;
   address: string;
   for_domain: string | null;
+  // 1 when the agent opted out of `for` (codes from any verified sender count). Inboxes from before `for` was
+  // required have it set by migration 0012.
+  any_sender: number;
   keep: number;
   expires_at: string | null;
   created_at: string;
 }
 
 export const INBOX_ID = /^ibx_[a-z2-7]{16}$/;
-const INBOX_COLUMNS = "id, owner_id, address, for_domain, keep, expires_at, created_at";
+const INBOX_COLUMNS = "id, owner_id, address, for_domain, any_sender, keep, expires_at, created_at";
 // The inboxes a token may see: its owner's, and created by or assigned to it. Binds: owner, token, token.
 const IN_SCOPE = "owner_id = ? AND (created_by_token = ? OR assigned_token = ?) AND deleted_at IS NULL";
 
@@ -55,7 +58,14 @@ export const MAX_ACTIVE_INBOXES_PER_OWNER = 500;
 export const INBOXES_PER_HOUR = 60; // per token
 const ADDRESS_ATTEMPTS = 4; // the first draw and three retries
 
-const view = (i: InboxRow) => ({ inbox_id: i.id, address: i.address, for_domain: i.for_domain, expires_at: i.expires_at, created_at: i.created_at });
+const view = (i: InboxRow) => ({
+  inbox_id: i.id,
+  address: i.address,
+  for_domain: i.for_domain,
+  any_sender: i.for_domain === null,
+  expires_at: i.expires_at,
+  created_at: i.created_at,
+});
 
 // A bare public suffix (co.uk, vercel.app) is not a site: anchoring on it would trust every tenant.
 function toSite(value: unknown): string | null {
@@ -82,12 +92,12 @@ async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<Inbo
     try {
       const res = await c.env.DB
         .prepare(
-          "INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, keep, expires_at, created_at) " +
-            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?9 " +
+          "INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, any_sender, keep, expires_at, created_at) " +
+            "SELECT ?1, ?2, ?3, ?4, ?5, ?11, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?9 " +
             "AND (NOT EXISTS (SELECT 1 FROM tokens WHERE id = ?3 AND probation_until > ?8) " +
             "OR (SELECT COUNT(*) FROM inboxes WHERE (created_by_token = ?3 OR assigned_token = ?3) AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?10)",
         )
-        .bind(row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at, MAX_ACTIVE_INBOXES_PER_OWNER, PROBATION_INBOXES)
+        .bind(row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at, MAX_ACTIVE_INBOXES_PER_OWNER, PROBATION_INBOXES, row.any_sender)
         .run();
       if (!res.meta.changes) {
         await checkProbation(c, tokenId); // which cap it was
@@ -129,6 +139,22 @@ export async function createInbox(c: Context<AppEnv>) {
   const settings = readSettings(owner?.settings_json);
 
   const forDomain = body.for === undefined || body.for === null ? null : parseSite(body.for);
+  if (body.any_sender !== undefined && body.any_sender !== null && typeof body.any_sender !== "boolean") {
+    throw new ApiError(400, "invalid_any_sender", "`any_sender` must be true or false.", 'Leave any_sender out and pass the site you are signing up for, like {"for": "github.com"}.');
+  }
+  const anySender = body.any_sender === true;
+  if (anySender && forDomain) {
+    throw new ApiError(400, "invalid_any_sender", "Pass `for` or `any_sender`, not both.", "Keep `for` and leave any_sender out: codes then count only from that site.");
+  }
+  // Binding to a site is the default: an unbound inbox would hand over a code from any verified sender.
+  if (!forDomain && !anySender) {
+    throw new ApiError(
+      400,
+      "for_required",
+      "Say which site this inbox is for with `for`: only that site's verified mail will count.",
+      'Pass the site you are signing up for, like {"for": "github.com"}. Only if you truly cannot know the site, pass {"any_sender": true} (discouraged: then a code from any verified sender counts).',
+    );
+  }
 
   if (body.keep !== undefined && body.keep !== null && typeof body.keep !== "boolean") {
     throw new ApiError(400, "invalid_keep", "`keep` must be true or false.", "Send keep as a JSON boolean, or leave it out.");
@@ -154,6 +180,7 @@ export async function createInbox(c: Context<AppEnv>) {
     id: newId("ibx"),
     owner_id: p.ownerId,
     for_domain: forDomain,
+    any_sender: anySender ? 1 : 0,
     keep: keep ? 1 : 0,
     expires_at: expiresAt,
     created_at: nowIso(),
@@ -314,7 +341,7 @@ export async function waitForCode(c: Context<AppEnv>) {
             code,
             link,
             sender_check: !site
-              ? "not checked: the sender is verified, but its domain was not compared; create the inbox with `for` (or pass from_domain) to block lookalike domains"
+              ? "not checked: inbox created with any_sender"
               : `passed: verified sender on ${site}` + (overridden ? ` (from_domain ignored: this inbox was created for ${inbox.for_domain})` : ""),
           });
         }

@@ -96,8 +96,8 @@ No token but a `session.json`: go to step 3 of first run. Neither: do first run.
      -d '{"for": "example.com"}' | jq '{inbox_id, address, expires_at, error, next_step}'
    ```
 
-   Use the site's real domain for `for` (the one in its sign-up page URL). Inboxes last 24 hours by default;
-   pass `"ttl": "1h"` for less.
+   `for` is required: use the site's real domain (the one in its sign-up page URL). Without it the call
+   answers `400 for_required`. Inboxes last 24 hours by default; pass `"ttl": "1h"` for less.
 
 2. Enter `address` on the site and submit.
 

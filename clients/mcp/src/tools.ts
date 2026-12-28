@@ -47,18 +47,27 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       title: "Create a disposable inbox",
       description:
         "Create a fresh email address for one signup or verification. Use this when a website or app asks for an email " +
-        "address and will send a code or link. Set `for` to that site's domain (like github.com): then only verified mail " +
-        "from that site counts, which blocks lookalike phishing. Give the site the returned address, then call wait_for_code. " +
+        "address and will send a code or link. `for` is required: the domain of the site you are signing up for (like " +
+        "github.com). Only verified mail from that site counts, which blocks lookalike phishing. Give the site the returned " +
+        "address, then call wait_for_code. " +
         `${SAFETY} On a new install the first call instead returns an approval link for your human: follow its next_step.`,
       inputSchema: {
-        for: z.string().max(253).optional().describe("The site you are signing up for, as a domain or URL (like github.com). Strongly recommended."),
+        for: z
+          .string()
+          .max(253)
+          .nullable()
+          .describe("Required. The site you are signing up for, as a domain or URL (like github.com). Pass null only together with any_sender: true."),
+        any_sender: z
+          .boolean()
+          .optional()
+          .describe("Discouraged. true creates an inbox not bound to a site: a code from any verified sender then counts. Use only when you cannot know the site, with for: null."),
         ttl: z.string().regex(/^\d{1,4}[mhd]$/).optional().describe("How long the inbox lives, like 30m, 2h or 7d. Default: your owner's setting."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     (args) =>
       run(
-        (token) => api.request("POST", "/v2/inboxes", { token, body: compact({ for: args.for, ttl: args.ttl }) }),
+        (token) => api.request("POST", "/v2/inboxes", { token, body: compact({ for: args.for ?? undefined, any_sender: args.any_sender, ttl: args.ttl }) }),
         // A brand-new install: the inbox needs approval first, so say that rather than fail.
         { onStart: true },
       ),

@@ -103,3 +103,11 @@ export function unparsable(to: string): string {
   lines.push("Content-Type: text/plain", "", "Your code is 482913");
   return lines.join("\r\n");
 }
+
+// A create_inbox body for tests that do not care about the site: inboxes need `for` unless any_sender is set.
+export function inboxBody(body?: unknown): unknown {
+  if (body === undefined) return { any_sender: true };
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return body;
+  const o = body as Record<string, unknown>;
+  return "for" in o || "any_sender" in o ? o : { ...o, any_sender: true };
+}

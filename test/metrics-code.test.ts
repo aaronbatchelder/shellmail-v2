@@ -1,14 +1,14 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
-import { call, deliver, deliverRaw, pass, signup, unparsable } from "./helpers";
+import { call, deliver, deliverRaw, pass, signup, unparsable, inboxBody } from "./helpers";
 import { callWith, captureMetrics } from "./metrics-helpers";
 
 afterEach(() => vi.restoreAllMocks());
 
 async function setup(body: object = { for: "acme.com" }) {
   const { agent_token } = await signup();
-  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body })).json as { inbox_id: string; address: string };
+  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: inboxBody(body) })).json as { inbox_id: string; address: string };
   return { token: agent_token, inbox };
 }
 

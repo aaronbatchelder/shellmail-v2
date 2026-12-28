@@ -110,7 +110,7 @@ The MCP server gives your agent a small set of tools on purpose:
 
 | Tool | What it does |
 |---|---|
-| `create_inbox` | A fresh address, ideally tied to one site |
+| `create_inbox` | A fresh address, tied to the one site it is for |
 | `wait_for_code` | Waits up to 50 seconds and returns the code or link |
 | `wait_for_email` / `list_emails` | Email details (sender, subject, extracted codes), never bodies |
 | `list_inboxes` / `delete_inbox` | Housekeeping |

@@ -9,7 +9,7 @@ afterEach(() => vi.restoreAllMocks());
 
 it("records each retention run with its counts", async () => {
   const { agent_token } = await signup();
-  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token })).json;
+  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } })).json;
   await env.DB.prepare("UPDATE inboxes SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").bind(inbox.inbox_id).run();
   vi.spyOn(console, "log").mockImplementation(() => {});
   const m = captureMetrics();

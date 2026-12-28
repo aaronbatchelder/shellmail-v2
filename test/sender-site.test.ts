@@ -1,10 +1,10 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { call, deliver, pass, signup } from "./helpers";
+import { call, deliver, pass, signup, inboxBody } from "./helpers";
 
 async function setup(body: object) {
   const { agent_token } = await signup();
-  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body })).json;
+  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: inboxBody(body) })).json;
   return { token: agent_token, inbox };
 }
 

@@ -3,7 +3,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { ROUTES } from "../src/policy";
-import { call, deliver, deliverRaw, pass, signup, unparsable } from "./helpers";
+import { call, deliver, deliverRaw, pass, signup, unparsable, inboxBody } from "./helpers";
 import { start } from "./start-helpers";
 
 const ANCHOR = "acme-cloud.io";
@@ -11,7 +11,7 @@ const GENUINE_CODE = "482913";
 const BODY = "BODY_MARKER_7Hq2";
 
 const newInbox = async (token: string, body: object = { for: ANCHOR }) =>
-  (await call("POST", "/v2/inboxes", { token, body })).json as { inbox_id: string; address: string };
+  (await call("POST", "/v2/inboxes", { token, body: inboxBody(body) })).json as { inbox_id: string; address: string };
 
 const genuine = (to: string) =>
   deliver({ from: `no-reply@${ANCHOR}`, to, subject: "Verify your account", text: `Your code is ${GENUINE_CODE}.\n\n${BODY}`, auth: pass(ANCHOR) });
@@ -91,7 +91,7 @@ const BODIES: Record<string, unknown> = {
   "POST /v2/start/poll": { session_secret: `sms_${"a".repeat(32)}` },
   "POST /v2/tokens": {},
   "PUT /v2/settings": { default_ttl: "30m" },
-  "POST /v2/inboxes": {},
+  "POST /v2/inboxes": { for: "acme.com" },
 };
 
 // Owner A with a real token, inbox and email for the :id routes, and an unrelated owner B.

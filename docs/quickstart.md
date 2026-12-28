@@ -137,7 +137,7 @@ link and code to give you. The agent then calls `wait_for_approval` until you ap
 
 | Tool | Use it when |
 |---|---|
-| `create_inbox` | A site asks for an email address. Set `for` to the site's domain |
+| `create_inbox` | A site asks for an email address. `for` (the site's domain) is required |
 | `wait_for_code` | You just gave a site the address and need its code or link |
 | `wait_for_email` | You expect an email that may have no code, or want to watch for more |
 | `list_emails` | You want to see what has already arrived, without waiting |

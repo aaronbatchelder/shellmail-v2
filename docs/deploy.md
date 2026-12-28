@@ -3,6 +3,7 @@
 - Apply D1 migrations 0007 and 0008 before deploying the Worker: it reads and writes `messages.sender_site` and `purge_queue`.
 - Messages stored before 0007 have no `sender_site`, so an inbox with an anchor (`for`, or `from_domain`) withholds them.
 - Apply migrations 0010 and 0011 before deploying Stage A (the no-signup first run): the Worker reads `owners.tier` on every agent request and writes `start_sessions` and `owner_codes.session_id`.
+- Apply migration 0012 before deploying the Worker that requires `for`: it reads and writes `inboxes.any_sender`. The migration marks every existing inbox without `for` as `any_sender`, so those keep working as before.
 
 ## Owner signup gate
 

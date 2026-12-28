@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/lib/crypto";
 import { memoryOutbox } from "../src/mailer";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings";
-import { call, deliver, pass, signup } from "./helpers";
+import { call, deliver, pass, signup, inboxBody } from "./helpers";
 
 describe("tokens", () => {
   it("creates, lists and revokes sandbox tokens", async () => {
@@ -194,7 +194,7 @@ it("answers 404 for a settings update when the owner row is gone", async () => {
   expect([r.status, r.json.error]).toEqual([404, "not_found"]);
 });
 
-const newInbox = async (token: string, body: object = {}) => (await call("POST", "/v2/inboxes", { token, body })).json;
+const newInbox = async (token: string, body: object = {}) => (await call("POST", "/v2/inboxes", { token, body: inboxBody(body) })).json;
 const expiry = async (id: string) =>
   (await env.DB.prepare("SELECT expires_at FROM inboxes WHERE id = ?").bind(id).first<{ expires_at: string | null }>())!.expires_at;
 const WEEK = 7 * 24 * 3_600_000;

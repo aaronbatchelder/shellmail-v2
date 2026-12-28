@@ -75,9 +75,9 @@ A Full token calling v2 Reader endpoints gets the labelled view regardless of `r
 
 ## 5. Inboxes
 
-- `create_inbox` takes no required arguments and returns `{inbox_id, address, expires_at}`.
-- `--for <domain>` anchors the inbox to a site. Codes and links count only from a verified sender on that domain's registrable domain (the domain itself, its parent site or any subdomain of that site; section 9); anything else returns an immediate "ignored" result naming both domains.
-- Without `--for`, `wait_for_code` accepts `--from-domain`. If neither is given, results carry `sender_check: "not checked"`.
+- `create_inbox` requires `for` and returns `{inbox_id, address, for_domain, any_sender, expires_at}`. Without `for` it answers `400 for_required`, unless the agent explicitly opts out with `any_sender: true` (discouraged; stored on the inbox).
+- `for <domain>` anchors the inbox to a site. Codes and links count only from a verified sender on that domain's registrable domain (the domain itself, its parent site or any subdomain of that site; section 9); anything else returns an immediate "ignored" result naming both domains.
+- On an `any_sender` inbox, `wait_for_code` accepts `from_domain`. If neither is given, results carry `sender_check: "not checked: inbox created with any_sender"`. Inboxes created before `for` was required (migration 0012) count as `any_sender`.
 - Lifetime: owner default (initially 24 hours), per-inbox `--ttl` capped by an owner maximum, and `--keep` for a named persistent inbox when the owner allows it.
 - Addresses: random local part on the service domain.
 - Webhooks are configured by the owner key (per owner, optionally per token) and by Full tokens through v1's webhook paths. Each delivery carries only the fields the receiving token's profile allows.
@@ -190,6 +190,8 @@ Every error returns `{error, message, next_step}`, sometimes with extra fields n
 | `keep_not_allowed` (HTTP 403) | `keep: true` but the owner's settings forbid it | Create a normal inbox, or ask the owner |
 | `forbidden` (HTTP 403) | A route rule of an unknown kind (deny by default) | Check the documentation |
 | `invalid_json` (HTTP 400) | The body is not a JSON object | Send one |
+| `for_required` (HTTP 400) | `POST /v2/inboxes` without `for` and without `any_sender: true` | Pass the site you are signing up for, like `{"for": "github.com"}` |
+| `invalid_any_sender` (HTTP 400) | `any_sender` is not a boolean, or is `true` together with `for` | Leave `any_sender` out and pass `for` |
 | `invalid_domain` (HTTP 400) | `for` or `from_domain` is not a site (or is a bare public suffix) | Pass the site's domain |
 | `invalid_ttl`, `ttl_too_long` (HTTP 400) | `ttl` malformed, or over the owner's `max_ttl` (extra: `max_ttl`) | Fix `ttl` |
 | `invalid_keep`, `invalid_demo` (HTTP 400) | `keep` or `demo` is not a boolean | Send a boolean or leave it out |
@@ -219,7 +221,7 @@ Every error returns `{error, message, next_step}`, sometimes with extra fields n
 | `held` | Reader only; not built. The monitor held a high-risk request | Risk category only; tell the human in the final reply, do not email anyone |
 | `safety_unavailable` | Reader only; not built. Reader safety model unreachable | Fails closed: bodies withheld |
 | `gone` | v1 signup path after cutover; not built | Upgrade command |
-| `site_busy`, `sandbox_busy`, `for_required` | Stage B only; not built | |
+| `site_busy`, `sandbox_busy` | Stage B only; not built | |
 
 There is no `timeout` error code any more: until the launch polish, `wait_for_code` answered `504 timeout` when nothing arrived, which many HTTP clients read as a gateway failure.
 
@@ -231,7 +233,7 @@ Flags (not errors) ride on results: `sender_unverified` (failed signature checks
 |---|---|---|
 | Inbox per task | Inboxes | Developer practice |
 | Codes only by default | Policy (Sandbox view) | 0 successful attacks |
-| Sender-domain anchoring | Inbound + Policy | Lookalike phishing 0/84 vs 20/21 |
+| Sender-domain anchoring, required by default (`for`; `any_sender` is an explicit opt-out) | Inbound + Policy | Lookalike phishing 0/84 vs 20/21 |
 | Labels and hidden-text stripping | Inbound + Policy (Reader view) | Leaks 12/42 → 0/42 |
 | Quarantined reader | Safety | Leaks 11/21 → 1/21; accuracy cost ~20 points |
 | Restrict-only monitor | Safety | 0/63 leaks, including monitor-targeted attacks |

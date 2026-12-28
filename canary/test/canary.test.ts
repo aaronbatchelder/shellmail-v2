@@ -79,6 +79,7 @@ describe("fresh mode", () => {
       "GET heartbeat.test/api/v1/heartbeat/HB_SECRET",
     ]);
     expect(w.hits("api.resend.com")[0]!.body).toMatchObject({ from: "ShellMail Canary <canary@canary.shellmail.ai>", to: ["fresh@v2test.example"] });
+    expect(w.hits("api.test", "/v2/inboxes")[0]!.body).toMatchObject({ for: "shellmail.ai" });
     const wait = w.hits("api.test", "/code")[0]!;
     expect([wait.url.searchParams.get("from_domain"), wait.url.searchParams.get("wait")]).toEqual(["shellmail.ai", "50"]);
   });

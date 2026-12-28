@@ -28,7 +28,8 @@ Long polls wait at most 50 seconds.
    `agent_token` (`sma_...`) and tell the human the masked `approved_by` address. This token is final.
 4. With `Authorization: Bearer sma_...`:
    - `GET /v2/me` -> `approved` or `waiting_for_approval`, plus limits
-   - `POST /v2/inboxes {"for": "example.com"}` -> `inbox_id`, `address`
+   - `POST /v2/inboxes {"for": "example.com"}` -> `inbox_id`, `address` (`for` is required: `400 for_required`
+     without it)
    - sign up on the site with `address`
    - `GET /v2/inboxes/{inbox_id}/code?wait=50` -> `status: "found"` with `code` or `link`, or
      `status: "waiting"` (call again)

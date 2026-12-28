@@ -3,14 +3,14 @@ import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import worker from "../src/index";
-import { call, deliver, deliverRaw, pass, rawEmail, signup } from "./helpers";
+import { call, deliver, deliverRaw, pass, rawEmail, signup, inboxBody } from "./helpers";
 import { captureMetrics } from "./metrics-helpers";
 
 afterEach(() => vi.restoreAllMocks());
 
 const newInbox = async (email: string, body: object = { for: "acme.com" }) => {
   const { agent_token } = await signup(email);
-  return (await call("POST", "/v2/inboxes", { token: agent_token, body })).json as { inbox_id: string; address: string };
+  return (await call("POST", "/v2/inboxes", { token: agent_token, body: inboxBody(body) })).json as { inbox_id: string; address: string };
 };
 
 it("counts stored mail by verification, parse and flags", async () => {
