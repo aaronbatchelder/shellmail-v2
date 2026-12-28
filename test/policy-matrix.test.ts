@@ -267,7 +267,7 @@ const attacks: Attack[] = [
           .replace("secret subject 482913", `X_EVIL_SUBJECT ${INJECTION}`)
           .replace("Your code is 482913", evilText),
       ),
-    code: [504, "timeout"],
+    code: [200, "waiting"],
     withheld: ["unparsed"],
   },
 ];
@@ -279,7 +279,7 @@ describe("safety regressions", () => {
     await send(inbox.address);
 
     const before = await agentResponses(agent_token, inbox);
-    expect([before.code.status, before.code.json.error]).toEqual(code);
+    expect([before.code.status, before.code.json.error ?? before.code.json.status]).toEqual(code);
     // Not vacuous: the mail did arrive, and is listed as withheld.
     expect(before.listed.map((e) => e.withheld)).toEqual(withheld);
     expectClean(before.all);

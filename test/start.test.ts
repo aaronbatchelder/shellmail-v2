@@ -191,4 +191,20 @@ describe("POST /v2/start/poll", () => {
       Object.assign(clock, real);
     }
   });
+
+  it("caps a long-poll at 50 seconds, under the 60 s many MCP clients allow a call", async () => {
+    const { clock } = await import("../src/lib/http");
+    const real = { ...clock };
+    let now = 0;
+    clock.now = () => now;
+    clock.sleep = async (ms) => { now += ms; };
+    try {
+      const s = (await start()).json;
+      const r = await call("POST", "/v2/start/poll", { body: { session_secret: s.session_secret, wait: 60 } });
+      expect(r.json.status).toBe("pending");
+      expect(now).toBe(50_000);
+    } finally {
+      Object.assign(clock, real);
+    }
+  });
 });

@@ -50,7 +50,7 @@ function world({ deliver = (code: string): string | null => code, oldCodes = [] 
       }
       case "GET /v2/inboxes/:id/code": {
         const last = emails.at(-1);
-        if (!last) return reply("code", 504, { error: "timeout" });
+        if (!last) return reply("code", 200, { status: "waiting", code: null, link: null, waited_s: 50, emails_received: 0 });
         return last.withheld ? reply("code", 409, { error: "ignored_unverified" }) : reply("code", 200, { code: last.codes![0] });
       }
       case "DELETE /v2/inboxes/:id":
@@ -80,7 +80,7 @@ describe("fresh mode", () => {
     ]);
     expect(w.hits("api.resend.com")[0]!.body).toMatchObject({ from: "ShellMail Canary <canary@canary.shellmail.ai>", to: ["fresh@v2test.example"] });
     const wait = w.hits("api.test", "/code")[0]!;
-    expect([wait.url.searchParams.get("from_domain"), wait.url.searchParams.get("wait")]).toEqual(["shellmail.ai", "60"]);
+    expect([wait.url.searchParams.get("from_domain"), wait.url.searchParams.get("wait")]).toEqual(["shellmail.ai", "50"]);
   });
 
   it("sends each credential only to its own service", async () => {
@@ -113,6 +113,17 @@ describe("fresh mode", () => {
     expect(w.hits("api.test", "/code")).toHaveLength(2);
   });
 
+  // A Worker from before the waiting answer still says 504 timeout.
+  it("also fails at wait on a legacy 504 timeout", async () => {
+    const w = world({ deliver: () => null });
+    const inner = w.deps.fetch;
+    w.deps.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await inner(input, init);
+      return new URL(String(input)).pathname.endsWith("/code") && res.status === 200 ? new Response(JSON.stringify({ error: "timeout" }), { status: 504 }) : res;
+    }) as typeof fetch;
+    expect(await runCanary(base, w.deps)).toMatchObject({ ok: false, stage: "wait" });
+  });
+
   it("fails as untrusted when its own mail is ignored", async () => {
     const w = world({ deliver: () => "withheld" });
     expect(await runCanary(base, w.deps)).toMatchObject({ ok: false, stage: "untrusted" });
@@ -138,7 +149,7 @@ describe("timeouts and cleanup", () => {
   it("bounds every request: a wait gets its wait plus 15 seconds, anything else 15 seconds", async () => {
     const w = world();
     await runCanary(base, w.deps);
-    for (const c of w.calls) expect(c.timeout, `${c.method} ${c.url.pathname}`).toBe(c.url.pathname.endsWith("/code") ? 75_000 : 15_000);
+    for (const c of w.calls) expect(c.timeout, `${c.method} ${c.url.pathname}`).toBe(c.url.pathname.endsWith("/code") ? 65_000 : 15_000);
   });
 
   it("a request that times out fails its step", async () => {

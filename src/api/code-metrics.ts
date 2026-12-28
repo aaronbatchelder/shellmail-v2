@@ -1,6 +1,6 @@
 // src/api/code-metrics.ts
 // Records how each wait_for_code call ended (src/metrics.ts). Reads only the status, the error code and,
-// for a 200, whether a code was returned and when the mail arrived. Every lookup runs after the response
+// for a 200, whether it found a code or link (and when that mail arrived) or is still waiting. Every lookup runs after the response
 // (waitUntil), so none delays or changes it.
 import type { Context, Handler } from "hono";
 import type { AppEnv } from "./app";
@@ -16,7 +16,6 @@ const ERROR_OUTCOMES: Partial<Record<string, Outcome>> = {
   ignored_other_domain: "ignored_other_domain",
   ignored_unverified: "ignored_unverified",
   no_code_found: "no_code_found",
-  timeout: "timeout",
 };
 
 // Mail wait_for_code skips because it could not be read ('unparsed' also matches html_unparsed).
@@ -43,18 +42,8 @@ export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Respons
     try {
       res = await handler(c);
     } catch (error) {
-      const waited = clock.now() - started;
       const outcome = error instanceof ApiError ? ERROR_OUTCOMES[error.code] : undefined;
-      if (outcome === "timeout") {
-        c.executionCtx.waitUntil(
-          c.env.DB.prepare(HAS_UNREADABLE).bind(c.req.param("id") ?? "").first().then(
-            (row) => record(row ? "unreadable" : "timeout", waited, null),
-            () => record("timeout", waited, null),
-          ),
-        );
-      } else if (outcome) {
-        record(outcome, waited, null);
-      }
+      if (outcome) record(outcome, clock.now() - started, null);
       throw error;
     }
     if (res.status === 200) {
@@ -63,7 +52,12 @@ export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Respons
       const client = clientOf(c.req.header(CLIENT_HEADER));
       c.executionCtx.waitUntil(
         (async () => {
-          const body = await res.clone().json<{ code: string | null; received_at: string }>();
+          const body = await res.clone().json<{ status: string; code: string | null; received_at: string }>();
+          // A wait that found nothing: "unreadable" when mail it could not read was in the inbox, else "timeout".
+          if (body.status === "waiting") {
+            const unreadable = await c.env.DB.prepare(HAS_UNREADABLE).bind(c.req.param("id") ?? "").first().catch(() => null);
+            return record(unreadable ? "unreadable" : "timeout", waited, null);
+          }
           record(body.code ? "code" : "link", waited, fetchedAt - Date.parse(body.received_at));
           // The canary is left out of the funnel.
           if (ownerId === null || synthetic) return;

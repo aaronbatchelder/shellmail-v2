@@ -35,7 +35,7 @@ export interface Deps {
 }
 
 const RESEND_URL = "https://api.resend.com/emails";
-const WAIT_S = 60;
+const WAIT_S = 50; // the API caps waits at 50 s
 const FIXED_WAITS = 2; // list_emails waits per attempt in fixed mode
 const ATTEMPTS = 2; // a failure is reported only after two failed checks in a row
 const RETRY_DELAY_MS = 60_000;
@@ -107,7 +107,8 @@ async function check(env: CanaryEnv, mode: "fresh" | "fixed", deps: Deps): Promi
   const codeOf = async (id: string, wait: number): Promise<string | null> => {
     const r = await api("wait", "GET", `/v2/inboxes/${id}/code?wait=${wait}&from_domain=${fromDomain}`, { ok: [200, 409, 422, 504], wait });
     if (r.status === 409 || r.status === 422) throw new Failed("untrusted");
-    if (r.status === 504) throw new Failed("wait");
+    // Nothing arrived: 200 {status: "waiting"} (504 timeout before the API changed).
+    if (r.status === 504 || r.json?.status === "waiting") throw new Failed("wait");
     return r.json?.code ?? null;
   };
 
