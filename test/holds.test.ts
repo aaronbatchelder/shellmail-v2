@@ -33,6 +33,20 @@ const HELD: [HoldReason, Fixture][] = [
   ["account_change", { name: "Password reset code", subject: "Your Acme code", text: "Your password reset code is 482913." }],
   ["account_change", { name: "Reset link only", subject: "Action needed", text: "Click below.", links: ["https://acme.com/account/password_reset/abc"] }],
   ["account_change", { name: "2FA disabled", subject: "Security notice", text: "Two-factor authentication was turned off. To disable two-factor for good, confirm." }],
+  ["account_change", { name: "Microsoft: account security code", subject: "Microsoft account security code", text: "Please use the following security code for the Microsoft account ag*****@example.com.\n\nSecurity code: 482913\n\nIf you don't recognize the Microsoft account ag*****@example.com, you can click here to remove your email address from that account." }],
+  ["account_change", { name: "Amazon: password assistance", subject: "Amazon password assistance", text: "To authenticate, please use the following One Time Password (OTP):\n\n482913\n\nDon't share this OTP with anyone." }],
+  ["account_change", { name: "Account recovery code", subject: "Your Acme code", text: "Account recovery code: 482913" }],
+  ["account_change", { name: "Verify your identity", subject: "Your Acme code", text: "Enter 482913 to verify your identity and continue signing in." }],
+  ["account_change", { name: "2FA disabled, reversed", subject: "Security notice", text: "Two-factor authentication has been disabled on your account." }],
+  ["account_change", { name: "Confirm your new email address", subject: "Confirm your new email address", text: "Click below to confirm your new email address for Acme.", links: ["https://acme.com/e/confirm?t=1"] }],
+  ["new_sign_in", { name: "Non-breaking hyphen in sign\u2011in", subject: "Notice", text: "We noticed a new sign\u2011in to your account." }],
+];
+
+// A sign-in link or login code: held unless it is the first mail the inbox ever got from the site.
+const SIGN_IN: Fixture[] = [
+  { name: "Slack: get signed in", subject: "Slack confirmation code: 482-913", text: "Your confirmation code is below — enter it in your open browser window and we'll help you get signed in.\n\n482-913" },
+  { name: "One-time passcode to complete your sign-in", subject: "Your Acme passcode", text: "Use this one-time passcode to complete your sign-in: 482913" },
+  { name: "Your sign-in link", subject: "Your sign-in link", text: "Here it is.", links: ["https://acme.com/m/1"] },
 ];
 
 const RELEASED: Fixture[] = [
@@ -48,6 +62,11 @@ const RELEASED: Fixture[] = [
   // A sign-in link or login code is held only once the inbox already handed something over (see below).
   { name: "Magic sign-in link (Notion)", subject: "Sign in to Notion", text: "Click the magic link below to sign in to Notion. This link expires in 1 hour.", links: ["https://www.notion.so/loginwithemail?token=abc"] },
   { name: "Magic sign-in link (Slack)", subject: "Your Slack sign-in link", text: "Here's your magic link to sign in to Acme Workspace on Slack.", links: ["https://acme.slack.com/z-app-1-abc"] },
+  { name: "Code with a forgot-password footer", subject: "Your Acme code", text: "Your code is 482913. Forgot your password? Reset it any time." },
+  { name: "Verify it's you while creating an account", subject: "Your Acme code", text: "Enter 482913 to verify it's you and finish creating your account." },
+  { name: "New phone promotion", subject: "Welcome to Acme", text: "Get Acme on your new phone: download the app from your store." },
+  { name: "OAuth credentials setup", subject: "Your Acme code", text: "Your verification code is 482913. Next, create OAuth credentials in the dashboard." },
+  { name: "Signup with a change-password footer", subject: "Verify your email", text: "Thanks for signing up! Your code is 482913. You can change your password in settings at any time." },
 ];
 
 describe("holdReason", () => {
@@ -58,6 +77,10 @@ describe("holdReason", () => {
   it.each(RELEASED.map((f) => [f.name, f] as const))("does not hold: %s", (_, f) => {
     const r = holdReason({ subject: f.subject, text: f.text, links: f.links ?? [] });
     expect(r === null || r === "sign_in").toBe(true);
+  });
+
+  it.each(SIGN_IN.map((f) => [f.name, f] as const))("marks as sign_in: %s", (_, f) => {
+    expect(holdReason({ subject: f.subject, text: f.text, links: f.links ?? [] })).toBe("sign_in");
   });
 
   it("marks a sign-in link or login code as sign_in, and signup mail as nothing", () => {
@@ -149,6 +172,44 @@ describe("held mail", () => {
     const r = await getCode(token, inbox);
     expect(r.json).toMatchObject({ error: "held_for_owner", reason: "sign_in" });
     expect(r.text).not.toContain("t=2");
+  });
+
+  const magic = (to: string, n: number) =>
+    send(to, "Sign in to Acme", `<p>Click the magic link below to sign in.</p><a href="https://acme.com/magic?t=${n}">Sign in</a>`);
+
+  it("holds a sign-in link when the site already sent anything, even if nothing was handed over", async () => {
+    const { token, inbox } = await setup();
+    // The site's first email was held, so nothing was ever delivered.
+    await send(inbox.address, ...NEW_DEVICE);
+    await magic(inbox.address, 1);
+    const held = (await env.DB.prepare("SELECT held_reason FROM messages ORDER BY rowid").all<{ held_reason: string | null }>()).results;
+    expect(held.map((r) => r.held_reason)).toEqual(["new_sign_in", "sign_in"]);
+    expect((await getCode(token, inbox)).text).not.toContain("t=1");
+  });
+
+  it("holds the second of two sign-in links that arrive before any wait", async () => {
+    const { inbox } = await setup();
+    await magic(inbox.address, 1);
+    await magic(inbox.address, 2);
+    const held = (await env.DB.prepare("SELECT held_reason FROM messages ORDER BY rowid").all<{ held_reason: string | null }>()).results;
+    expect(held.map((r) => r.held_reason)).toEqual([null, "sign_in"]);
+  });
+
+  it("holds a sign-in link after the site's earlier mail arrived unrequested", async () => {
+    const { inbox } = await setup();
+    await env.DB.prepare("UPDATE inboxes SET created_at = ? WHERE id = ?").bind(ago(60 * 60_000), inbox.inbox_id).run();
+    await send(inbox.address, "Welcome", "<p>Welcome aboard.</p>");
+    await magic(inbox.address, 1);
+    const row = await env.DB.prepare("SELECT held_reason FROM messages ORDER BY rowid DESC").first<{ held_reason: string | null }>();
+    expect(row!.held_reason).toBe("sign_in");
+  });
+
+  it("does not count unverified mail claiming to be the site as earlier mail", async () => {
+    const { inbox } = await setup();
+    await deliver({ from: "no-reply@acme.com", to: inbox.address, subject: "Hi", text: "Hello" });
+    await magic(inbox.address, 1);
+    const row = await env.DB.prepare("SELECT held_reason FROM messages ORDER BY rowid DESC").first<{ held_reason: string | null }>();
+    expect(row!.held_reason).toBeNull();
   });
 
   it("reports held mail before other warnings, and does not count unrequested held mail as deliverable", async () => {

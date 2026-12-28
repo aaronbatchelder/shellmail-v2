@@ -55,8 +55,6 @@ interface InboxRow {
   settings_json: string | null;
   // The agent's latest wait on the inbox, or its creation when it never waited.
   window_from: string;
-  // 1 once any of its messages' codes or links were handed to the agent.
-  has_delivered: number;
 }
 
 export const DEFAULT_GRACE_MINUTES = 15;
@@ -118,7 +116,7 @@ const unparsed = (): Summary => ({
   held: null,
 });
 
-async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, inbox: Pick<InboxRow, "for_domain" | "has_delivered">, env: Env): Promise<Summary> {
+async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, inbox: Pick<InboxRow, "for_domain">, env: Env): Promise<Summary> {
   const forDomain = inbox.for_domain;
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
   const senderDomain = domainOf(parsed.fromAddress);
@@ -147,8 +145,8 @@ async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Dat
     flags,
     codes: failed ? [] : extractCodes(subjectUnsigned ? "" : parsed.subject, clean.text),
     links: failed ? { kept: [], ignored: [] } : { kept, ignored: storable(rankIgnored(links.ignored)) },
-    // A sign-in link or code is held once the inbox handed something over: an account then exists for it.
-    held: hold === "sign_in" && !inbox.has_delivered ? null : hold,
+    // "sign_in" is settled in handleEmail, which knows what the site sent before.
+    held: hold,
   };
 }
 
@@ -228,7 +226,7 @@ async function summarizeOrFailClosed(
   raw: ArrayBuffer,
   recipient: string,
   receivedAt: Date,
-  inbox: Pick<InboxRow, "for_domain" | "has_delivered">,
+  inbox: Pick<InboxRow, "for_domain">,
   env: Env,
   ids: { message_id: string; inbox_id: string },
 ): Promise<Summary> {
@@ -288,8 +286,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     const now = nowIso();
     const inbox = await env.DB
       .prepare(
-        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, COALESCE(i.last_wait_at, i.created_at) AS window_from, o.settings_json, o.tier, " +
-          "EXISTS (SELECT 1 FROM messages d WHERE d.inbox_id = i.id AND d.delivered_at IS NOT NULL) AS has_delivered " +
+        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, COALESCE(i.last_wait_at, i.created_at) AS window_from, o.settings_json, o.tier " +
           "FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
           "WHERE i.address = ? AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)",
       )
@@ -317,6 +314,16 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     if (!demo && !readSettings(inbox.settings_json).discard_bodies) {
       r2Key = `${inbox.id}/${messageId}.eml`;
       await env.MAIL.put(r2Key, raw);
+    }
+    // A sign-in link or login code is released only as the first verified mail the inbox ever got from the
+    // sender's site: a fresh address has no account there yet, so it is the agent's own signup. After any earlier
+    // mail from the site (delivered or not), an account may exist, and the link may be someone else signing in.
+    if (summary.held === "sign_in" && summary.verified) {
+      const earlier = await env.DB
+        .prepare("SELECT 1 FROM messages WHERE inbox_id = ? AND sender_verified = 1 AND sender_site = ? LIMIT 1")
+        .bind(inbox.id, senderSite(summary.senderDomain))
+        .first();
+      if (!earlier) summary.held = null;
     }
     // Decided now, from the inbox as it stands: mail that arrives long after the agent last created or waited on
     // the inbox was not asked for by it, and wait_for_code will not hand its code over.
