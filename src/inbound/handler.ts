@@ -52,6 +52,17 @@ interface InboxRow {
   for_domain: string | null;
   expires_at: string | null;
   settings_json: string | null;
+  // The agent's latest wait on the inbox, or its creation when it never waited.
+  window_from: string;
+}
+
+export const DEFAULT_GRACE_MINUTES = 15;
+
+// How long after the agent creates an inbox or waits on it arriving mail may still hand it a code.
+export function graceMs(env: Pick<Env, "CODE_GRACE_MINUTES">): number {
+  const n = Number(env.CODE_GRACE_MINUTES);
+  const minutes = Number.isInteger(n) && n >= 1 && n <= 1440 ? n : DEFAULT_GRACE_MINUTES;
+  return minutes * 60_000;
 }
 
 interface InboxCounts {
@@ -132,18 +143,19 @@ async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Dat
 // One batch, so the message and its extractions are written together or not at all.
 async function store(
   db: D1Database,
-  m: { id: string; inboxId: string; receivedAt: string; size: number; r2Key: string | null },
+  m: { id: string; inboxId: string; receivedAt: string; size: number; r2Key: string | null; requested: boolean },
   s: Summary,
 ): Promise<void> {
   const stmts = [
     db
       .prepare(
         "INSERT INTO messages (id, inbox_id, received_at, from_address, from_name, subject, message_id_header, in_reply_to, thread_id, " +
-          "sender_domain, sender_site, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sender_domain, sender_site, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained, requested) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .bind(
         m.id, m.inboxId, m.receivedAt, s.fromAddress, s.fromName, s.subject, s.messageId, s.inReplyTo, s.inReplyTo ?? s.messageId,
         s.senderDomain, senderSite(s.senderDomain), s.verified ? 1 : 0, s.auth && JSON.stringify(s.auth), m.size, m.r2Key, JSON.stringify(s.flags), m.r2Key ? 1 : 0,
+        m.requested ? 1 : 0,
       ),
     ...s.codes.map((value, i) =>
       db.prepare("INSERT INTO extractions (id, message_id, kind, value, rank) VALUES (?, ?, 'code', ?, ?)").bind(newId("ex"), m.id, value, s.codes.length - i),
@@ -190,7 +202,8 @@ export async function writeDemoMessage(env: Env, inbox: { id: string; ownerId: s
     links: { kept: [], ignored: [] },
   };
   const messageId = newId("em");
-  await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: nowIso(), size: text.length, r2Key: null }, summary);
+  // The agent asked for this one (POST /v2/demo/send), whenever it last waited.
+  await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: nowIso(), size: text.length, r2Key: null, requested: true }, summary);
   await audit(env.DB, { ownerId: inbox.ownerId, action: "email.received", target: messageId, result: "ok", detail: { sender_site: senderSite(summary.senderDomain), sender_verified: true, flags: [], demo: true } });
   track(env, "email_received", { outcome: "stored", verified: true, unparsed: false, flagged: false, synthetic: false });
   return true;
@@ -254,7 +267,8 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     const now = nowIso();
     const inbox = await env.DB
       .prepare(
-        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, o.settings_json, o.tier FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
+        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, COALESCE(i.last_wait_at, i.created_at) AS window_from, o.settings_json, o.tier " +
+          "FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
           "WHERE i.address = ? AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)",
       )
       .bind(address, now)
@@ -282,7 +296,10 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       r2Key = `${inbox.id}/${messageId}.eml`;
       await env.MAIL.put(r2Key, raw);
     }
-    await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, summary);
+    // Decided now, from the inbox as it stands: mail that arrives long after the agent last created or waited on
+    // the inbox was not asked for by it, and wait_for_code will not hand its code over.
+    const requested = Date.parse(now) - Date.parse(inbox.window_from) <= graceMs(env);
+    await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key, requested }, summary);
     storedIn = inbox.id;
     await audit(env.DB, {
       ownerId: inbox.owner_id,

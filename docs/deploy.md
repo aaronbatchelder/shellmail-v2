@@ -4,6 +4,8 @@
 - Messages stored before 0007 have no `sender_site`, so an inbox with an anchor (`for`, or `from_domain`) withholds them.
 - Apply migrations 0010 and 0011 before deploying Stage A (the no-signup first run): the Worker reads `owners.tier` on every agent request and writes `start_sessions` and `owner_codes.session_id`.
 - Apply migration 0012 before deploying the Worker that requires `for`: it reads and writes `inboxes.any_sender`. The migration marks every existing inbox without `for` as `any_sender`, so those keep working as before.
+- Apply migration 0013 before deploying the Worker that hands each code over once: it reads and writes `inboxes.last_wait_at`, `messages.requested` and `messages.delivered_at`. Mail stored before it has no `requested` mark and counts as requested; each such code is handed over once more at most.
+- Optional var `CODE_GRACE_MINUTES` (whole minutes, 1 to 1440, default 15): how long after an inbox is created, or after the agent's latest wait on it, arriving mail may hand its code to the agent. Mail arriving later is reported as `409 arrived_unrequested`. Raise it if your agents' signups often take longer; lowering it narrows the time in which a page that tricks the agent could get a code mailed to it and handed over.
 
 ## Owner signup gate
 

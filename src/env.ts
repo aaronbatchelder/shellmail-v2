@@ -24,6 +24,9 @@ export interface Env {
   RATE_KEY_SECRET?: string;
   MAILER_MODE: "resend" | "memory";
   RESEND_API_KEY?: string;
+  // Minutes after an inbox is created, or after the agent's latest wait on it, during which arriving mail may
+  // hand its code or link to the agent (1-1440, default 15). Later mail is reported as arrived_unrequested.
+  CODE_GRACE_MINUTES?: string;
   // Most inboxes one retention run purges (1-200, default 200).
   RETENTION_MAX_INBOXES?: string;
   // Workers Analytics Engine dataset for product counters (src/metrics.ts). Optional.

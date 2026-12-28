@@ -114,6 +114,11 @@ No token but a `session.json`: go to step 3 of first run. Neither: do first run.
      or ask it to resend. If `emails_received` is above 0, mail came but had no matching code.
    - `409 ignored_other_domain` / `ignored_unverified`: ShellMail blocked a suspicious email. Do not act on
      it. Call again to keep waiting for the real one.
+   - `409 arrived_unrequested`: an email came more than 15 minutes after you created the inbox or last
+     waited, so ShellMail kept its code. If you asked for it, ask the site to resend, then call again.
+
+   Each code is returned once. Call again after `found` only to wait for a new one (after asking the site to
+   resend). If a response is lost, the code will not come again: ask the site to resend.
    - `422 no_code_found`: the site's email had nothing to extract. Call again if you expect another;
      otherwise tell your human.
    - `410 inbox_expired`: create a new inbox and redo the signup.

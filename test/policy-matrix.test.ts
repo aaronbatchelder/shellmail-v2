@@ -324,7 +324,8 @@ describe("safety regressions", () => {
     });
     const r = await agentResponses(agent_token, inbox);
     expect(r.code.json).toMatchObject({ code: GENUINE_CODE, link: null });
-    expect(r.listed).toMatchObject([{ codes: [GENUINE_CODE], links: [] }]);
+    // wait_for_code handed the code over first, so listings withhold it.
+    expect(r.listed).toMatchObject([{ codes: [], links: [], code_withheld: "already_delivered" }]);
     expect(r.listed[0].flags).toContain("hidden_text_removed");
     expectClean(r.all);
   });

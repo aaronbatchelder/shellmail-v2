@@ -63,8 +63,8 @@ export function rawEmail(o: { from: string; fromName?: string; to: string; subje
   return lines.join("\r\n");
 }
 
-export async function deliver(o: Parameters<typeof rawEmail>[0]): Promise<{ rejected: string | null }> {
-  return deliverRaw(o.to, rawEmail(o), { from: o.from });
+export async function deliver(o: Parameters<typeof rawEmail>[0], opts: { env?: Partial<Cloudflare.Env> } = {}): Promise<{ rejected: string | null }> {
+  return deliverRaw(o.to, rawEmail(o), { from: o.from, env: opts.env });
 }
 
 // Delivers a hand-built message. `rawSize` can be overstated to exercise the size limit;
@@ -72,7 +72,7 @@ export async function deliver(o: Parameters<typeof rawEmail>[0]): Promise<{ reje
 export async function deliverRaw(
   to: string,
   source: string,
-  opts: { from?: string; rawSize?: number } = {},
+  opts: { from?: string; rawSize?: number; env?: Partial<Cloudflare.Env> } = {},
 ): Promise<{ rejected: string | null; read: boolean }> {
   const bytes = new TextEncoder().encode(source);
   let rejected: string | null = null;
@@ -91,7 +91,7 @@ export async function deliverRaw(
     async reply() {},
   } as unknown as ForwardableEmailMessage;
   const ctx = createExecutionContext();
-  await worker.email(message, env, ctx);
+  await worker.email(message, opts.env ? { ...env, ...opts.env } : env, ctx);
   await waitOnExecutionContext(ctx);
   return { rejected, read };
 }

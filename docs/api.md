@@ -312,8 +312,9 @@ The endpoints below return emails in one of two shapes. Neither ever contains a 
 | `sender_domain` | The From domain |
 | `sender_verified` | Whether a DKIM signature aligned with the From domain passed |
 | `subject` | First 120 characters; `null` unless `sender_verified` |
-| `codes` | Extracted verification codes, best first |
-| `links` | Extracted verification or sign-in links on the sender's own domain, best first |
+| `codes` | Extracted verification codes, best first. Empty when withheld (see `code_withheld`) |
+| `links` | Extracted verification or sign-in links on the sender's own domain, best first. Empty when withheld |
+| `code_withheld` | Only when the email had codes or links that this response leaves out: `already_delivered`, `superseded` or `arrived_unrequested` |
 | `flags` | Warnings, for example `sender_unverified`, `suspicious_content`, `hidden_text_removed` |
 
 **Withheld view** (the sender failed the check, or the mail could not be parsed): `email_id`, `received_at`,
@@ -369,6 +370,17 @@ before `for` was required have `for_domain: null` and count as `any_sender`.
 Wait for a verification code or link and return the best one from the newest email that passed the
 [sender check](#sender-checks). This is the main call.
 
+**Each code is returned once, and only to an agent that is waiting for it.**
+
+- The first call that returns a code or link marks its email delivered. Later calls skip it, and every
+  older email, and keep waiting for newer mail. Call again only if you asked the site to resend.
+- An email counts only if it arrived while a wait was pending, or within **15 minutes** (the server's
+  `CODE_GRACE_MINUTES`) after the inbox was created or after your latest wait on it. Creating the inbox,
+  signing up and then calling wait_for_code a few minutes later works. Mail that arrives outside that
+  window is not handed over: it is reported once as `409 arrived_unrequested`.
+- If a response is lost on the way (a network failure), the code is still marked delivered: ask the site to
+  resend it and call again.
+
 | Query | Notes |
 |---|---|
 | `wait` | Seconds to wait, 0 to 50. Default **30** |
@@ -402,8 +414,8 @@ It always answers `200` with a `status`, unless something is wrong (see the tabl
 - `code` or `link` (or both) is set. A link is meant to be opened to finish the signup.
 - `sender_check` starts with `passed` when a site was checked, or is `not checked: inbox created with
   any_sender` when the inbox has no site and you passed no `from_domain` (any verified sender then counts).
-- It answers at once if a matching email is already there, and calling it again returns the same code. If you
-  asked the site to resend, the newest matching email wins.
+- It answers at once if a matching email is already there and was not handed over before. If several
+  arrived (you asked the site to resend), the newest wins, and the older ones are never handed over.
 
 **Waiting** (nothing usable arrived within `wait`), `200`:
 
@@ -428,12 +440,14 @@ Other answers, and what to do:
 |---|---|---|---|
 | 409 | `ignored_other_domain` | Email with a code or link came from a sender not on the inbox's site (or not verified). Carries `anchor_domain`, `anchor_site`, `ignored` (`email_id`, `from_site`, `sender_verified`, `reason`), `ignored_total` | Do not act on those emails. Call again to keep waiting for the real one |
 | 409 | `ignored_unverified` | Only senders that failed verification sent codes or links. Same fields | Same: call again; never use those emails |
+| 409 | `arrived_unrequested` | A verified email with a code or link arrived when you were not waiting (more than 15 minutes after the inbox was created or your last wait). Carries `ignored` (`email_id`, `from_site`) and `ignored_total`, never the code | If you asked for this code, ask the site to resend now and call again; this call reopened the window. Otherwise ignore it |
 | 422 | `no_code_found` | A verified email arrived but no code or link could be extracted. Carries `email_id`, `from_domain` | Call again if another email is expected; otherwise tell your human (they can read it with the owner key) |
 | 410 | `inbox_expired` | The inbox expired. Carries `expired_at` | Create a new inbox and redo the signup step |
 | 404 | `not_found` | No such inbox for this token, or it was deleted | Check the id, or list your inboxes |
 
 `409` and `422` report each email **once**: they answer as soon as such an email is seen, and the next call
-does not report it again but goes on waiting. They are warnings, not the end of the wait.
+does not report it again but goes on waiting. They are warnings, not the end of the wait. A call reports one
+kind at a time; the others come on the next call.
 
 ### GET /v2/inboxes/{id}/emails (list_emails, wait_for_email)
 
@@ -458,6 +472,12 @@ curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/emails?trusted_only=true" -H
 
 To follow an inbox, pass the last `latest_email_id` as `after` on the next call. A wait that finds nothing
 answers `200` with `emails: []` and `latest_email_id` unchanged.
+
+Codes and links follow the rules of [wait_for_code](#get-v2inboxesidcode-wait_for_code): each is shown
+**once**, by whichever call shows it first (this one or wait_for_code), and only if the email arrived when
+you were waiting. Otherwise the email is listed in the Sandbox view with `codes: []`, `links: []` and
+`code_withheld`, one of `already_delivered`, `superseded` (a newer email's code was handed over) or
+`arrived_unrequested`. A call with `wait` above 0 counts as waiting; `wait=0` does not.
 
 Errors: `not_found` (also for an unknown `after`), `inbox_expired`, `invalid_domain`.
 
@@ -617,6 +637,7 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 404 | `not_found` | Unknown path; an inbox this token cannot see (never existed, someone else's, or deleted); an `after` not in this inbox; no live demo inbox; an unknown token or email id for the owner | Check the id; list your inboxes or create one |
 | 409 | `ignored_other_domain` | wait_for_code saw a code or link from a sender not on the inbox's site (or no verified sender, without a site). Extra: `anchor_domain`, `anchor_site`, `ignored`, `ignored_total` | Do not act on those emails; call wait_for_code again. Each is reported once |
 | 409 | `ignored_unverified` | wait_for_code saw codes or links only from unverified senders. Extra: as above | Same |
+| 409 | `arrived_unrequested` | wait_for_code saw a verified email with a code or link that arrived when no wait was pending and more than `CODE_GRACE_MINUTES` (15) after the inbox's creation or the last wait. Extra: `ignored` (`email_id`, `from_site`), `ignored_total` | Ask the site to resend, then call wait_for_code again. Each is reported once |
 | 409 | `demo_inbox_full` | Demo inbox already holds 3 messages | Call wait_for_code on the demo inbox |
 | 409 | `settings_conflict` | Settings changed concurrently too often | Send the request again |
 | 410 | `inbox_expired` | Inbox past its expiry. Extra: `expired_at` | Create a new inbox |

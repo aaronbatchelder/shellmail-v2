@@ -41,3 +41,10 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - The owner-mail budget is one global bucket: one requester spread over many /48s (or many IPv4 /24s) can still use it up and lock out real signups for up to a day. That is the intended trade (a busy 503 instead of a Resend bill or block); the device flow and Turnstile (proposal 5.3) are the real fix. Watch for `mailer_busy` in logs.
 - Rate-limit order: each passing check records its event before the next check runs, so a request refused by a later check (wide IP bucket, per-email, mail budget, live-token cap) still spends the earlier ones. Same as before this change; tighten only if it matters.
 - Still open from 5.1's neighbours: `verifyOwner` on an existing email rotates the owner key (recovery semantics), and retention never purges `owners` rows.
+
+## Handing codes over once (launch safety, migration 0013)
+- A response lost in transit is not repeated: the code is marked delivered before it is sent. The agent must ask the site to resend. An idempotency key on wait_for_code (repeat the same answer to the same key for a few seconds) would fix client retries without reopening the repeat-fetch hole; not built.
+- The window (`CODE_GRACE_MINUTES`, 15) narrows, but does not close, the case of a page that tricks the agent: within the window, a code the page caused a real site to send is still handed over once. Together with `for` the site must also be the inbox's own site.
+- `requested` is decided at arrival from `last_wait_at`. A wait that starts at the same moment as a delivery is covered by also counting mail received after the call started.
+- Older undelivered codes are `superseded` by arrival order (rowid), not by `received_at`.
+- `wait_for_code` metrics (src/api/code-metrics.ts) do not yet count `arrived_unrequested` as an outcome.

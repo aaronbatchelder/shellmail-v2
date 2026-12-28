@@ -88,6 +88,11 @@ That is your agent's first code.
 
 - `"status": "waiting"`: nothing yet. Run it again.
 - `409 ignored_*`: ShellMail blocked a suspicious email. Run it again to keep waiting for the real one.
+- `409 arrived_unrequested`: the email came long after you created the inbox or last waited. Ask the site to
+  resend, then run it again.
+
+Each code is returned once: running it again after `found` waits for a new email. Mail counts if it arrives
+while you wait, or within 15 minutes of creating the inbox or your last wait.
 - Anything else: read `next_step`.
 
 When you are done, delete the inbox:

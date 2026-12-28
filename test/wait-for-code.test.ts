@@ -192,6 +192,13 @@ describe("wait_for_code", () => {
     await codeMail(inbox.address, "100002");
     await env.DB.prepare("UPDATE messages SET received_at = '2026-12-25T10:00:00.000Z'").run();
     expect((await getCode(token, inbox)).json.code).toBe("100002");
+  });
+
+  it("returns the newest trusted code by received_at, not arrival order", async () => {
+    const { token, inbox } = await setup({ for: "acme.com" });
+    await codeMail(inbox.address, "100001");
+    await codeMail(inbox.address, "100002");
+    await env.DB.prepare("UPDATE messages SET received_at = '2026-12-25T10:00:00.000Z'").run();
     await env.DB
       .prepare("UPDATE messages SET received_at = '2026-12-25T11:00:00.000Z' WHERE rowid = (SELECT MIN(rowid) FROM messages)")
       .run();
@@ -210,8 +217,9 @@ describe("wait_for_code", () => {
     const checked = await getCode(token, inbox, "wait=0&from_domain=acme.com");
     expect(checked.json.code).toBe("333333");
     expect(checked.json.sender_check).toBe("passed: verified sender on acme.com");
+    await codeMail(inbox.address, "444444"); // each code is handed over once
     const unchecked = await getCode(token, inbox);
-    expect(unchecked.json.code).toBe("333333");
+    expect(unchecked.json.code).toBe("444444");
     expect(unchecked.json.sender_check).toMatch(/^not checked/);
   });
 
@@ -437,8 +445,8 @@ describe("wait_for_code polling budget", () => {
     const r = await getCode(token, inbox, "wait=60");
     expect(r.json).toMatchObject({ status: "waiting", waited_s: 50 });
     expect(sleeps).toEqual([...Array(10).fill(1000), ...Array(10).fill(2000), ...Array(6).fill(3000), 2000]);
-    // Token lookup, last_used_at, inbox, 28 polls of one statement each, audit, and the metrics check for
-    // unreadable mail after a wait that found nothing (src/api/code-metrics.ts). Still well under Workers Free's 50.
-    expect(prepare).toHaveBeenCalledTimes(33);
+    // Token lookup, last_used_at, inbox, marking the wait, 28 polls of one statement each, audit, and the metrics
+    // check for unreadable mail after a wait that found nothing (src/api/code-metrics.ts). Still well under Workers Free's 50.
+    expect(prepare).toHaveBeenCalledTimes(34);
   });
 });

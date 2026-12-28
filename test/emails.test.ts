@@ -397,8 +397,8 @@ describe("wait_for_email", () => {
     const r = await list(token, inbox, `${wait}&after=${after}`);
     expect(r.json).toEqual({ emails: [], has_more: false, latest_email_id: after });
     expect(now).toBe(total);
-    // Token lookup, last_used_at, inbox, `after`, the polls, audit.
-    expect(prepare).toHaveBeenCalledTimes(total ? 33 : 6);
+    // Token lookup, last_used_at, inbox, `after`, marking the wait (only with one), the polls, audit.
+    expect(prepare).toHaveBeenCalledTimes(total ? 34 : 6);
   });
 });
 

@@ -171,12 +171,14 @@ describe("timeouts and cleanup", () => {
 });
 
 describe("fixed mode", () => {
-  it("ignores codes already in the inbox, checks wait_for_code, and keeps the inbox", async () => {
+  it("ignores codes already in the inbox, gets its code from wait_for_email, and keeps the inbox", async () => {
     const w = world({ oldCodes: ["111111", "222222"] });
     expect(await runCanary(fixed, w.deps)).toMatchObject({ ok: true, mode: "fixed", stage: null, attempts: 1 });
     const waits = w.hits("api.test", "/emails").filter((c) => c.url.searchParams.has("after"));
     expect([waits[0]!.url.searchParams.get("after"), waits[0]!.url.searchParams.get("from_domain")]).toEqual(["em_old1", "shellmail.ai"]);
-    expect(w.hits("api.test", "/code")).toHaveLength(1);
+    // The cursor call waits, so this run's mail arrives while the agent is waiting for it.
+    expect(w.hits("api.test", "/emails")[0]!.url.searchParams.get("wait")).toBe("1");
+    expect(w.hits("api.test", "/code")).toHaveLength(0);
     expect(w.calls.filter((c) => c.method === "DELETE" || (c.method === "POST" && c.url.host === "api.test"))).toEqual([]);
   });
 

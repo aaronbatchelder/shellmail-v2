@@ -226,16 +226,20 @@ const TRUSTED = "(m.sender_verified = 1 AND (?5 IS NULL OR m.sender_site IS ?5))
 // No rows: the inbox is gone or out of scope. An inbox with no mail is one row with a null id.
 // Codes and links are loaded only for trusted mail. has_extraction (whether to report an ignored message) also
 // counts verification-like links set aside as another domain's (rank above 0); their URLs are never loaded. Binds: inbox, owner, token, limit, site, after (a rowid or
-// null), trustedOnly (0 or 1). Without an anchor (no site) any verified sender counts as trusted.
+// null), trustedOnly (0 or 1), freshOnly (0 or 1: only mail that arrived after the latest delivered message).
+// Without an anchor (no site) any verified sender counts as trusted. last_delivered is the rowid of the inbox's
+// latest message whose codes or links were handed over (0 if none): nothing before it is handed over again.
 const pollSql = (order: string) =>
-  "SELECT i.expires_at, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
+  "WITH ld AS (SELECT COALESCE(MAX(rowid), 0) AS n FROM messages WHERE inbox_id = ?1 AND delivered_at IS NOT NULL) " +
+  "SELECT i.expires_at, ld.n AS last_delivered, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
   "m.id, m.rowid AS arrival, m.received_at, m.from_address, m.sender_domain, m.sender_site, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
+  "m.requested, m.delivered_at, " +
   "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND (e.ignored_reason IS NULL OR (e.ignored_reason = 'other_domain' AND e.rank > 0))) AS has_extraction, " +
   `CASE WHEN ${TRUSTED} THEN (SELECT json_group_array(json_object('kind', e.kind, 'value', e.value, 'rank', e.rank, 'seq', e.rowid)) ` +
   "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
   // Rowids follow arrival order, which received_at (stamped before the message is stored) may not.
   // Filters on messages sit in the join, ahead of the LIMIT, so that matching none still returns the inbox row.
-  "FROM inboxes i LEFT JOIN messages m ON m.inbox_id = i.id AND (?6 IS NULL OR m.rowid > ?6) " +
+  "FROM inboxes i CROSS JOIN ld LEFT JOIN messages m ON m.inbox_id = i.id AND (?6 IS NULL OR m.rowid > ?6) AND (?8 = 0 OR m.rowid > ld.n) " +
   // 'unparsed' also matches the html_unparsed flag.
   `AND (?7 = 0 OR (${TRUSTED} AND instr(m.flags_json, 'unparsed') = 0)) ` +
   "WHERE i.id = ?1 AND i.owner_id = ?2 AND (i.created_by_token = ?3 OR i.assigned_token = ?3) AND i.deleted_at IS NULL " +
@@ -250,17 +254,27 @@ const POLL_NEWEST = pollSql(NEWEST);
 // For list_emails with `after`: the oldest arrivals past the cursor, so that paging forward skips nothing.
 const POLL_NEXT = pollSql("m.rowid ASC");
 
-type PolledMessage = MessageRow & { arrival: number; has_extraction: number; extractions: string | null };
+type PolledMessage = MessageRow & {
+  arrival: number;
+  has_extraction: number;
+  extractions: string | null;
+  requested: number | null;
+  delivered_at: string | null;
+  last_delivered: number;
+};
 type PollRow = { expires_at: string | null; token_ok: number } & (PolledMessage | (Omit<PolledMessage, "id"> & { id: null }));
 
 async function poll(
   c: Context<AppEnv>,
   inboxId: string,
   site: string | null,
-  { sql = POLL_TRUSTED_FIRST, limit = MESSAGE_LIMIT, afterRow = null as number | null, trustedOnly = false } = {},
+  { sql = POLL_TRUSTED_FIRST, limit = MESSAGE_LIMIT, afterRow = null as number | null, trustedOnly = false, freshOnly = false } = {},
 ): Promise<PolledMessage[]> {
   const p = agentOf(c);
-  const { results } = await c.env.DB.prepare(sql).bind(inboxId, p.ownerId, p.tokenId, limit, site, afterRow, trustedOnly ? 1 : 0).all<PollRow>();
+  const { results } = await c.env.DB
+    .prepare(sql)
+    .bind(inboxId, p.ownerId, p.tokenId, limit, site, afterRow, trustedOnly ? 1 : 0, freshOnly ? 1 : 0)
+    .all<PollRow>();
   const inbox = results[0];
   if (!inbox) throw inboxNotFound();
   if (!inbox.token_ok) throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", UNAUTHORIZED_NEXT_STEP);
@@ -281,6 +295,34 @@ async function claimReports(db: D1Database, ids: string[]): Promise<Set<string>>
     .bind(nowIso(), JSON.stringify(ids))
     .all<{ id: string }>();
   return new Set(results.map((r) => r.id));
+}
+
+// Marks messages as delivered and returns the ids this call marked: concurrent calls hand each one over once.
+// The mark is made before the response is sent, so a response lost on the way is not repeated: the agent asks
+// the site to resend instead.
+async function claimDelivery(db: D1Database, ids: string[]): Promise<Set<string>> {
+  const { results } = await db
+    .prepare("UPDATE messages SET delivered_at = ?1 WHERE delivered_at IS NULL AND id IN (SELECT value FROM json_each(?2)) RETURNING id")
+    .bind(nowIso(), JSON.stringify(ids))
+    .all<{ id: string }>();
+  return new Set(results.map((r) => r.id));
+}
+
+// The start of a wait opens the window in which arriving mail counts as asked for (CODE_GRACE_MINUTES).
+async function markWaiting(db: D1Database, inboxId: string, at: string): Promise<void> {
+  await db.prepare("UPDATE inboxes SET last_wait_at = ?2 WHERE id = ?1").bind(inboxId, at).run();
+}
+
+// Mail counts as asked for if it arrived within the window after the inbox was created or the agent last waited
+// (decided at arrival; mail from before that rule existed has no mark and counts), or while this call was waiting.
+const requested = (m: PolledMessage, callStart: string) => m.requested !== 0 || m.received_at >= callStart;
+
+// Why a trusted message's codes and links are not in this response, if they are not.
+type CodeWithheld = "already_delivered" | "superseded" | "arrived_unrequested";
+function codeWithheld(m: PolledMessage, callStart: string): CodeWithheld | null {
+  if (m.delivered_at) return "already_delivered";
+  if (m.arrival <= m.last_delivered) return "superseded";
+  return requested(m, callStart) ? null : "arrived_unrequested";
 }
 
 // Poll every second at first, then less often: a 50s wait is 28 polls.
@@ -321,11 +363,17 @@ export async function waitForCode(c: Context<AppEnv>) {
   const waitS = clampWait(c.req.query("wait"));
   const started = clock.now();
   const deadline = started + waitS * 1000;
+  const callStart = nowIso();
+  await markWaiting(c.env.DB, inbox.id, callStart);
 
   for (;;) {
-    const messages = await poll(c, inbox.id, site);
+    // Only mail that arrived after the latest delivered message: each code is handed over once, and an older
+    // code is never handed over after a newer one.
+    const messages = await poll(c, inbox.id, site, { freshOnly: true });
     const ignored: { email_id: string; from_site: string | null; sender_verified: boolean; reason: string }[] = [];
+    const unrequested: { email_id: string; from_site: string | null }[] = [];
     let noCode: MessageRow | null = null;
+    let raced = false;
     for (const m of messages) {
       const reason = senderProblem(m, site);
       const unreadable = isUnreadable(m);
@@ -334,6 +382,15 @@ export async function waitForCode(c: Context<AppEnv>) {
         const code = codes[0] ?? null;
         const link = links[0] ?? null;
         if (code || link) {
+          if (!requested(m, callStart)) {
+            if (!m.ignored_reported_at) unrequested.push({ email_id: m.id, from_site: senderSite(m.sender_domain) });
+            continue;
+          }
+          // Another call handed it over first: poll again, since older mail is now superseded.
+          if (!(await claimDelivery(c.env.DB, [m.id])).size) {
+            raced = true;
+            break;
+          }
           c.set("auditDetail", { email_id: m.id });
           return c.json({
             status: "found",
@@ -353,6 +410,21 @@ export async function waitForCode(c: Context<AppEnv>) {
       }
     }
 
+    if (raced) continue;
+    if (unrequested.length) {
+      const claimed = await claimReports(c.env.DB, unrequested.map((i) => i.email_id));
+      const report = unrequested.filter((i) => claimed.has(i.email_id));
+      if (report.length) {
+        throw new ApiError(
+          409,
+          "arrived_unrequested",
+          `${report.length} email(s) with a code or link arrived when you were not waiting for one, so ShellMail did not hand them over.`,
+          "If you asked the site for this code, ask it to resend now and call wait_for_code again: mail that arrives while you wait " +
+            "(or soon after) counts. If you did not ask for it, ignore it.",
+          { ignored: report.slice(0, MAX_IGNORED_LISTED), ignored_total: report.length },
+        );
+      }
+    }
     if (ignored.length) {
       const claimed = await claimReports(c.env.DB, ignored.map((i) => i.email_id));
       const report = ignored.filter((i) => claimed.has(i.email_id));
@@ -416,7 +488,10 @@ export async function listEmails(c: Context<AppEnv>) {
     afterRow = row.n;
   }
   const started = clock.now();
-  const deadline = started + clampWait(c.req.query("wait"), 0) * 1000;
+  const waitS = clampWait(c.req.query("wait"), 0);
+  const deadline = started + waitS * 1000;
+  const callStart = nowIso();
+  if (waitS > 0) await markWaiting(c.env.DB, inbox.id, callStart);
 
   for (;;) {
     // One more than is returned, to know whether there is more.
@@ -432,8 +507,18 @@ export async function listEmails(c: Context<AppEnv>) {
     const now = clock.now();
     const hasMore = found.length > LIST_LIMIT;
     if (listed.length || now >= deadline) {
+      // Codes and links follow the same rules as wait_for_code: each is shown once, by whichever call shows it
+      // first, and only if it arrived when the agent was waiting for it.
+      const shown = listed.filter(({ m, reason }) => !reason && extractionsOf(m).length && !codeWithheld(m, callStart)).map(({ m }) => m.id);
+      const delivered = shown.length ? await claimDelivery(c.env.DB, shown) : new Set<string>();
+      const view = (m: PolledMessage) => {
+        const ex = extractionsOf(m);
+        if (!ex.length || delivered.has(m.id)) return sandboxView(m, ex);
+        // A concurrent call that showed it first counts as delivered.
+        return { ...sandboxView(m, []), code_withheld: codeWithheld(m, callStart) ?? "already_delivered" };
+      };
       return c.json({
-        emails: listed.map(({ m, reason }) => (reason ? withheldView(m, reason) : sandboxView(m, extractionsOf(m)))),
+        emails: listed.map(({ m, reason }) => (reason ? withheldView(m, reason) : view(m))),
         has_more: hasMore,
         // With nothing new the cursor stays where it was.
         latest_email_id: latest?.id ?? after ?? null,

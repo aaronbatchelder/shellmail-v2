@@ -43,13 +43,16 @@ describe("unsigned subject", () => {
     ["from:to:subject:date", ["111111"], "Your verification code is 111111"],
   ])("shows the subject and takes codes from it only if h= covers it (%s)", async (h, codes, subject) => {
     const { token, create } = await setup();
+    // Each code is handed over once: one inbox to list, one to wait on.
     const inbox = await create();
+    const waited = await create();
     await deliverRaw(inbox.address, mail(inbox.address, h));
+    await deliverRaw(waited.address, mail(waited.address, h));
     const [email] = (await get(token, inbox, "emails")).json.emails;
     expect(email.sender_verified).toBe(true);
     expect([...email.codes].sort()).toEqual(codes);
     expect(email.subject).toBe(subject);
-    const found = await get(token, inbox, "code?wait=0");
+    const found = await get(token, waited, "code?wait=0");
     expect([found.status, found.json.code, found.json.subject]).toEqual([200, codes[0], subject]);
   });
 });

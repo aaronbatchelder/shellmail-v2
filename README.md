@@ -98,7 +98,8 @@ That's it. There's no email body and no HTML, so there's nowhere for a hidden in
 |---|---|
 | 🔒 **Codes and links only** | In the default *Sandbox* profile the agent never reads an email body. The server pulls out the code or link and returns just that. |
 | ✅ **Verified senders only** | A code counts only if the email has a valid DKIM signature from the site's domain. Lookalikes like `github-login.com` are ignored. |
-| 🎯 **One site per inbox** | Create an inbox `for: "github.com"` and only github.com can put a code in it. |
+| 🎯 **One site per inbox** | Every inbox is created `for` one site, like `github.com`, and only that site can put a code in it. |
+| ☝️ **Each code once, only while waiting** | A code is handed over once, and only if it arrived while the agent was waiting for it (or within minutes of creating the inbox). |
 | 🚫 **No sending** | The agent can't send, reply or forward. It can't be talked into emailing anyone. |
 | 🙋 **A human approves every agent** | Each agent is approved by its person through a link, and you can revoke it any time. Your owner key is never given to an agent. |
 | ⏳ **Short-lived by design** | Inboxes expire (24 hours by default) and old mail is deleted on a schedule. |

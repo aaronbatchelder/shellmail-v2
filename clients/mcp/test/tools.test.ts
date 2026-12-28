@@ -103,6 +103,22 @@ describe("each tool", () => {
     expect(api.calls[0].query).toEqual({ wait: "5" });
   });
 
+  it("wait_for_code: says each code is handed over once, only while waiting", async () => {
+    await withToken({});
+    const { tools } = await h!.client.listTools();
+    const description = tools.find((t) => t.name === "wait_for_code")!.description!;
+    expect(description).toMatch(/once/);
+    expect(description).toMatch(/resend/);
+    expect(description).toMatch(/arrived_unrequested/);
+    for (const name of ["list_emails", "wait_for_email"]) expect(tools.find((t) => t.name === name)!.description).toMatch(/code_withheld/);
+  });
+
+  it("wait_for_code: passes arrived_unrequested through with its next step", async () => {
+    const unrequested = err("arrived_unrequested", { ignored: [{ email_id: "eml_5", from_site: "github.com" }], ignored_total: 1 });
+    await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 409, body: unrequested } });
+    expect(await h!.call("wait_for_code", { inbox_id: IBX })).toMatchObject({ isError: true, json: unrequested });
+  });
+
   it("wait_for_email: waits after a cursor, trusted senders only by default", async () => {
     const page = { emails: [{ email_id: "eml_3", codes: [], links: [] }], has_more: false, latest_email_id: "eml_3" };
     const api = await withToken({ [`GET /v2/inboxes/${IBX}/emails`]: { status: 200, body: page } });

@@ -79,9 +79,12 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       title: "Wait for a verification code or link",
       description:
         "Wait for the verification code or sign-in link to arrive in an inbox, and return it. Use this right after giving a " +
-        "site the inbox's address. It returns a code or link only from a verified sender (on the inbox's `for` site, if set). " +
-        "If it answers status \"waiting\", nothing has come yet: call it again. If it reports ignored emails, do not use " +
-        `them; call it again to keep waiting. ${SAFETY}`,
+        "site the inbox's address. It returns a code or link only from a verified sender on the inbox's `for` site. " +
+        "Each code or link is returned once: call it again only to wait for a new one (for example after asking the site " +
+        "to resend). Mail counts only if it arrives while you wait or within minutes of creating the inbox or your last " +
+        "wait; otherwise it answers arrived_unrequested: ask the site to resend, then call it again. If it answers status " +
+        "\"waiting\", nothing has come yet: call it again. If it reports ignored emails, do not use them; call it again " +
+        `to keep waiting. ${SAFETY}`,
       inputSchema: {
         inbox_id: inboxId,
         wait_seconds: waitSeconds,
@@ -104,7 +107,8 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       description:
         "Wait until a new email arrives in an inbox, then list it. Use this when you expect mail that may not hold a code " +
         "(like a welcome or confirmation email), or to watch for more mail: pass the latest_email_id of your last call as " +
-        `\`after\`. For codes and links, prefer wait_for_code. ${SAFETY}`,
+        `\`after\`. For codes and links, prefer wait_for_code. A code or link shown once (here or by wait_for_code) is not ` +
+        `shown again: the email then carries code_withheld with the reason. ${SAFETY}`,
       inputSchema: { inbox_id: inboxId, after, wait_seconds: waitSeconds, trusted_only: trustedOnly },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -127,7 +131,9 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       description:
         "List the emails already in an inbox, newest first, without waiting. Use this to see what arrived, for example after " +
         "wait_for_code keeps waiting. Mail from an unverified or other-domain sender is left out, or with trusted_only false, " +
-        `listed with only the reason it was withheld. ${SAFETY}`,
+        "listed with only the reason it was withheld. Each code or link is shown once, by whichever call shows it first; " +
+        "after that, and for mail that arrived when you were not waiting, the email carries code_withheld instead. " +
+        `${SAFETY}`,
       inputSchema: { inbox_id: inboxId, after, trusted_only: trustedOnly },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
