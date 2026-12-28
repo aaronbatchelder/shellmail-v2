@@ -17,6 +17,7 @@ import {
   DEMO_INBOX_TTL_MS,
   SESSION_SECRET,
   SESSION_TTL_MS,
+  APPROVED_SESSION_KEEP_MS,
   UNCLAIMED_SETTINGS,
   agentTokenFor,
   cleanClient,
@@ -182,6 +183,8 @@ interface SessionRow {
   user_code: string;
   client: string | null;
   email: string | null;
+  approved_at?: string | null;
+  token_revoked?: number | null;
 }
 
 const sessionGone = (code: "session_expired" | "session_denied") =>
@@ -193,6 +196,9 @@ const sessionGone = (code: "session_expired" | "session_denied") =>
       ? "Start a new session (POST /v2/start)."
       : "This session's token no longer works. Ask your human before trying again; to retry, start a new session (POST /v2/start).",
   );
+
+const tokenRevoked = () =>
+  new ApiError(410, "token_revoked", "Your human revoked this agent's token after approving it.", "Ask your human before trying again; to retry, start a new session (POST /v2/start).");
 
 // Marks a pending session past its expiry as expired. Only the request that changes it counts it.
 export async function expireSession(env: Env, s: SessionRow): Promise<void> {
@@ -207,7 +213,9 @@ export async function pollSession(c: Context<AppEnv>) {
     throw new ApiError(400, "invalid_session_secret", "`session_secret` must be the value POST /v2/start returned.", "Send the session_secret your session start returned, as {\"session_secret\": \"sms_...\"}.");
   }
   const waitS = clampWait(typeof body.wait === "number" || typeof body.wait === "string" ? String(body.wait) : undefined, 0);
-  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client, email FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
+  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client, email, approved_at, " +
+      "(SELECT revoked_at IS NOT NULL FROM tokens WHERE tokens.id = start_sessions.token_id) AS token_revoked " +
+      "FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
   let s = await lookup.first<SessionRow>();
   if (!s) throw sessionGone("session_expired");
   // Only polls that answer at once are counted: a pending long-poll holds its request for at least one poll
@@ -218,6 +226,9 @@ export async function pollSession(c: Context<AppEnv>) {
   const deadline = started + waitS * 1000;
   for (;;) {
     if (s.status === "approved") {
+      // Same cutoff as retention, so a late retention run never stretches it.
+      if (!s.approved_at || Date.parse(s.approved_at) + APPROVED_SESSION_KEEP_MS <= Date.now()) throw sessionGone("session_expired");
+      if (s.token_revoked) throw tokenRevoked();
       // Who approved, masked, so the agent can check with its human that it joined their account.
       const by = s.email ? maskEmail(s.email) : null;
       return c.json({

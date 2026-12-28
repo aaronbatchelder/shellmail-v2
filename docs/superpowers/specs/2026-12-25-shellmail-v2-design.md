@@ -114,7 +114,7 @@ The API never reads message data except through Policy. Identity (later) attache
 - `audit_log(id, ts, owner_id, token_id, action, target, result, detail_json)`: insert only, never contains email bodies
 - `tokens` also has `probation_until`, `notice_hash` and `notice_expires_at`, for agents added to an existing account by a sign-in link
 - `owners` also has `tier` (`verified` or `unclaimed`), `unclaimed_expires_at` and `origin_client` (the `channel/version` that started it), plus `first_inbox_at` and `first_code_at` for the funnel counters
-- `start_sessions(id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at, approved_at, decision_id, demo_sent_at, link_sent_at, browser_hash)`: device-flow sessions, 72 hours; `ip_bucket` is an HMAC of the /32 or /64, never an IP
+- `start_sessions(id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at, approved_at, decision_id, demo_sent_at, link_sent_at, browser_hash)`: device-flow sessions, 72 hours, or until 7 days after approval for approved ones (so up to about 10 days, including the approver's email); `ip_bucket` is an HMAC of the /32 or /64, never an IP
 - `owner_codes` also holds sign-in links (`purpose = 'link'`, the token's hash, `session_id`)
 - Funnel counts are Analytics Engine events (section 16), not a D1 table: the proposal's `funnel_daily` was not built
 
@@ -200,6 +200,7 @@ Every error returns `{error, message, next_step}`, sometimes with extra fields n
 | `profile_unavailable` (HTTP 400) | `POST /v2/tokens` asked for a profile not in this release | Create a Sandbox token |
 | `invalid_telemetry` (HTTP 400) | `POST /v2/telemetry` body is not a telemetry report | Send the documented shape |
 | `session_expired` (HTTP 410) | Polling a pending session past its 72 hours, an approved one more than 7 days after approval, or an unknown secret | Start a new session |
+| `token_revoked` (HTTP 410) | Polling an approved session whose token the human has since revoked | Ask the human before starting a new session |
 | `session_denied` (HTTP 410) | The human pressed Deny; the token is revoked | Ask the human before starting a new session |
 | `body_discarded` (HTTP 410) | Owner raw-email download, but the body was never stored or is gone | Use the extracted code or links |
 | `rate_limited` (HTTP 429) | Too many requests. From `POST /v2/start` (10 an hour and 20 a day per /32 or /64, 30 a day per /24 or /48) it carries `retry_after_s` and names the wait and its end in UTC | When to retry |

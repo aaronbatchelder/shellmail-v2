@@ -6,6 +6,7 @@ import { nowIso } from "./lib/time";
 import { clampCount, track, type Values } from "./metrics";
 import { purgeInbox } from "./purge";
 import { funnel } from "./api/start";
+import { APPROVED_SESSION_KEEP_MS } from "./start";
 import { report, type RetentionStep } from "./sentry";
 import { readSettings } from "./settings";
 
@@ -235,9 +236,6 @@ async function purgeUnclaimedBulk(env: Env, summary: RetentionSummary): Promise<
   for (const s of pending!.results as { client: string | null }[]) funnel(env, "expired_unapproved", s.client);
 }
 
-// An approved session stays this long after approval, so an agent that polls late (one without a demo
-// gets its token only from poll) still gets its token. Always past the session's 72 h.
-export const APPROVED_SESSION_KEEP_MS = 7 * DAY;
 // Sessions past their 72 h whose owner stays (approved ones, once APPROVED_SESSION_KEEP_MS has passed too),
 // and any left over: they and their links go. Binds: now, the approval cutoff.
 const SESSION_DUE = "expires_at <= ?1 AND (status != 'approved' OR approved_at IS NULL OR approved_at <= ?2)";

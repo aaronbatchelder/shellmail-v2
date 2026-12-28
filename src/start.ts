@@ -8,6 +8,9 @@ import type { OwnerSettings } from "./settings";
 export const SESSION_TTL_MS = 72 * HOUR;
 export const DEMO_INBOX_TTL_MS = HOUR;
 export const LINK_TTL_MS = 24 * HOUR;
+// An approved session stays this long after approval, so an agent that polls late (one without a demo
+// gets its token only from poll) still gets its token. Always past the session's 72 h.
+export const APPROVED_SESSION_KEEP_MS = 7 * 24 * HOUR;
 
 // RFC 8628 section 6.1: consonants only, so no word can be spelled and nothing looks like a digit.
 export const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
