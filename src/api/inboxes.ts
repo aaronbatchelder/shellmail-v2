@@ -62,10 +62,13 @@ const view = (i: InboxRow) => ({
   inbox_id: i.id,
   address: i.address,
   for_domain: i.for_domain,
-  any_sender: i.for_domain === null,
+  any_sender: isAnySender(i),
   expires_at: i.expires_at,
   created_at: i.created_at,
 });
+
+// Opted out of `for`. An inbox from before migration 0012 without a site counts as one too.
+const isAnySender = (i: Pick<InboxRow, "any_sender" | "for_domain">) => i.any_sender === 1 || i.for_domain === null;
 
 // A bare public suffix (co.uk, vercel.app) is not a site: anchoring on it would trust every tenant.
 function toSite(value: unknown): string | null {
@@ -301,10 +304,15 @@ async function claimReports(db: D1Database, ids: string[]): Promise<Set<string>>
 // Marks messages as delivered and returns the ids this call marked: concurrent calls hand each one over once.
 // The mark is made before the response is sent, so a response lost on the way is not repeated: the agent asks
 // the site to resend instead.
-async function claimDelivery(db: D1Database, ids: string[]): Promise<Set<string>> {
+// Never one older than the inbox's latest delivered message: a call racing another cannot hand over an older
+// code after a newer one.
+export async function claimDelivery(db: D1Database, inboxId: string, ids: string[]): Promise<Set<string>> {
   const { results } = await db
-    .prepare("UPDATE messages SET delivered_at = ?1 WHERE delivered_at IS NULL AND id IN (SELECT value FROM json_each(?2)) RETURNING id")
-    .bind(nowIso(), JSON.stringify(ids))
+    .prepare(
+      "UPDATE messages SET delivered_at = ?1 WHERE delivered_at IS NULL AND inbox_id = ?3 AND id IN (SELECT value FROM json_each(?2)) " +
+        "AND rowid > (SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE inbox_id = ?3 AND delivered_at IS NOT NULL) RETURNING id",
+    )
+    .bind(nowIso(), JSON.stringify(ids), inboxId)
     .all<{ id: string }>();
   return new Set(results.map((r) => r.id));
 }
@@ -315,8 +323,9 @@ async function markWaiting(db: D1Database, inboxId: string, at: string): Promise
 }
 
 // Mail counts as asked for if it arrived within the window after the inbox was created or the agent last waited
-// (decided at arrival; mail from before that rule existed has no mark and counts), or while this call was waiting.
-const requested = (m: PolledMessage, callStart: string) => m.requested !== 0 || m.received_at >= callStart;
+// (decided at arrival; mail stored before migration 0013 reads as 0, never asked for), or while this call was
+// waiting.
+const requested = (m: PolledMessage, callStart: string) => m.requested === 1 || m.received_at >= callStart;
 
 // Why a trusted message's codes and links are not in this response, if they are not. Held mail (approving a
 // device, a sign-in, an app's access or an account change; src/inbound/holds.ts) is for the owner only.
@@ -339,7 +348,7 @@ function anchorOf(c: Context<AppEnv>, inbox: InboxRow) {
   if (param !== undefined && !fromDomain) {
     throw new ApiError(400, "invalid_domain", "`from_domain` must be a site domain, like acme.com.", "Fix from_domain or leave it out.");
   }
-  const anchor = inbox.for_domain ?? fromDomain;
+  const anchor = isAnySender(inbox) ? fromDomain : inbox.for_domain;
   return { anchor, fromDomain, site: anchor && baseDomain(anchor) };
 }
 
@@ -361,7 +370,7 @@ function isUnreadable(m: PolledMessage): boolean {
 export async function waitForCode(c: Context<AppEnv>) {
   const inbox = await loadInbox(c, c.req.param("id")!);
   const { anchor, fromDomain, site } = anchorOf(c, inbox);
-  const overridden = inbox.for_domain && fromDomain && fromDomain !== inbox.for_domain;
+  const overridden = !isAnySender(inbox) && fromDomain && fromDomain !== inbox.for_domain;
   // At most MAX_WAIT_S. This also bounds the loop when the client has gone away.
   const waitS = clampWait(c.req.query("wait"));
   const started = clock.now();
@@ -396,7 +405,7 @@ export async function waitForCode(c: Context<AppEnv>) {
             continue;
           }
           // Another call handed it over first: poll again, since older mail is now superseded.
-          if (!(await claimDelivery(c.env.DB, [m.id])).size) {
+          if (!(await claimDelivery(c.env.DB, inbox.id, [m.id])).size) {
             raced = true;
             break;
           }
@@ -429,8 +438,8 @@ export async function waitForCode(c: Context<AppEnv>) {
           409,
           "held_for_owner",
           `An email from ${first.from_site} asks to approve a new device or sign-in, an app's access, or an account change, so ShellMail holds it for your human.`,
-          "Tell your human this email is waiting for them (email_id), and that only they should act on it: they can read it with the owner key " +
-            "(GET /v2/emails/{id}/raw). Do not try to get its code or link another way. Call wait_for_code again only to wait for a different email.",
+          "Do not act on this email or try to get its code or link another way. Tell your human; they can review it in their ShellMail account " +
+            "(give them the email_id). Call wait_for_code again only to wait for a different email.",
           { email_id: first.email_id, from_site: first.from_site, reason: first.reason, held: report.slice(0, MAX_IGNORED_LISTED), held_total: report.length },
         );
       }
@@ -469,7 +478,7 @@ export async function waitForCode(c: Context<AppEnv>) {
         422,
         "no_code_found",
         `An email from ${noCode.sender_domain} arrived, but no code or link could be extracted from it.`,
-        "Ask your human to inspect it with the owner key (GET /v2/emails/{id}/raw), or call wait_for_code again if another email is expected.",
+        "Call wait_for_code again if another email is expected; otherwise tell your human, who can review it in their ShellMail account.",
         { email_id: noCode.id, from_domain: noCode.sender_domain },
       );
     }
@@ -533,14 +542,20 @@ export async function listEmails(c: Context<AppEnv>) {
     if (listed.length || now >= deadline) {
       // Codes and links follow the same rules as wait_for_code: each is shown once, by whichever call shows it
       // first, and only if it arrived when the agent was waiting for it.
-      const shown = listed.filter(({ m, reason }) => !reason && extractionsOf(m).length && !codeWithheld(m, callStart)).map(({ m }) => m.id);
-      const delivered = shown.length ? await claimDelivery(c.env.DB, shown) : new Set<string>();
+      // One call hands over at most one: the latest arrival. Older ones are then superseded.
+      const newest = listed
+        .filter(({ m, reason }) => !reason && extractionsOf(m).length && !codeWithheld(m, callStart))
+        .reduce<PolledMessage | null>((best, { m }) => (best && best.arrival > m.arrival ? best : m), null);
+      const delivered = newest ? await claimDelivery(c.env.DB, inbox.id, [newest.id]) : new Set<string>();
+      const lastDelivered = delivered.size ? newest!.arrival : 0;
       const view = (m: PolledMessage) => {
         const ex = extractionsOf(m);
-        if (m.held_reason) return { ...sandboxView(m, []), code_withheld: "held_for_owner", held: m.held_reason };
+        // The subject goes too: it often repeats the code ("482913 is your code").
+        if (m.held_reason) return { ...sandboxView(m, []), subject: null, code_withheld: "held_for_owner", held: m.held_reason };
         if (!ex.length || delivered.has(m.id)) return sandboxView(m, ex);
         // A concurrent call that showed it first counts as delivered.
-        return { ...sandboxView(m, []), code_withheld: codeWithheld(m, callStart) ?? "already_delivered" };
+        const withheld = codeWithheld(m, callStart) ?? (m.arrival < lastDelivered ? "superseded" : "already_delivered");
+        return { ...sandboxView(m, []), subject: null, code_withheld: withheld };
       };
       return c.json({
         emails: listed.map(({ m, reason }) => (reason ? withheldView(m, reason) : view(m))),

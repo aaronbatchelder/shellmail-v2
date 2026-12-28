@@ -32,11 +32,12 @@ describe("sender_site", () => {
     expect([code.status, code.json.code]).toEqual([200, "555555"]);
 
     const list = (await get(token, inbox, "emails?trusted_only=true")).json;
-    expect(list.emails.map((e: any) => e.subject)).toEqual(["Real"]);
+    // Listed by id: once its code is handed over, a listing withholds the subject too.
+    expect(list.emails.map((e: any) => e.email_id)).toEqual([code.json.email_id]);
     expect(list.has_more).toBe(false);
 
     const forward = (await get(token, inbox, "emails?trusted_only=true&after=start")).json;
-    expect(forward.emails.map((e: any) => e.subject)).toEqual(["Real"]);
+    expect(forward.emails.map((e: any) => e.email_id)).toEqual([code.json.email_id]);
     expect(forward.has_more).toBe(false);
     const next = (await get(token, inbox, `emails?trusted_only=true&after=${forward.latest_email_id}`)).json;
     expect(next).toEqual({ emails: [], has_more: false, latest_email_id: forward.latest_email_id });

@@ -128,13 +128,13 @@ describe("only to an agent that is waiting", () => {
     expect((await getCode(token, inbox)).json.error).toBe("arrived_unrequested");
   });
 
-  // Rows from before migration 0013 have no `requested` mark and no last_wait_at: they keep working.
-  it("treats mail stored before the window existed as requested", async () => {
+  // Rows from before migration 0013 read requested = 0 (the column's default): never handed over again.
+  it("never hands over mail stored before the window existed", async () => {
     const { token, inbox } = await setup();
     await codeMail(inbox.address, "482913");
-    await env.DB.prepare("UPDATE messages SET requested = NULL").run();
+    await env.DB.prepare("UPDATE messages SET requested = 0").run();
     await env.DB.prepare("UPDATE inboxes SET last_wait_at = NULL").run();
-    expect((await getCode(token, inbox)).json.code).toBe("482913");
+    expect((await getCode(token, inbox)).json.error).toBe("arrived_unrequested");
   });
 
   it("uses the inbox's creation time when it was never waited on", async () => {
@@ -151,7 +151,7 @@ describe("list_emails and wait_for_email are no way around it", () => {
     await codeMail(inbox.address, "482913");
     await getCode(token, inbox);
     const r = await list(token, inbox);
-    expect(r.json.emails[0]).toMatchObject({ codes: [], links: [], code_withheld: "already_delivered", sender_domain: "acme.com", subject: "Your code" });
+    expect(r.json.emails[0]).toMatchObject({ codes: [], links: [], code_withheld: "already_delivered", sender_domain: "acme.com", subject: null });
     expect(r.text).not.toContain("482913");
   });
 
