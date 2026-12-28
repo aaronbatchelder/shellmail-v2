@@ -39,11 +39,20 @@ the web page, and no response to the agent ever contains an owner key.
    a pending session after 72 hours (or an unknown secret), `410 session_denied` if the human denied. At most 120 polls a minute that answer at once; long-poll with `wait`.
    An unclaimed token stops working when the session expires.
 4. Until approval the token is *unclaimed*. It may list its inboxes, read codes and emails, delete inboxes and
-   call `POST /v2/demo/send`. Everything else answers `403 claim_required` with the `verify_url`.
+   call `POST /v2/demo/send` and `GET /v2/me`. Everything else answers `403 claim_required` with the `verify_url`.
 5. `POST /v2/demo/send` (agent token) puts a code from ShellMail's demo sender into the demo inbox (no mail is
    sent), once per session; then wait_for_code (`GET /v2/inboxes/{id}/code?wait=30`) returns it. A demo inbox lives an hour, on a separate
    domain, and accepts only verified mail from that demo sender (3 messages of 64 KB at most). It is worth
    nothing for signing up elsewhere.
+6. `GET /v2/me` (agent token) says whether the token is approved. Unapproved: `{"status": "waiting_for_approval",
+   "claimed": false, "verify_url": "...", "next_step": "..."}` and nothing else. Approved: `{"status": "approved",
+   "claimed": true, "profile": "sandbox", "owner": "a•••@gmail.com", "probation_until": null, "limits": {...},
+   "next_step": "..."}`.
+
+Every wait (`wait=` on the code and emails routes, and on poll) is at most 50 seconds, so a call answers before the
+60 s many MCP clients allow. When `wait_for_code` finds nothing in time it answers `200 {"status": "waiting",
+"code": null, "link": null, "waited_s": 30, "emails_received": 0, "next_step": "..."}`: call it again. A found
+code carries `"status": "found"`. Spec section 10 lists every error.
 
 **Privacy.** A session holds no email until the human types one (an agent cannot supply one), no message body, and
 no raw IP: only an HMAC of the requester's /32 or /64 network, the two-letter country Cloudflare reports for the

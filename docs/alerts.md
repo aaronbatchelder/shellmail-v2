@@ -20,7 +20,7 @@ Mondays) and pages no one: Analytics Engine has no alerting of its own.
 - Rule 1 covers the whole path: public API, Email Routing, inbound Worker, D1, `wait_for_code`, Resend.
   A failure names its step in the canary Worker's logs (`npx wrangler tail -c canary/wrangler.jsonc --env staging`):
   - `create`, `cursor`, `send`, `wait`, `match`, `heartbeat`, `config`, `internal`: a failed step, as named.
-    Every request has a timeout (a wait gets its 60 s plus 15 s, anything else 15 s), so a hung step fails too.
+    Every request has a timeout (a wait gets its 50 s plus 15 s, anything else 15 s), so a hung step fails too.
   - `"delete_failed":true` on a passing run: the fresh inbox could not be deleted. It doesn't page (the inbox
     expires in 30 minutes); look into it if it keeps happening.
   - `untrusted`: the canary's own mail came back ignored or withheld. Sender verification or anchoring is
