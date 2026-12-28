@@ -62,6 +62,10 @@ late poll still gets its token).
 Rate-limit keys are HMACs too and are deleted after 25 hours. An unapproved session, its unclaimed owner, token,
 demo inbox and audit rows are deleted within about an hour of expiring.
 
+## Clients
+
+- `clients/mcp`: a local stdio MCP server that runs this first-run flow for the agent. See its README.
+
 ## Client header
 
 Clients identify themselves with `ShellMail-Client: <channel>/<version>`, where the channel is one of

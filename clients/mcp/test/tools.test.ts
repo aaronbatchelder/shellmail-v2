@@ -1,0 +1,205 @@
+import { readFile } from "node:fs/promises";
+import { afterEach, describe, expect, it } from "vitest";
+import { CLIENT_ID, DEFAULT_API_URL, VERSION, loadConfig } from "../src/config.js";
+import { connect, fakeApi, type Harness } from "./helpers.js";
+
+const TOKEN = "sma_testtoken";
+const IBX = "ibx_aaaaaaaaaaaaaaaa";
+const err = (error: string, extra: Record<string, unknown> = {}) => ({ ...extra, error, message: `${error} happened.`, next_step: `Do the ${error} thing.` });
+
+let h: Harness | null = null;
+afterEach(async () => {
+  await h?.close();
+  h = null;
+});
+
+async function withToken(routes: Parameters<typeof fakeApi>[0]) {
+  const api = fakeApi(routes);
+  h = await connect(api.fetch, { envToken: TOKEN });
+  return api;
+}
+
+describe("tools list", () => {
+  it("offers the Sandbox tools and the first-run helpers, each saying what the agent sees", async () => {
+    await withToken({});
+    const { tools } = await h!.client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(
+      ["create_inbox", "delete_inbox", "list_emails", "list_inboxes", "send_demo_code", "wait_for_approval", "wait_for_code", "wait_for_email"].sort(),
+    );
+    for (const name of ["create_inbox", "wait_for_code", "wait_for_email", "list_emails"]) {
+      expect(tools.find((t) => t.name === name)!.description).toContain("never an email body");
+    }
+    expect(tools.find((t) => t.name === "delete_inbox")!.annotations?.destructiveHint).toBe(true);
+    expect(tools.find((t) => t.name === "wait_for_code")!.annotations?.readOnlyHint).toBe(true);
+    // No tool takes a token, a base URL or a profile.
+    for (const t of tools) {
+      const props = Object.keys((t.inputSchema as { properties?: object }).properties ?? {});
+      expect(props.filter((p) => /token|url|profile/.test(p))).toEqual([]);
+    }
+  });
+});
+
+describe("each tool", () => {
+  it("create_inbox: sends for and ttl, returns the inbox", async () => {
+    const inbox = { inbox_id: IBX, address: "abc@shellmail.test", for_domain: "github.com", expires_at: "x", created_at: "y" };
+    const api = await withToken({ "POST /v2/inboxes": { status: 201, body: inbox } });
+    const r = await h!.call("create_inbox", { for: "github.com", ttl: "2h" });
+    expect(r).toMatchObject({ isError: false, json: inbox });
+    expect(api.calls[0].body).toEqual({ for: "github.com", ttl: "2h" });
+    expect(api.calls[0].headers.authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("create_inbox: passes too_many_inboxes through", async () => {
+    await withToken({ "POST /v2/inboxes": { status: 429, body: err("too_many_inboxes") } });
+    expect(await h!.call("create_inbox")).toMatchObject({ isError: true, json: err("too_many_inboxes") });
+  });
+
+  it("wait_for_code: long-polls with the default wait and from_domain", async () => {
+    const found = { email_id: "eml_1", code: "123456", link: null, sender_check: "passed: verified sender on github.com" };
+    const api = await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: found } });
+    const r = await h!.call("wait_for_code", { inbox_id: IBX, from_domain: "github.com" });
+    expect(r).toMatchObject({ isError: false, json: found });
+    expect(api.calls[0].query).toEqual({ wait: "30", from_domain: "github.com" });
+  });
+
+  it("wait_for_code: passes ignored_other_domain through with its details", async () => {
+    const ignored = err("ignored_other_domain", { anchor_domain: "github.com", ignored: [{ email_id: "eml_2", from_site: "gith0b.com", reason: "other_domain" }], ignored_total: 1 });
+    const api = await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 409, body: ignored } });
+    const r = await h!.call("wait_for_code", { inbox_id: IBX, wait_seconds: 5 });
+    expect(r).toMatchObject({ isError: true, json: ignored });
+    expect(api.calls[0].query).toEqual({ wait: "5" });
+  });
+
+  it("wait_for_email: waits after a cursor, trusted senders only by default", async () => {
+    const page = { emails: [{ email_id: "eml_3", codes: [], links: [] }], has_more: false, latest_email_id: "eml_3" };
+    const api = await withToken({ [`GET /v2/inboxes/${IBX}/emails`]: { status: 200, body: page } });
+    const r = await h!.call("wait_for_email", { inbox_id: IBX, after: "eml_2", wait_seconds: 10 });
+    expect(r).toMatchObject({ isError: false, json: page });
+    expect(api.calls[0].query).toEqual({ wait: "10", after: "eml_2", trusted_only: "true" });
+  });
+
+  it("wait_for_email: passes inbox_expired through", async () => {
+    await withToken({ [`GET /v2/inboxes/${IBX}/emails`]: { status: 410, body: err("inbox_expired", { expired_at: "z" }) } });
+    expect(await h!.call("wait_for_email", { inbox_id: IBX })).toMatchObject({ isError: true, json: err("inbox_expired", { expired_at: "z" }) });
+  });
+
+  it("list_emails: does not wait, and can include withheld mail", async () => {
+    const page = { emails: [{ email_id: "eml_4", withheld: "sender_unverified" }], has_more: false, latest_email_id: "eml_4" };
+    const api = await withToken({ [`GET /v2/inboxes/${IBX}/emails`]: { status: 200, body: page } });
+    const r = await h!.call("list_emails", { inbox_id: IBX, trusted_only: false });
+    expect(r).toMatchObject({ isError: false, json: page });
+    expect(api.calls[0].query).toEqual({ trusted_only: "false" });
+  });
+
+  it("list_emails: passes not_found through", async () => {
+    await withToken({ [`GET /v2/inboxes/${IBX}/emails`]: { status: 404, body: err("not_found") } });
+    expect(await h!.call("list_emails", { inbox_id: IBX })).toMatchObject({ isError: true, json: err("not_found") });
+  });
+
+  it("list_inboxes: returns the inboxes", async () => {
+    const body = { inboxes: [{ inbox_id: IBX, address: "abc@shellmail.test" }] };
+    await withToken({ "GET /v2/inboxes": { status: 200, body } });
+    expect(await h!.call("list_inboxes")).toMatchObject({ isError: false, json: body });
+  });
+
+  it("list_inboxes: passes rate_limited through", async () => {
+    await withToken({ "GET /v2/inboxes": { status: 429, body: err("rate_limited", { retry_after_s: 30 }) } });
+    expect(await h!.call("list_inboxes")).toMatchObject({ isError: true, json: err("rate_limited", { retry_after_s: 30 }) });
+  });
+
+  it("delete_inbox: deletes", async () => {
+    const api = await withToken({ [`DELETE /v2/inboxes/${IBX}`]: { status: 200, body: { deleted: true } } });
+    expect(await h!.call("delete_inbox", { inbox_id: IBX })).toMatchObject({ isError: false, json: { deleted: true } });
+    expect(api.calls[0].method).toBe("DELETE");
+  });
+
+  it("delete_inbox: passes not_found through", async () => {
+    await withToken({ [`DELETE /v2/inboxes/${IBX}`]: { status: 404, body: err("not_found") } });
+    expect(await h!.call("delete_inbox", { inbox_id: IBX })).toMatchObject({ isError: true, json: err("not_found") });
+  });
+
+  it("send_demo_code: sends", async () => {
+    const body = { status: "sent", inbox_id: "ibx_demoaaaaaaaaaaaa", next_step: "Call wait_for_code." };
+    await withToken({ "POST /v2/demo/send": { status: 202, body } });
+    expect(await h!.call("send_demo_code")).toMatchObject({ isError: false, json: body });
+  });
+
+  it("send_demo_code: passes demo_already_sent through", async () => {
+    await withToken({ "POST /v2/demo/send": { status: 429, body: err("demo_already_sent") } });
+    expect(await h!.call("send_demo_code")).toMatchObject({ isError: true, json: err("demo_already_sent") });
+  });
+
+  it("wait_for_approval: with a token already set, says so without calling the API", async () => {
+    const api = await withToken({});
+    const r = await h!.call("wait_for_approval");
+    expect(r).toMatchObject({ isError: false, json: { status: "ready" } });
+    expect(api.calls).toHaveLength(0);
+  });
+
+  it("wait_for_approval: passes poll errors through", async () => {
+    const api = fakeApi({
+      "POST /v2/start": { status: 201, body: { session_secret: "sms_x", user_code: "WXYZ-BCDF", verify_url: "https://api.test/go/WXYZ-BCDF", expires_at: "e", demo: null } },
+      "POST /v2/start/poll": { status: 429, body: err("rate_limited") },
+    });
+    h = await connect(api.fetch);
+    await h.call("wait_for_approval");
+    expect(await h.call("wait_for_approval")).toMatchObject({ isError: true, json: err("rate_limited") });
+  });
+});
+
+describe("requests", () => {
+  it("identify the client channel and version on every request, and nothing else about the user", async () => {
+    const api = await withToken({
+      "GET /v2/inboxes": { status: 200, body: { inboxes: [] } },
+      "POST /v2/inboxes": { status: 201, body: {} },
+    });
+    await h!.call("list_inboxes");
+    await h!.call("create_inbox", { for: "github.com" });
+    for (const c of api.calls) {
+      expect(c.headers["shellmail-client"]).toBe(`mcp/${VERSION}`);
+      expect(Object.keys(c.headers).sort()).toEqual(expect.arrayContaining(["accept", "authorization", "shellmail-client"]));
+      expect(Object.keys(c.headers).filter((k) => !["accept", "authorization", "shellmail-client", "content-type"].includes(k))).toEqual([]);
+    }
+  });
+
+  it("refuses an inbox_id that is not an id, without calling the API", async () => {
+    const api = await withToken({});
+    const r = await h!.client.callTool({ name: "wait_for_code", arguments: { inbox_id: "../../v2/tokens" } }).catch((e: Error) => ({ isError: true, e }));
+    expect(r.isError).toBe(true);
+    expect(api.calls).toHaveLength(0);
+  });
+
+  it("turns a network failure into the same error shape", async () => {
+    const fetch = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof globalThis.fetch;
+    h = await connect(fetch, { envToken: TOKEN });
+    const r = await h.call("list_inboxes");
+    expect(r.isError).toBe(true);
+    expect(r.json).toMatchObject({ error: "network_error" });
+    expect(typeof r.json.next_step).toBe("string");
+  });
+
+  it("turns a non-JSON error page into the same error shape", async () => {
+    await withToken({ "GET /v2/inboxes": { status: 502, raw: "<html>Bad gateway</html>" } });
+    const r = await h!.call("list_inboxes");
+    expect(r.isError).toBe(true);
+    expect(r.json).toMatchObject({ error: "bad_response" });
+    expect(r.text).not.toContain("<html>");
+  });
+});
+
+describe("config", () => {
+  it("reads the base URL and token from the environment, with one default URL", () => {
+    expect(loadConfig({ HOME: "/h" }).apiUrl).toBe(DEFAULT_API_URL);
+    const c = loadConfig({ SHELLMAIL_API_URL: "https://mail.example.test/", SHELLMAIL_TOKEN: " sma_x ", XDG_CONFIG_HOME: "/xdg" });
+    expect(c).toEqual({ apiUrl: "https://mail.example.test", envToken: "sma_x", configDir: "/xdg/shellmail" });
+    expect(loadConfig({ SHELLMAIL_CONFIG_DIR: "/c" }).configDir).toBe("/c");
+  });
+
+  it("keeps VERSION in step with package.json", async () => {
+    const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    expect(VERSION).toBe(pkg.version);
+    expect(CLIENT_ID).toBe(`mcp/${pkg.version}`);
+  });
+});
