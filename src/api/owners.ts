@@ -87,9 +87,21 @@ async function mailerBusy(db: D1Database, cap: number): Promise<ApiError> {
   });
 }
 
-// For mail sent outside a request (the held-mail digest): false when the budget is spent.
-export async function spendOwnerMail(env: Env): Promise<boolean> {
-  return takeRate(env.DB, OWNER_MAIL_KEY, ownerMailCap(env), DAY);
+// Held-mail digests (src/held-digest.ts) have their own daily cap, HELD_DIGEST_DAILY_CAP (default 20), and never
+// more than a quarter of OWNER_MAIL_DAILY_CAP, so signup, sign-in and recovery mail always keeps three quarters.
+const DIGEST_KEY = "held-digest";
+const DEFAULT_HELD_DIGEST_DAILY_CAP = 20;
+
+export function heldDigestCap(env: Env): number {
+  const raw = env.HELD_DIGEST_DAILY_CAP?.trim();
+  const n = raw ? Number(raw) : NaN;
+  const own = Number.isInteger(n) && n >= 0 ? n : DEFAULT_HELD_DIGEST_DAILY_CAP;
+  return Math.min(own, Math.floor(ownerMailCap(env) / 4));
+}
+
+// One digest email: spends from the digest cap, then from the owner mail budget. False when either is spent.
+export async function spendDigestMail(env: Env): Promise<boolean> {
+  return (await takeRate(env.DB, DIGEST_KEY, heldDigestCap(env), DAY)) && takeRate(env.DB, OWNER_MAIL_KEY, ownerMailCap(env), DAY);
 }
 
 // Spent in one statement, so parallel requests cannot pass the cap.

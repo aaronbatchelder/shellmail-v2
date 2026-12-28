@@ -8,6 +8,8 @@ export interface Env {
   RESERVED_EMAIL_DOMAINS?: string;
   // Most owner code emails sent in any 24 hours, across all owners (default 80, for Resend Free's 100 a day).
   OWNER_MAIL_DAILY_CAP?: string;
+  // Held-mail digest emails in any 24 hours (default 20), never more than a quarter of OWNER_MAIL_DAILY_CAP.
+  HELD_DIGEST_DAILY_CAP?: string;
   TRUSTED_AUTHSERV_ID: string;
   // Optional separate registrable domain for demo inboxes (POST /v2/start). Unset: no demo inbox is issued.
   TRY_DOMAIN?: string;

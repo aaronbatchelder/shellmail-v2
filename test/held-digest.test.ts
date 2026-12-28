@@ -75,6 +75,42 @@ describe("held mail digest", () => {
     expect(memoryOutbox).toHaveLength(1);
   });
 
+  const rateCount = async (key: string) =>
+    (await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = ?").bind(key).first<{ n: number }>())!.n;
+  async function owners(n: number) {
+    for (let i = 0; i < n; i++) {
+      const { agent_token } = await signup(`o${i}@example.com`);
+      const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: { for: "acme.com" } })).json;
+      await held(inbox.address);
+    }
+    memoryOutbox.length = 0;
+    await env.DB.prepare("DELETE FROM rate_events").run();
+  }
+
+  it("has its own daily cap, HELD_DIGEST_DAILY_CAP (default 20)", async () => {
+    await owners(3);
+    await sendHeldDigests({ ...env, HELD_DIGEST_DAILY_CAP: "2" });
+    expect(memoryOutbox).toHaveLength(2);
+    expect(await rateCount("held-digest")).toBe(2);
+    await sendHeldDigests({ ...env, HELD_DIGEST_DAILY_CAP: "2" });
+    expect(memoryOutbox).toHaveLength(2);
+  });
+
+  it("never takes more than a quarter of OWNER_MAIL_DAILY_CAP, so signup mail keeps its share", async () => {
+    await owners(3);
+    await sendHeldDigests({ ...env, OWNER_MAIL_DAILY_CAP: "8" });
+    expect(memoryOutbox).toHaveLength(2);
+    expect(await rateCount("owner-mail")).toBe(2);
+  });
+
+  it("claims the owner before spending budget, so overlapping runs spend one unit", async () => {
+    await owners(1);
+    await Promise.all([sendHeldDigests(env), sendHeldDigests(env), sendHeldDigests(env)]);
+    expect(memoryOutbox).toHaveLength(1);
+    expect(await rateCount("held-digest")).toBe(1);
+    expect(await rateCount("owner-mail")).toBe(1);
+  });
+
   it("runs from the hourly cron", async () => {
     const { inbox } = await setup();
     await held(inbox.address);

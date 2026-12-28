@@ -1,9 +1,9 @@
 // src/held-digest.ts — one email a day to an owner with new mail held for them (src/inbound/holds.ts): how
 // many, from which sites, and how to read them. Never a code, link, subject or sender address. Runs after
-// retention on the hourly cron, spending the owner mail budget (OWNER_MAIL_DAILY_CAP); when that is spent it
-// stops and the owners not yet told are told on a later run.
+// retention on the hourly cron, within its own daily cap (HELD_DIGEST_DAILY_CAP, at most a quarter of
+// OWNER_MAIL_DAILY_CAP; src/api/owners.ts); when that is spent it stops and the rest are told on a later run.
 import type { Env } from "./env";
-import { spendOwnerMail } from "./api/owners";
+import { heldDigestCap, spendDigestMail } from "./api/owners";
 import { DAY } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
 import { getMailer, type Mailer } from "./mailer";
@@ -49,7 +49,9 @@ function digestMail(counts: { site: string | null; n: number }[]) {
 export async function sendHeldDigests(env: Env): Promise<{ sent: number }> {
   let sent = 0;
   try {
-    const { results } = await env.DB.prepare(DUE_SQL).bind(new Date(Date.now() - DAY).toISOString(), MAX_OWNERS).all<Row>();
+    const cap = heldDigestCap(env);
+    if (!cap) return { sent };
+    const { results } = await env.DB.prepare(DUE_SQL).bind(new Date(Date.now() - DAY).toISOString(), Math.min(MAX_OWNERS, cap)).all<Row>();
     if (!results.length) return { sent };
     let mailer: Mailer;
     try {
@@ -64,17 +66,20 @@ export async function sendHeldDigests(env: Env): Promise<{ sent: number }> {
       owners.set(r.owner_id, o);
     }
     for (const [ownerId, o] of owners) {
-      if (!(await spendOwnerMail(env))) break; // the day's budget is spent: the rest wait for a later run
-      // Claimed before sending, so overlapping runs send one digest.
+      // Claimed before spending or sending, so overlapping runs spend and send once.
       const now = nowIso();
       const claim = await env.DB.prepare("UPDATE owners SET held_digest_at = ?1 WHERE id = ?2 AND held_digest_at IS ?3").bind(now, ownerId, o.digestAt).run();
       if (!claim.meta.changes) continue;
+      const undo = () => env.DB.prepare("UPDATE owners SET held_digest_at = ?1 WHERE id = ?2 AND held_digest_at = ?3").bind(o.digestAt, ownerId, now).run();
+      if (!(await spendDigestMail(env))) {
+        await undo(); // the day's budget is spent: this owner and the rest wait for a later run
+        break;
+      }
       try {
         await mailer.send({ to: o.email, ...digestMail(o.counts) });
         sent++;
       } catch {
-        // Not sent: undo the claim so a later run tries again.
-        await env.DB.prepare("UPDATE owners SET held_digest_at = ?1 WHERE id = ?2 AND held_digest_at = ?3").bind(o.digestAt, ownerId, now).run();
+        await undo(); // not sent: a later run tries again
       }
     }
   } catch (error) {
