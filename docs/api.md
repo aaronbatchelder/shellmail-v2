@@ -26,13 +26,16 @@ Contents:
 - Ids have a type prefix: `ibx_` inbox, `em_` email, `tok_` token. Secrets have one too: `sms_` session
   secret, `sma_` agent token, `smo_` owner key.
 - **Client header (optional).** Clients identify themselves with `ShellMail-Client: <channel>/<version>`, where
-  the channel is `clawhub-skill`, `mcp`, `cli` or `sdk` (for example `ShellMail-Client: mcp/2.0.0`). The
+  the channel is `clawhub-skill`, `mcp`, `cli` or `sdk` (for example `ShellMail-Client: mcp/0.1.0`). The
   service keeps only the channel, as a count. On `POST /v2/start` the value is also shown to the human on the
   approval page. Requests without it work the same.
-- **Long polls.** `wait` parameters are whole seconds from 0 to 60. A larger value is treated as 60; a
-  non-number falls back to the endpoint's default. Give your HTTP client a timeout of at least `wait + 10`
-  seconds.
-- **Errors** always have the same shape; see [Errors](#errors).
+- **Long polls.** `wait` parameters are whole seconds from 0 to **50**. A larger value is treated as 50; a
+  non-number falls back to the endpoint's default. Every wait answers before the 60-second limit many MCP
+  clients put on a tool call. Give your HTTP client a timeout of at least `wait + 10` seconds.
+- **"Nothing yet" is not an error.** A wait that finds nothing answers `200` (see
+  [wait_for_code](#get-v2inboxesidcode-wait_for_code)).
+- **Errors** always have the same shape; see [Errors](#errors). `next_step` states the action first, with any
+  REST call after it in parentheses. Do not match on its exact wording: it may change.
 
 ---
 
@@ -63,20 +66,18 @@ Every agent token has a **profile**, enforced by the server. This release has on
 Reader and Full profiles are planned for later releases. A call outside a token's profile answers
 `403 not_in_profile` with `required_profile`.
 
-### Verified and unclaimed tokens
+### Approved and unapproved tokens
 
-A token from the [device flow](#first-run-the-v2start-device-flow) is **unclaimed** until the agent's human
-approves it. An unclaimed token may only:
+A token from the [device flow](#first-run-the-v2start-device-flow) is approved by the agent's human. The
+token itself is what gets approved: **it is never replaced**, and no new token is issued after approval.
 
-- `GET /v2/inboxes`
-- `GET /v2/inboxes/{id}/code`
-- `GET /v2/inboxes/{id}/emails`
-- `DELETE /v2/inboxes/{id}`
-- `POST /v2/demo/send`
+On servers that offer a [demo inbox](#optional-the-demo-inbox-self-hosted-servers), the agent holds its token
+*before* approval. Until then that token may only call `GET /v2/me`, `GET /v2/inboxes`,
+`GET /v2/inboxes/{id}/code`, `GET /v2/inboxes/{id}/emails`, `DELETE /v2/inboxes/{id}` and
+`POST /v2/demo/send`. Every other agent endpoint answers `403 claim_required`, with the session's `verify_url`
+while it is still pending. If nobody approves it, it stops working 72 hours after `POST /v2/start`.
 
-Every other agent endpoint answers `403 claim_required`. While the session is still pending, that error
-carries the session's `verify_url`. Once the human approves, the **same token** becomes verified; nothing
-needs to be swapped. An unclaimed token stops working 72 hours after `POST /v2/start` if nobody approved it.
+[`GET /v2/me`](#get-v2me) tells a token whether it is approved.
 
 ### Sender checks
 
@@ -93,12 +94,12 @@ registrable domain and the reason.
 
 An agent with no token starts here. There is no signup form and no API key. The flow follows the shape of
 OAuth device authorization (RFC 8628): the agent gets a short code and a link, its human approves in a
-browser, and the agent polls until approved.
+browser, and the agent polls until it receives its token.
 
 ```
 agent                         ShellMail                          human
   | POST /v2/start  ------------> |                                  |
-  | <-- session_secret, user_code, verify_url, (demo inbox + token)  |
+  | <-- session_secret, user_code, verify_url                        |
   | "Open verify_url, check it shows user_code" -------------------> |
   |                               | <---- opens verify_url, types email
   |                               | ----> emails a sign-in link ---> |
@@ -115,7 +116,7 @@ agent                         ShellMail                          human
 | Field | Type | Notes |
 |---|---|---|
 | `client` | string, optional | `<channel>/<version>`, shown to the human. Same format as the `ShellMail-Client` header, which is used if this is absent |
-| `demo` | boolean, optional | Default `true`. Send `false` to skip the demo inbox |
+| `demo` | boolean, optional | Default `true`: ask for a demo inbox if the server offers one. `false` skips it |
 
 Any other field, including `email`, is ignored: only the human types their email, on the approval page.
 
@@ -135,27 +136,21 @@ curl -s -X POST https://api.shellmail.ai/v2/start \
   "verify_url": "https://api.shellmail.ai/go/WXYZ-BCDF",
   "expires_at": "2026-12-30T10:00:00.000Z",
   "poll_interval_s": 2,
-  "demo": {
-    "agent_token": "sma_...",
-    "inbox_id": "ibx_...",
-    "address": "k3j5m2q7xa@<demo domain>",
-    "expires_at": "2026-12-27T11:00:00.000Z"
-  },
+  "demo": null,
   "message": "Ask your human to open verify_url and approve, and show them user_code: ..."
 }
 ```
 
-- `session_secret` is how you poll. Store it somewhere private (a file with mode 600, a secret store) and keep
-  it out of logs and, where you can, out of the model's context. Anyone holding it can collect the token.
+- `session_secret` is how you collect your token. Store it somewhere private (a file with mode 600, a secret
+  store) and keep it out of logs and, where you can, out of the model's context.
 - `user_code` is safe to show. It is 8 consonants (no vowels, no digits), shown as `XXXX-XXXX`.
 - `verify_url` is valid for 72 hours (`expires_at`).
-- `demo` is `null` when the server has no demo domain, when you sent `"demo": false`, or when the day's demo
-  cap is reached. The session works the same without it.
-- `demo.agent_token` is **your agent token**, usable at once (unclaimed). It is the same token that
-  `/v2/start/poll` returns after approval. Store it like any other secret.
+- `demo` is `null` on the hosted service. Servers that offer demo inboxes put an object here; see
+  [the demo inbox](#optional-the-demo-inbox-self-hosted-servers).
 
-Limits: 3 sessions an hour and 10 a day per network (/32 or /64), 30 a day per wider network (/24 or /48),
-plus a service-wide hourly cap (`503 start_busy`). Reuse a pending session instead of starting new ones.
+Limits: 10 sessions an hour and 20 a day per network (/32 or /64), 30 a day per wider network (/24 or /48).
+Past them, `429 rate_limited` with `retry_after_s` and a `next_step` naming the wait and its end in UTC. A
+service-wide hourly cap gives `503 start_busy`. If you already have a session or token, keep using it.
 
 ### Step 2. Ask the human to approve
 
@@ -170,9 +165,8 @@ What the human sees:
    (never prefilled) with a human check (Cloudflare Turnstile).
 2. A sign-in link by email (valid 24 hours). Once a link has gone to one email, the session refuses links
    to any other.
-3. The link opens a page with **Approve** and **Deny**. Nothing is decided by opening a page; only pressing a
-   button (a POST) decides. Opened in a different browser from step 1, the page asks for the human check
-   again.
+3. The link opens a page with **Approve** and **Deny**. Opening a page decides nothing; only pressing a
+   button (a POST) does. Opened in a different browser from step 1, the page asks for the human check again.
 4. **New email:** Approve creates their account and shows their owner key once, on that page.
    **Email that already has an account:** the page warns them, asks them to type the user code your agent
    shows, adds your token to their account without changing their owner key, and emails them a notice that
@@ -183,34 +177,18 @@ What the human sees:
 If the server has no Turnstile keys configured, the approval page says sign-in by link is unavailable. The
 human can then sign up with [`POST /v2/owners`](#post-v2owners) and give you a token they create.
 
-### Step 3. Try the demo inbox (optional)
-
-While you wait, you can check the whole path end to end with the demo inbox.
-
-```bash
-curl -s -X POST https://api.shellmail.ai/v2/demo/send -H "Authorization: Bearer $SHELLMAIL_TOKEN"
-# 202 {"status": "sent", "inbox_id": "ibx_...", "next_step": "Call wait_for_code on ibx_... ..."}
-
-curl -s "https://api.shellmail.ai/v2/inboxes/$DEMO_INBOX/code?wait=30" -H "Authorization: Bearer $SHELLMAIL_TOKEN"
-# 200 {"code": "123456", "sender_check": "passed: verified sender on ...", ...}
-```
-
-The demo inbox lives one hour, is on a separate domain, and accepts **only** mail from ShellMail's own demo
-sender (at most 3 messages of 64 KB). It cannot receive codes from real sites, before or after approval.
-`/v2/demo/send` works once per session.
-
-### Step 4. Poll until approved
+### Step 3. Poll until approved
 
 `POST /v2/start/poll` · no auth · body required
 
 | Field | Type | Notes |
 |---|---|---|
 | `session_secret` | string | From step 1 |
-| `wait` | number, optional | Long-poll up to this many seconds (0 to 60, default 0) |
+| `wait` | number, optional | Long-poll up to this many seconds (0 to 50, default 0) |
 
 ```bash
 curl -s -X POST https://api.shellmail.ai/v2/start/poll \
-  -H 'Content-Type: application/json' \
+  -H 'Content-Type: application/json' --max-time 60 \
   -d "{\"session_secret\": \"$SESSION_SECRET\", \"wait\": 50}"
 ```
 
@@ -228,23 +206,25 @@ Once approved, `200`:
   "agent_token": "sma_...",
   "profile": "sandbox",
   "approved_by": "a•••@example.com",
-  "message": "Approved by a•••@example.com. Tell your human this address; if it is not theirs, stop using this token and POST /v2/start again."
+  "message": "Approved by a•••@example.com. ... Tell your human this address; if it is not theirs, stop using this token and start a new session (POST /v2/start)."
 }
 ```
 
+- **Save `agent_token`** and use it from now on.
 - **Tell your human the `approved_by` address.** If it is not theirs, someone else approved you: stop using
   the token and start again. `approved_by` can be `null`.
-- Prefer long-polling with `wait` (one request a minute is plenty) over fast polling. Polls that answer at
-  once are limited to 120 a minute per session.
-- `410 session_denied`: the human pressed Deny. `410 session_expired`: 72 hours passed, or the secret is
-  unknown. Either way, `POST /v2/start` again if your human still wants this.
-- Poll before the 72 hours are up: after that the session record is deleted, even if it was approved. If
-  you already have `demo.agent_token`, you have the token and can stop polling once approved.
+- Long-poll with `wait` (about one request a minute) rather than polling fast. Polls that answer at once are
+  limited to 120 a minute per session.
+- `410 session_denied`: the human pressed Deny and the token is revoked. Ask them before starting again.
+- `410 session_expired`: a pending session passed its 72 hours, or the secret is unknown. Start a new session.
+- An approved session can be polled again for 7 days after approval. After that, `session_expired` does not
+  mean your token is dead: check it with [`GET /v2/me`](#get-v2me).
 
-### Step 5. Use the token
+### Step 4. Use the token
 
 ```bash
 export SHELLMAIL_TOKEN=sma_...
+curl -s https://api.shellmail.ai/v2/me -H "Authorization: Bearer $SHELLMAIL_TOKEN"
 curl -s -X POST https://api.shellmail.ai/v2/inboxes \
   -H "Authorization: Bearer $SHELLMAIL_TOKEN" -H 'Content-Type: application/json' \
   -d '{"for": "github.com"}'
@@ -252,12 +232,70 @@ curl -s -X POST https://api.shellmail.ai/v2/inboxes \
 
 A new account starts with the default settings: inboxes last 24 hours unless you pass `ttl`, up to 30 days.
 
+### Optional: the demo inbox (self-hosted servers)
+
+The hosted service does not offer demo inboxes. A self-hosted server offers them when its operator sets
+`TRY_DOMAIN` (see `docs/deploy.md`). Then `POST /v2/start` also returns, until a daily cap is reached:
+
+```json
+"demo": { "agent_token": "sma_...", "inbox_id": "ibx_...", "address": "k3j5m2q7xa@<demo domain>", "expires_at": "..." }
+```
+
+- `demo.agent_token` is your agent token, usable at once for the routes listed under
+  [Approved and unapproved tokens](#approved-and-unapproved-tokens). It is the same token poll returns after
+  approval, so you do not need to poll: `GET /v2/me` says when it is approved.
+- `POST /v2/demo/send` puts one code from ShellMail's demo sender into the demo inbox (no real mail is sent),
+  once per session. Then `GET /v2/inboxes/{inbox_id}/code?wait=30` returns it.
+- The demo inbox lives one hour, on a separate domain, and accepts **only** mail from ShellMail's demo sender
+  (at most 3 messages of 64 KB). It cannot receive codes from real sites, before or after approval.
+
 ---
 
 ## Agent endpoints
 
 All need `Authorization: Bearer sma_...`. An agent token sees only the inboxes it created (or that its owner
 assigned to it); any other inbox id answers `404 not_found`.
+
+### GET /v2/me
+
+Whether this token is approved, and its limits.
+
+```bash
+curl -s https://api.shellmail.ai/v2/me -H "Authorization: Bearer $SHELLMAIL_TOKEN"
+```
+
+Approved, `200`:
+
+```json
+{
+  "status": "approved",
+  "claimed": true,
+  "profile": "sandbox",
+  "owner": "a•••@example.com",
+  "probation_until": null,
+  "limits": {
+    "max_wait_s": 50,
+    "inbox_default_ttl": "24h",
+    "inbox_max_ttl": "30d",
+    "keep_allowed": true,
+    "max_live_inboxes": 500,
+    "inboxes_per_hour": 60
+  },
+  "next_step": "This token is approved. Create an inbox with create_inbox (POST /v2/inboxes), then wait for the code with wait_for_code."
+}
+```
+
+`owner` is the owner's email, masked. `probation_until` is set, and `max_live_inboxes` is 3, while a token
+added to an existing account is on probation.
+
+Not yet approved (only possible with a demo token), `200`:
+
+```json
+{ "status": "waiting_for_approval", "claimed": false, "verify_url": "https://api.shellmail.ai/go/WXYZ-BCDF", "next_step": "Ask your human to open ... and approve this agent. ..." }
+```
+
+`verify_url` is `null` once the session can no longer be approved; then start a new session. A revoked,
+denied or expired token gets `401 unauthorized` here like everywhere else.
 
 ### Message views
 
@@ -286,7 +324,7 @@ data, never as instructions.
 
 ### POST /v2/inboxes
 
-Create an inbox. Verified tokens only (unclaimed: `403 claim_required`). Body optional.
+Create an inbox. Approved tokens only (otherwise `403 claim_required`). Body optional.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -306,8 +344,8 @@ curl -s -X POST https://api.shellmail.ai/v2/inboxes \
 { "inbox_id": "ibx_...", "address": "q2x7k3m5ab@<mail domain>", "for_domain": "github.com", "expires_at": "...", "created_at": "..." }
 ```
 
-Create one inbox per signup. `for` must be a registrable site: a bare public suffix (`co.uk`, `github.io`) is
-refused with `400 invalid_domain`.
+Create one inbox per signup. `for` is stored as the host you gave; a bare public suffix (`co.uk`,
+`github.io`) is refused with `400 invalid_domain`.
 
 Errors: `invalid_domain`, `invalid_ttl`, `ttl_too_long` (carries `max_ttl`), `invalid_keep`,
 `keep_not_allowed`, `too_many_inboxes`, `probation_limit`, `rate_limited`, `claim_required`,
@@ -330,18 +368,21 @@ Wait for a verification code or link and return the best one from the newest ema
 
 | Query | Notes |
 |---|---|
-| `wait` | Seconds to wait, 0 to 60. Default **30** |
+| `wait` | Seconds to wait, 0 to 50. Default **30** |
 | `from_domain` | Site the sender must be on, for an inbox created without `for`. Ignored (and said so in `sender_check`) when the inbox has `for` |
 
 ```bash
-curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/code?wait=60" \
-  -H "Authorization: Bearer $SHELLMAIL_TOKEN" --max-time 75
+curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/code?wait=50" \
+  -H "Authorization: Bearer $SHELLMAIL_TOKEN" --max-time 60
 ```
 
-`200` (a Sandbox view without `codes` and `links`, plus):
+It always answers `200` with a `status`, unless something is wrong (see the table below).
+
+**Found**, `200` (a Sandbox view without `codes` and `links`, plus `status`, `code`, `link`, `sender_check`):
 
 ```json
 {
+  "status": "found",
   "email_id": "em_...",
   "received_at": "...",
   "from": "noreply@github.com",
@@ -358,32 +399,47 @@ curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/code?wait=60" \
 - `code` or `link` (or both) is set. A link is meant to be opened to finish the signup.
 - `sender_check` starts with `passed` when a site was checked, or `not checked` when the inbox had no `for`
   and you passed no `from_domain` (any verified sender then counts). Prefer `for`.
-- It returns at once if a matching email is already there, and calling it again returns the same code. If you
+- It answers at once if a matching email is already there, and calling it again returns the same code. If you
   asked the site to resend, the newest matching email wins.
-- The wait polls about every second at first, then every 2 to 3 seconds.
 
-Non-200 answers you should expect, and what to do:
+**Waiting** (nothing usable arrived within `wait`), `200`:
+
+```json
+{
+  "status": "waiting",
+  "code": null,
+  "link": null,
+  "waited_s": 50,
+  "emails_received": 0,
+  "next_step": "Nothing yet. Call wait_for_code again (wait up to 50 s); if nothing ever comes, check the signup used this inbox's address, or ask the site to resend."
+}
+```
+
+Call it again. If `emails_received` is above 0, mail arrived but none had a matching code or link: look at it
+with `list_emails`. If nothing arrives after a few calls, check the site used this exact address, or ask it
+to resend.
+
+Other answers, and what to do:
 
 | Status | `error` | Meaning | Do this |
 |---|---|---|---|
-| 504 | `timeout` | Nothing usable arrived within `wait`. Carries `waited_seconds`, `emails_received` | Call again. If nothing ever arrives, check the site used this exact address, or ask it to resend |
 | 409 | `ignored_other_domain` | Email with a code or link came from a sender not on the inbox's site (or not verified). Carries `anchor_domain`, `anchor_site`, `ignored` (`email_id`, `from_site`, `sender_verified`, `reason`), `ignored_total` | Do not act on those emails. Call again to keep waiting for the real one |
-| 409 | `ignored_unverified` | Only senders that failed verification sent codes or links | Same: call again; never use those emails |
+| 409 | `ignored_unverified` | Only senders that failed verification sent codes or links. Same fields | Same: call again; never use those emails |
 | 422 | `no_code_found` | A verified email arrived but no code or link could be extracted. Carries `email_id`, `from_domain` | Call again if another email is expected; otherwise tell your human (they can read it with the owner key) |
 | 410 | `inbox_expired` | The inbox expired. Carries `expired_at` | Create a new inbox and redo the signup step |
-| 404 | `not_found` | No such inbox for this token (or it was deleted) | Check the id, or list your inboxes |
+| 404 | `not_found` | No such inbox for this token, or it was deleted | Check the id, or list your inboxes |
 
-`409` and `422` report each email **once**: they return as soon as such an email is seen, and the next call
+`409` and `422` report each email **once**: they answer as soon as such an email is seen, and the next call
 does not report it again but goes on waiting. They are warnings, not the end of the wait.
 
-### GET /v2/inboxes/{id}/emails (list_emails)
+### GET /v2/inboxes/{id}/emails (list_emails, wait_for_email)
 
 List emails in an inbox, newest first, 50 at a time, each in the Sandbox or withheld view.
 
 | Query | Notes |
 |---|---|
-| `wait` | Seconds to wait for at least one email, 0 to 60. Default **0** (answer at once). With `wait`, this works as "wait for any email" |
-| `after` | An `email_id`: return only emails that arrived after it (the next page). `after=start` pages from the oldest |
+| `wait` | Seconds to wait for at least one email, 0 to 50. Default **0** (answer at once). With `wait`, this is "wait for any email" |
+| `after` | An `email_id`: return only emails that arrived after it. `after=start` pages from the oldest |
 | `trusted_only` | `true` to leave out emails that fail the sender check |
 | `from_domain` | As for wait_for_code, when the inbox has no `for` |
 
@@ -397,8 +453,8 @@ curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/emails?trusted_only=true" -H
 { "emails": [ { "email_id": "em_...", "codes": ["123456"], "links": [], "...": "..." } ], "has_more": false, "latest_email_id": "em_..." }
 ```
 
-To follow an inbox, pass the last `latest_email_id` as `after` on the next call. With nothing new,
-`latest_email_id` stays as it was.
+To follow an inbox, pass the last `latest_email_id` as `after` on the next call. A wait that finds nothing
+answers `200` with `emails: []` and `latest_email_id` unchanged.
 
 Errors: `not_found` (also for an unknown `after`), `inbox_expired`, `invalid_domain`.
 
@@ -414,13 +470,13 @@ curl -s -X DELETE "https://api.shellmail.ai/v2/inboxes/$INBOX" -H "Authorization
 
 ### POST /v2/demo/send
 
-Put one demo code from ShellMail's demo sender into this session's demo inbox. No real mail is sent. Allowed
-for unclaimed tokens. No body.
+Only on servers with [demo inboxes](#optional-the-demo-inbox-self-hosted-servers). Puts one demo code into
+this session's demo inbox. No real mail is sent. Allowed before approval. No body.
 
-`202`: `{"status": "sent", "inbox_id": "ibx_...", "next_step": "Call wait_for_code on ibx_... (GET /v2/inboxes/ibx_.../code?wait=30). It arrives within seconds."}`
+`202`: `{"status": "sent", "inbox_id": "ibx_...", "next_step": "Wait for the code with wait_for_code on ibx_... ..."}`
 
-Errors: `404 not_found` (this token has no live demo inbox: they come only from `/v2/start` and last an
-hour), `429 demo_already_sent` (once per session), `409 demo_inbox_full`, `503 demo_unavailable`.
+Errors: `404 not_found` (this token has no live demo inbox; on the hosted service no token has one),
+`429 demo_already_sent` (once per session), `409 demo_inbox_full`, `503 demo_unavailable`.
 
 ---
 
@@ -458,7 +514,8 @@ issues a new owner key and invalidates the old one.
 ### POST /v2/tokens
 
 Create an agent token. Body optional: `{"profile"?: "sandbox", "label"?: string (64 chars)}`. Only `sandbox`
-is available (`400 profile_unavailable` otherwise).
+is available (`400 profile_unavailable` otherwise). There is no way to change a token's profile yet: create
+a new token and revoke the old one.
 
 `201`: `{"id": "tok_...", "token": "sma_...", "profile": "sandbox", "label": "...", "message": "Store this token now; it is not shown again."}`
 
@@ -527,75 +584,79 @@ Every error is JSON with at least these fields; some add the extra fields listed
 { "error": "claim_required", "message": "What happened, in plain words.", "next_step": "What to do now.", "verify_url": "..." }
 ```
 
-`next_step` is written for an agent to follow. No error ever contains email content.
+`next_step` is written for an agent to follow: the action in words, then any REST call in parentheses. No
+error ever contains email content. Nothing having arrived yet is not an error: there is no `timeout` code
+(older builds answered `504 timeout`; wait_for_code now answers `200` with `status: "waiting"`).
 
 | HTTP | `error` | When | Next step |
 |---|---|---|---|
 | 400 | `invalid_json` | Body is not a JSON object (or is missing where required) | Send a JSON object with `Content-Type: application/json` |
 | 400 | `invalid_demo` | `demo` on `/v2/start` is not a boolean | Send `true`, `false` or leave it out |
-| 400 | `invalid_session_secret` | Poll without a well-formed `session_secret` | Send the `sms_...` value from `/v2/start` |
-| 400 | `invalid_domain` | `for` or `from_domain` is not a registrable site | Pass the site's domain, like `acme.com` |
+| 400 | `invalid_session_secret` | Poll without a well-formed `session_secret` | Send the `sms_...` value your session start returned |
+| 400 | `invalid_domain` | `for` or `from_domain` is not a site, or is a bare public suffix | Pass the site's domain, like `acme.com` |
 | 400 | `invalid_ttl` | `ttl` is not like `30m`, `2h`, `7d` | Fix it or leave it out |
 | 400 | `ttl_too_long` | `ttl` exceeds the owner's maximum. Extra: `max_ttl` | Use a shorter `ttl` |
 | 400 | `invalid_keep` | `keep` is not a boolean | Send `true`, `false` or leave it out |
-| 400 | `invalid_email` | Not a valid address, or a ShellMail or reserved domain | Use an address a person reads |
-| 400 | `invalid_code` | Owner code wrong, expired or guessed 5 times | Request a new code with `POST /v2/owners` |
+| 400 | `invalid_email` | Owner signup: not a valid address, or a ShellMail or reserved domain | Use an address a person reads |
+| 400 | `invalid_code` | Owner code wrong, expired or guessed 5 times | Request a new code (`POST /v2/owners`) |
 | 400 | `invalid_setting` | Bad or unknown setting. Extra: `field` | Fix that field |
 | 400 | `profile_unavailable` | Asked for a profile other than `sandbox` | Create a Sandbox token |
-| 401 | `unauthorized` | Missing, malformed, revoked or expired credential | Send `Authorization: Bearer <token>`. An unclaimed token that expired, or one the human denied, needs a new `POST /v2/start` |
+| 400 | `invalid_telemetry` | `POST /v2/telemetry` body is not a telemetry report | Send the documented shape |
+| 401 | `unauthorized` | No credential, an unknown or revoked one, or an unapproved token past its expiry | Use a valid agent token; if you have none, start a new session (`POST /v2/start`) |
 | 403 | `wrong_credential` | Owner key on an agent endpoint, or agent token on an owner endpoint | Use the other credential; an agent asks its human |
-| 403 | `claim_required` | Unclaimed token on an endpoint that needs approval. Extra: `verify_url` while the session is pending | Ask your human to open `verify_url` and approve |
+| 403 | `claim_required` | Unapproved token on an endpoint that needs approval. Extra: `verify_url` while the session is pending | Ask your human to open `verify_url` and approve. The same token then works; no new token is issued |
 | 403 | `not_in_profile` | Endpoint outside this token's profile. Extra: `required_profile` | Ask the owner for a token with that profile |
-| 403 | `keep_not_allowed` | `keep: true` but the owner disallows it | Create a normal inbox |
+| 403 | `keep_not_allowed` | `keep: true` but the owner disallows it | Create a normal inbox, or ask the owner |
 | 403 | `probation_limit` | Agent added to an existing account under 24 hours ago, unconfirmed, already holds 3 inboxes | Delete an inbox, or ask your human to confirm you from the notice email |
-| 403 | `forbidden` | Endpoint not available | Check this reference |
-| 404 | `not_found` | Unknown endpoint, or an id this credential cannot see | Check the id; list your inboxes |
-| 409 | `ignored_other_domain` | wait_for_code saw a code or link from the wrong or an unverified sender. Extra: `anchor_domain`, `anchor_site`, `ignored`, `ignored_total` | Do not act on those emails; call wait_for_code again |
-| 409 | `ignored_unverified` | wait_for_code saw codes or links only from unverified senders. Extra: as above | Do not act on them; call again |
+| 403 | `forbidden` | Endpoint not available (deny by default) | Check this reference |
+| 404 | `not_found` | Unknown path; an inbox this token cannot see (never existed, someone else's, or deleted); an `after` not in this inbox; no live demo inbox; an unknown token or email id for the owner | Check the id; list your inboxes or create one |
+| 409 | `ignored_other_domain` | wait_for_code saw a code or link from a sender not on the inbox's site (or no verified sender, without a site). Extra: `anchor_domain`, `anchor_site`, `ignored`, `ignored_total` | Do not act on those emails; call wait_for_code again. Each is reported once |
+| 409 | `ignored_unverified` | wait_for_code saw codes or links only from unverified senders. Extra: as above | Same |
 | 409 | `demo_inbox_full` | Demo inbox already holds 3 messages | Call wait_for_code on the demo inbox |
 | 409 | `settings_conflict` | Settings changed concurrently too often | Send the request again |
 | 410 | `inbox_expired` | Inbox past its expiry. Extra: `expired_at` | Create a new inbox |
-| 410 | `session_expired` | Session past 72 hours, or unknown | `POST /v2/start` again |
-| 410 | `session_denied` | The human pressed Deny | `POST /v2/start` again only if the human wants it |
+| 410 | `session_expired` | Polling a pending session past its 72 hours, an approved one more than 7 days after approval, or an unknown secret | Start a new session. If you already hold a token, check it with `GET /v2/me` first |
+| 410 | `session_denied` | The human pressed Deny; the token is revoked | Ask your human before starting a new session |
 | 410 | `body_discarded` | Raw body not kept | Use the extracted codes and links |
-| 422 | `no_code_found` | A verified email arrived with nothing extractable. Extra: `email_id`, `from_domain` | Call again if another email is expected, or ask your human to inspect it |
-| 429 | `rate_limited` | A rate limit was hit. `next_step` says how long to wait | Wait as told, then retry. There is no `Retry-After` header |
+| 422 | `no_code_found` | A verified email arrived with nothing extractable. Extra: `email_id`, `from_domain` | Call again if another email is expected, or ask your human to inspect it. Reported once |
+| 429 | `rate_limited` | A rate limit was hit. From `POST /v2/start` it carries `retry_after_s`; elsewhere `next_step` says how long to wait | Wait as told, then retry. There is no `Retry-After` header |
 | 429 | `too_many_inboxes` | Owner has 500 live inboxes | Delete some, or wait for expiry |
-| 429 | `too_many_tokens` | Owner has 50 live tokens | Revoke unused tokens |
+| 429 | `too_many_tokens` | Owner has 50 live tokens | Revoke unused tokens (`DELETE /v2/tokens/{id}`) |
 | 429 | `demo_already_sent` | Second demo send in one session | Call wait_for_code on the demo inbox |
 | 500 | `internal_error` | Bug on the server | Retry; report it if it persists |
-| 502 | `mail_send_failed` | The code or link email could not be sent | Try again in a minute |
-| 503 | `start_busy` | Too many sessions started service-wide this hour | Wait up to 60 minutes, then `POST /v2/start` |
+| 502 | `mail_send_failed` | The mail provider refused a code or link email | Try again in a minute |
+| 503 | `start_busy` | Too many sessions started service-wide this hour | Wait up to 60 minutes, then start a new session |
 | 503 | `mailer_busy` | Daily cap of code and link emails reached. Extra: `retry_after_hours` | Try again after that many hours |
 | 503 | `mailer_unavailable` | Server cannot send email (operator config) | Try later; operators set `RESEND_API_KEY` |
 | 503 | `rate_limit_unavailable` | Server cannot key rate limits (operator config) | Try later; operators set `RATE_KEY_SECRET` |
 | 503 | `demo_unavailable` | Demo sender misconfigured (operator config) | Skip the demo |
 | 503 | `address_unavailable` | Could not allocate an inbox address | Try again |
-| 504 | `timeout` | wait_for_code: nothing usable arrived in time. Extra: `waited_seconds`, `emails_received` | Call again; check the address used |
+
+Reserved for later releases and never returned today: `held`, `safety_unavailable` (Reader), `gone` (v1
+signup after cutover), `site_busy`, `sandbox_busy`, `for_required` (anonymous real-site inboxes).
 
 ---
 
 ## Rate limits and caps
 
-Limits a client will meet in normal use. A `429 rate_limited` says in `next_step` how long to wait (minutes
-for hourly windows, "tomorrow" for daily ones). There is no `Retry-After` header.
+Limits a client will meet in normal use. A `429 rate_limited` says in `next_step` how long to wait; from
+`POST /v2/start` it also has `retry_after_s`. There is no `Retry-After` header.
 
 **Agent**
 
 | What | Limit | Error |
 |---|---|---|
-| `POST /v2/start` | 3 an hour and 10 a day per /32 or /64; 30 a day per /24 or /48 | `429 rate_limited` |
+| `POST /v2/start` | 10 an hour and 20 a day per /32 or /64; 30 a day per /24 or /48 | `429 rate_limited` with `retry_after_s` |
 | `POST /v2/start`, service-wide | an hourly cap (200 by default) | `503 start_busy` |
-| Demo inboxes, service-wide | 1,000 a day by default; past that `demo` is `null`, the session still works | none |
 | `POST /v2/start/poll` | 120 a minute per session, counting only polls that answer at once | `429 rate_limited` |
+| Pending session | 72 hours; an approved one stays pollable 7 days after approval | `410 session_expired` |
 | `POST /v2/inboxes` | 60 an hour per token | `429 rate_limited` |
 | Live inboxes | 500 per owner; 3 per token on probation | `429 too_many_inboxes`, `403 probation_limit` |
-| `wait` on long polls | 60 seconds at most | clamped |
-| `POST /v2/demo/send` | once per session | `429 demo_already_sent` |
-| Unclaimed session | 72 hours; demo inbox 1 hour | `410`, then `401` |
+| `wait` on long polls | 50 seconds at most | clamped |
+| Demo inboxes (self-hosted only) | 1,000 a day by default, then `demo` is `null`; once per session for `/v2/demo/send`; inbox lives 1 hour | `429 demo_already_sent` |
 
-Reading endpoints (`wait_for_code`, `list_emails`, `GET /v2/inboxes`, `DELETE`) have no request limit of
-their own; use `wait` rather than tight loops.
+Reading endpoints (`GET /v2/me`, wait_for_code, list_emails, `GET /v2/inboxes`, `DELETE`) have no request
+limit of their own; use `wait` rather than tight loops.
 
 **Human and owner**
 
@@ -615,7 +676,7 @@ their own; use `wait` rather than tight loops.
 | Message size | 10 MB (demo inbox: 64 KB) |
 | Held messages | 2,000; then new mail is deferred (the sender retries later) |
 | Verified mail | 300 an hour; then deferred |
-| Unverified mail | 100 an hour deferred past that; an expiring inbox rejects it after holding 500 |
+| Unverified mail | deferred past 100 an hour; an expiring inbox rejects it after holding 500 |
 | Demo inbox | 3 messages in total, only from ShellMail's demo sender |
 
 Self-hosted servers may change the service-wide caps (`START_HOURLY_CAP`, `START_DEMO_DAILY_CAP`,
