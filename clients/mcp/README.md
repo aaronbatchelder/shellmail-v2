@@ -74,11 +74,16 @@ With no token, the first tool call starts setup (`POST /v2/start`):
    approve from the sign-in email ShellMail sends you.
 3. The agent calls `wait_for_approval` until you approve. It then tells you which account it joined
    (shown masked, like `a•••@example.com`).
-4. The server saves the agent token to `~/.config/shellmail/token`, readable only by you (folder `0700`,
+4. The MCP server saves the agent token to `~/.config/shellmail/token`, readable only by you (folder `0700`,
    file `0600`). Until approval, a pending session is kept next to it in `session.json`, also `0600`.
 
-Before approval the agent can already try a demo inbox: `send_demo_code`, then `wait_for_code`. That inbox
-only accepts ShellMail's own demo code, so it is useless for real signups.
+Approval keeps the same token: nothing new is issued. If the setup result included a demo inbox (only
+some servers offer one; the hosted service does not), the agent can try it before approval with
+`send_demo_code`, then `wait_for_code`. That inbox only accepts ShellMail's own demo code, so it is useless
+for real signups. Without one, `send_demo_code` just says there is no demo.
+
+If the setup session expires before the agent has checked it, the MCP server asks `GET /v2/me` whether
+the token was approved before forgetting anything.
 
 The token and the session secret are never put in a tool result, so they never enter the model's context.
 To start over, delete the `token` file. If the server refuses a saved token (because it was revoked, or
@@ -94,15 +99,15 @@ the setup was never approved and expired), the MCP server deletes the file and t
 | `list_emails` | You want to see what has already arrived, without waiting. | `GET /v2/inboxes/{id}/emails` |
 | `list_inboxes` | You need the id of an inbox you made earlier. | `GET /v2/inboxes` |
 | `delete_inbox` | The signup is done. | `DELETE /v2/inboxes/{id}` |
-| `wait_for_approval` | First run: after giving your human the approval link. | `POST /v2/start/poll` |
+| `wait_for_approval` | First run: after giving your human the approval link. With a token already set, reports whether it is approved. | `POST /v2/start/poll`, `GET /v2/me` |
 | `send_demo_code` | First run: to try the demo inbox before approval. | `POST /v2/demo/send` |
 
-Waits are capped at 50 seconds, because many MCP clients give up on a tool call after 60. When a wait ends
-with nothing, the agent just calls the tool again.
+Waits are capped at 50 seconds, by the server and the client, because many MCP clients give up on a tool
+call after 60. When `wait_for_code` ends with nothing, it answers `status: "waiting"` (not an error), and the
+agent calls it again.
 
 Errors come back exactly as the API sends them, `{error, message, next_step}`, so the agent always gets a
-next step. The client adds a `client_hint` field only where the API's next step is a REST call that an
-MCP agent cannot make itself, for example restarting setup.
+next step. The client never rewrites them.
 
 ## What the agent can and cannot see
 

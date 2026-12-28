@@ -55,11 +55,25 @@ describe("each tool", () => {
   });
 
   it("wait_for_code: long-polls with the default wait and from_domain", async () => {
-    const found = { email_id: "eml_1", code: "123456", link: null, sender_check: "passed: verified sender on github.com" };
+    const found = { status: "found", email_id: "eml_1", code: "123456", link: null, sender_check: "passed: verified sender on github.com" };
     const api = await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: found } });
     const r = await h!.call("wait_for_code", { inbox_id: IBX, from_domain: "github.com" });
     expect(r).toMatchObject({ isError: false, json: found });
     expect(api.calls[0].query).toEqual({ wait: "30", from_domain: "github.com" });
+  });
+
+  it("wait_for_code: \"waiting\" (nothing yet) is a normal result, not an error", async () => {
+    const waiting = { status: "waiting", code: null, link: null, waited_s: 50, emails_received: 0, next_step: "Nothing yet. Call wait_for_code again." };
+    const api = await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: waiting } });
+    expect(await h!.call("wait_for_code", { inbox_id: IBX, wait_seconds: 50 })).toMatchObject({ isError: false, json: waiting });
+    expect(api.calls[0].query).toEqual({ wait: "50" });
+  });
+
+  it("wait_for_code: refuses a wait above the server's 50 s cap without calling the API", async () => {
+    const api = await withToken({});
+    const r = await h!.client.callTool({ name: "wait_for_code", arguments: { inbox_id: IBX, wait_seconds: 60 } }).catch(() => ({ isError: true }));
+    expect(r.isError).toBe(true);
+    expect(api.calls).toHaveLength(0);
   });
 
   it("wait_for_code: passes ignored_other_domain through with its details", async () => {
@@ -124,16 +138,34 @@ describe("each tool", () => {
     expect(await h!.call("send_demo_code")).toMatchObject({ isError: false, json: body });
   });
 
+  it("send_demo_code: a server without demo inboxes is a normal no_demo result", async () => {
+    await withToken({ "POST /v2/demo/send": { status: 503, body: err("demo_unavailable") } });
+    expect(await h!.call("send_demo_code")).toMatchObject({ isError: false, json: { status: "no_demo", reason: "demo_unavailable" } });
+  });
+
+  it("send_demo_code: no live demo inbox (404) is a normal no_demo result", async () => {
+    await withToken({ "POST /v2/demo/send": { status: 404, body: err("not_found") } });
+    expect(await h!.call("send_demo_code")).toMatchObject({ isError: false, json: { status: "no_demo", reason: "not_found" } });
+  });
+
   it("send_demo_code: passes demo_already_sent through", async () => {
     await withToken({ "POST /v2/demo/send": { status: 429, body: err("demo_already_sent") } });
     expect(await h!.call("send_demo_code")).toMatchObject({ isError: true, json: err("demo_already_sent") });
   });
 
-  it("wait_for_approval: with a token already set, says so without calling the API", async () => {
-    const api = await withToken({});
+  it("wait_for_approval: with a token already set, asks GET /v2/me whether it is approved", async () => {
+    const me = { status: "approved", claimed: true, profile: "sandbox", owner: "a•••@example.com", probation_until: null, limits: { max_wait_s: 50 }, next_step: "Create an inbox." };
+    const api = await withToken({ "GET /v2/me": { status: 200, body: me } });
     const r = await h!.call("wait_for_approval");
-    expect(r).toMatchObject({ isError: false, json: { status: "ready" } });
-    expect(api.calls).toHaveLength(0);
+    expect(r).toMatchObject({ isError: false, json: me });
+    expect(api.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /v2/me"]);
+    expect(api.calls[0].headers.authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("wait_for_approval: an env token still waiting for approval is reported as such", async () => {
+    const me = { status: "waiting_for_approval", claimed: false, verify_url: "https://api.test/go/WXYZ-BCDF", next_step: "Ask your human to open it." };
+    await withToken({ "GET /v2/me": { status: 200, body: me } });
+    expect(await h!.call("wait_for_approval")).toMatchObject({ isError: false, json: me });
   });
 
   it("wait_for_approval: passes poll errors through", async () => {

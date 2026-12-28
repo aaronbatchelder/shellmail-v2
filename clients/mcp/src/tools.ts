@@ -7,7 +7,7 @@ import { ApiFailure, type Api, type Json } from "./api.js";
 import { approvalNeeded, type Auth } from "./auth.js";
 import type { Store } from "./store.js";
 
-// The MCP SDK's own clients give up on a request after 60 seconds by default, so a wait stays under that.
+// The server caps waits at 50 s too: the MCP SDK's own clients give up on a request after 60 s by default.
 export const MAX_WAIT_S = 50;
 const DEFAULT_WAIT_S = 30;
 
@@ -71,8 +71,8 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       description:
         "Wait for the verification code or sign-in link to arrive in an inbox, and return it. Use this right after giving a " +
         "site the inbox's address. It returns a code or link only from a verified sender (on the inbox's `for` site, if set). " +
-        "If it reports ignored emails, do not use them; call it again to keep waiting. On timeout, check the site used this " +
-        `address or ask it to resend, then call again. ${SAFETY}`,
+        "If it answers status \"waiting\", nothing has come yet: call it again. If it reports ignored emails, do not use " +
+        `them; call it again to keep waiting. ${SAFETY}`,
       inputSchema: {
         inbox_id: inboxId,
         wait_seconds: waitSeconds,
@@ -117,7 +117,7 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       title: "List emails in an inbox",
       description:
         "List the emails already in an inbox, newest first, without waiting. Use this to see what arrived, for example after " +
-        "wait_for_code timed out. Mail from an unverified or other-domain sender is left out, or with trusted_only false, " +
+        "wait_for_code keeps waiting. Mail from an unverified or other-domain sender is left out, or with trusted_only false, " +
         `listed with only the reason it was withheld. ${SAFETY}`,
       inputSchema: { inbox_id: inboxId, after, trusted_only: trustedOnly },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -159,7 +159,8 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       description:
         "Check whether your human has approved ShellMail, waiting up to wait_seconds. Use this after giving your human the " +
         "approval link from a first-run result, and call it again while it says pending. Once approved, tell your human " +
-        "which account you joined (approved_by). If ShellMail is not set up yet, this starts setup and returns the link.",
+        "which account you joined. If ShellMail is not set up yet, or ShellMail says to start a new session, this starts " +
+        "one and returns a new approval link.",
       inputSchema: { wait_seconds: waitSeconds },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
@@ -177,19 +178,31 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
     {
       title: "Send a demo code to the demo inbox",
       description:
-        "Try ShellMail before your human approves it: puts a code from ShellMail into the demo inbox from your first-run " +
-        "result, once per setup. Then call wait_for_code with the demo inbox_id. The demo inbox only receives this demo " +
-        "code, so never use it to sign up for a site.",
+        "Only if your first-run result included a demo_inbox: puts a test code from ShellMail into it, once per setup, so " +
+        "you can try wait_for_code before your human approves. Many servers offer no demo inbox; then this says so and " +
+        "you simply wait for approval. Never use a demo inbox to sign up for a site.",
       inputSchema: {},
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    () => run((token) => api.request("POST", "/v2/demo/send", { token })),
+    () =>
+      run(
+        async (token) => {
+          try {
+            return await api.request("POST", "/v2/demo/send", { token });
+          } catch (e) {
+            // No demo here (none issued, expired, or the server has none): not a failure of the agent's.
+            if (e instanceof ApiFailure && (e.body.error === "demo_unavailable" || e.body.error === "not_found")) return noDemo(String(e.body.error));
+            throw e;
+          }
+        },
+        { withoutDemo: () => noDemo("no_demo_inbox") },
+      ),
   );
 }
 
 // Runs one API call with the right token, and turns the outcome into a tool result.
 function runner({ auth, store }: { auth: Auth; store: Store }) {
-  return async (call: (token: string) => Promise<Json>, opts: { onStart?: boolean } = {}): Promise<CallToolResult> => {
+  return async (call: (token: string) => Promise<Json>, opts: { onStart?: boolean; withoutDemo?: () => Json } = {}): Promise<CallToolResult> => {
     try {
       const cred = await auth.current();
       if (cred.kind === "ready") {
@@ -200,10 +213,6 @@ function runner({ auth, store }: { auth: Auth; store: Store }) {
           // A stored token that the server refuses is dead (revoked, or an unapproved session that expired).
           if (e instanceof ApiFailure && e.status === 401 && cred.source === "file") {
             await store.clearToken();
-            return fail(new ApiFailure(401, {
-              ...e.body,
-              client_hint: "The saved ShellMail token no longer works, so it was removed. If your human wants ShellMail again, call wait_for_approval for a new approval link.",
-            }));
           }
           throw e;
         }
@@ -211,6 +220,7 @@ function runner({ auth, store }: { auth: Auth; store: Store }) {
       const { session, justStarted } = cred;
       if (justStarted && opts.onStart) return ok(approvalNeeded(session));
       if (!session.demo) {
+        if (opts.withoutDemo) return ok(opts.withoutDemo());
         return fail(new ApiFailure(403, {
           error: "approval_pending",
           message: "Your human has not approved ShellMail yet, so no inbox is available.",
@@ -225,6 +235,15 @@ function runner({ auth, store }: { auth: Auth; store: Store }) {
     } catch (e) {
       return fail(e);
     }
+  };
+}
+
+function noDemo(reason: string): Json {
+  return {
+    status: "no_demo",
+    reason,
+    message: "There is no demo inbox to send to, so there is nothing to try before approval.",
+    next_step: "Make sure your human has the approval link, then call wait_for_approval. After approval, use create_inbox for real signups.",
   };
 }
 

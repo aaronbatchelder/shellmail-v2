@@ -11,8 +11,6 @@ export type Credential =
   | { kind: "ready"; token: string; source: "env" | "file"; notice?: string }
   | { kind: "pending"; session: PendingSession; justStarted: boolean };
 
-const RESTART_HINT = "Call wait_for_approval to start over with a new approval link, if your human wants to.";
-
 export class Auth {
   private starting: Promise<PendingSession> | null = null;
 
@@ -42,12 +40,14 @@ export class Auth {
   // wait_for_approval: long-polls the session for up to waitS seconds.
   async waitForApproval(waitS: number): Promise<Json> {
     const ready = await this.readyToken();
+    // A token we already hold: the server says whether it is approved (GET /v2/me), no session secret needed.
     if (ready) {
-      return {
-        status: "ready",
-        message: ready.source === "env" ? "ShellMail is set up (token from SHELLMAIL_TOKEN)." : "ShellMail is set up and approved.",
-        next_step: "Call create_inbox when a site asks for an email address.",
-      };
+      try {
+        return await this.api.request("GET", "/v2/me", { token: ready.token });
+      } catch (e) {
+        if (e instanceof ApiFailure && e.status === 401 && ready.source === "file") await this.store.clearToken();
+        throw e;
+      }
     }
     const existing = await this.liveSession();
     if (!existing) return approvalNeeded(await this.start());
@@ -108,12 +108,32 @@ export class Auth {
     try {
       return await this.api.request("POST", "/v2/start/poll", { body: { session_secret: session.session_secret, wait: waitS }, waitS });
     } catch (e) {
-      if (e instanceof ApiFailure && isSessionGone(e)) {
-        // Denied or expired: forget it, so the next call can start over. The API's error is passed on as is.
+      if (!(e instanceof ApiFailure && isSessionGone(e))) throw e;
+      // Denied is final: the server revoked the token. Forget the session; the next call can start over.
+      if (e.body.error === "session_denied") {
         await this.store.clearSession();
-        throw new ApiFailure(e.status, { ...e.body, client_hint: RESTART_HINT });
+        throw e;
       }
+      // A session that has expired may still have been approved (approved sessions are polled for 7 days, and
+      // the token is approved in place), so ask the server about the token before forgetting anything.
+      const state = await this.tokenState(session);
+      if (state.kind === "approved") return { status: "approved", agent_token: session.demo!.agent_token, approved_by: state.owner };
+      if (state.kind === "unknown") throw e;
+      // Expired and never approved: forget it, so the next call can start over. The API's error goes on as is.
+      await this.store.clearSession();
       throw e;
+    }
+  }
+
+  // What GET /v2/me says about the session's token, if it has one. "unknown": we could not find out.
+  private async tokenState(session: PendingSession): Promise<{ kind: "approved"; owner: string | null } | { kind: "not_approved" } | { kind: "unknown" }> {
+    if (!session.demo) return { kind: "not_approved" };
+    try {
+      const me = await this.api.request("GET", "/v2/me", { token: session.demo.agent_token });
+      if (me.status === "approved") return { kind: "approved", owner: typeof me.owner === "string" ? me.owner : null };
+      return { kind: "not_approved" };
+    } catch (e) {
+      return e instanceof ApiFailure && e.status === 401 ? { kind: "not_approved" } : { kind: "unknown" };
     }
   }
 

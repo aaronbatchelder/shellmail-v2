@@ -137,19 +137,87 @@ describe("first run with no token", () => {
   });
 
   it("a denied session is forgotten, its error passed through, and the next call starts over", async () => {
-    const denied = { error: "session_denied", message: "The human denied this session.", next_step: "POST /v2/start again." };
+    const denied = { error: "session_denied", message: "The human denied this session.", next_step: "Start a new session (POST /v2/start)." };
     const api = fakeApi({ "POST /v2/start": START_REPLY, "POST /v2/start/poll": { status: 410, body: denied } });
     h = await connect(api.fetch);
     await h.call("create_inbox");
     const r = await h.call("wait_for_approval");
     expect(r.isError).toBe(true);
-    expect(r.json).toMatchObject(denied);
-    expect(String(r.json.client_hint)).toContain("wait_for_approval");
+    expect(r.json).toEqual(denied);
+    // Denied is final: the token is not looked up.
+    expect(api.count("GET /v2/me")).toBe(0);
     expect(await exists(join(h.configDir, "session.json"))).toBe(false);
 
     const again = await h.call("wait_for_approval");
     expect(again.json.status).toBe("approval_needed");
     expect(api.count("POST /v2/start")).toBe(2);
+  });
+
+  describe("an expired session asks GET /v2/me before forgetting anything", () => {
+    const expired = { error: "session_expired", message: "This session has expired, or does not exist.", next_step: "Start a new session (POST /v2/start)." };
+
+    it("keeps the token when the server says it was approved", async () => {
+      const api = fakeApi({
+        "POST /v2/start": START_REPLY,
+        "POST /v2/start/poll": { status: 410, body: expired },
+        "GET /v2/me": { status: 200, body: { status: "approved", claimed: true, profile: "sandbox", owner: "a•••@example.com" } },
+      });
+      h = await connect(api.fetch);
+      await h.call("create_inbox");
+      const r = await h.call("wait_for_approval");
+      expect(r.isError).toBe(false);
+      expect(r.json).toMatchObject({ status: "approved", approved_by: "a•••@example.com" });
+      expect(api.calls.find((c) => c.path === "/v2/me")!.headers.authorization).toBe("Bearer sma_demotoken");
+      expect((await readFile(join(h.configDir, "token"), "utf8")).trim()).toBe("sma_demotoken");
+      expect(await exists(join(h.configDir, "session.json"))).toBe(false);
+    });
+
+    it("forgets the session when the token is dead", async () => {
+      const api = fakeApi({
+        "POST /v2/start": START_REPLY,
+        "POST /v2/start/poll": { status: 410, body: expired },
+        "GET /v2/me": { status: 401, body: { error: "unauthorized", message: "m", next_step: "n" } },
+      });
+      h = await connect(api.fetch);
+      await h.call("create_inbox");
+      const r = await h.call("wait_for_approval");
+      expect(r).toMatchObject({ isError: true, json: expired });
+      expect(await exists(join(h.configDir, "session.json"))).toBe(false);
+      expect(await exists(join(h.configDir, "token"))).toBe(false);
+    });
+
+    it("keeps everything when the server cannot be asked", async () => {
+      const api = fakeApi({
+        "POST /v2/start": START_REPLY,
+        "POST /v2/start/poll": { status: 410, body: expired },
+        "GET /v2/me": { status: 503, body: { error: "internal_error", message: "m", next_step: "n" } },
+      });
+      h = await connect(api.fetch);
+      await h.call("create_inbox");
+      const r = await h.call("wait_for_approval");
+      expect(r).toMatchObject({ isError: true, json: expired });
+      expect(await exists(join(h.configDir, "session.json"))).toBe(true);
+    });
+
+    it("without a demo token there is nothing to ask, so the session is forgotten", async () => {
+      const api = fakeApi({ "POST /v2/start": { status: 201, body: { ...START_REPLY.body, demo: null } }, "POST /v2/start/poll": { status: 410, body: expired } });
+      h = await connect(api.fetch);
+      await h.call("create_inbox");
+      expect(await h.call("wait_for_approval")).toMatchObject({ isError: true, json: expired });
+      expect(api.count("GET /v2/me")).toBe(0);
+      expect(await exists(join(h.configDir, "session.json"))).toBe(false);
+    });
+  });
+
+  it("send_demo_code without a demo inbox says so, as a normal result, without calling the API", async () => {
+    const api = fakeApi({ "POST /v2/start": { status: 201, body: { ...START_REPLY.body, demo: null } }, "POST /v2/start/poll": PENDING_REPLY });
+    h = await connect(api.fetch);
+    await h.call("create_inbox");
+    const r = await h.call("send_demo_code");
+    expect(r.isError).toBe(false);
+    expect(r.json).toMatchObject({ status: "no_demo" });
+    expect(String(r.json.next_step)).toContain("wait_for_approval");
+    expect(api.count("POST /v2/demo/send")).toBe(0);
   });
 
   it("passes start errors through unchanged", async () => {
@@ -208,7 +276,7 @@ describe("token sources", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("removes a stored token the server refuses, and says how to start over", async () => {
+  it("removes a stored token the server refuses, passing the error on unchanged", async () => {
     const root = await mkdtemp(join(tmpdir(), "shellmail-mcp-dead-"));
     const configDir = join(root, "shellmail");
     await mkdir(configDir);
@@ -218,8 +286,7 @@ describe("token sources", () => {
     h = await connect(api.fetch, { configDir });
     const r = await h.call("list_inboxes");
     expect(r.isError).toBe(true);
-    expect(r.json).toMatchObject(unauthorized);
-    expect(String(r.json.client_hint)).toContain("wait_for_approval");
+    expect(r.json).toEqual(unauthorized);
     expect(await exists(join(configDir, "token"))).toBe(false);
     await rm(root, { recursive: true, force: true });
   });
