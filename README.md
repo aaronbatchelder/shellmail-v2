@@ -148,9 +148,10 @@ Settings, limits and caveats are in the [deploy notes](docs/deploy.md) and the
 - [x] No-signup first run: approve your agent with one link
 - [x] MCP server
 - [ ] Publish the MCP server to npm and the MCP Registry
-- [ ] Receiving on your own domain
 - [ ] **Reader**: let an agent read mail safely, through a quarantined reader
-- [ ] **Safe sending**: approved recipients only, with your OK for anyone new
+- [ ] **Safe sending with rules you set once**: mail clearly marked as from an agent, recipient rules and caps
+- [ ] Receiving on your own domain
+- [ ] Agent identity signatures
 
 ## Development
 
