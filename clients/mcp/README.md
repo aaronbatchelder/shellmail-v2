@@ -1,0 +1,142 @@
+# ShellMail MCP server
+
+Disposable email inboxes for your agent, over MCP. The agent gets verification codes and links from
+verified senders. It never gets an email body, and it cannot send email.
+
+This is a local stdio server (`@shellmail/mcp`). It is not published to npm yet, so for now you build it
+from this repository.
+
+## Install
+
+```sh
+cd clients/mcp
+npm ci
+npm run build
+```
+
+The server is then `node <repo>/clients/mcp/dist/index.js`. In the snippets below, replace
+`/path/to/shellmail-v2` with the path to your copy of the repository.
+
+### Claude Code
+
+```sh
+claude mcp add shellmail --scope user -- node /path/to/shellmail-v2/clients/mcp/dist/index.js
+```
+
+### Claude Desktop
+
+In `claude_desktop_config.json` (Settings, Developer, Edit Config):
+
+```json
+{
+  "mcpServers": {
+    "shellmail": {
+      "command": "node",
+      "args": ["/path/to/shellmail-v2/clients/mcp/dist/index.js"]
+    }
+  }
+}
+```
+
+### Cursor
+
+In `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project):
+
+```json
+{
+  "mcpServers": {
+    "shellmail": {
+      "command": "node",
+      "args": ["/path/to/shellmail-v2/clients/mcp/dist/index.js"]
+    }
+  }
+}
+```
+
+To point at your own server or use a token you already have, add an `env` block to any of these,
+for example `"env": { "SHELLMAIL_API_URL": "https://mail.example.com" }`. With Claude Code, use
+`claude mcp add shellmail -e SHELLMAIL_API_URL=https://mail.example.com -- node ...`.
+
+## Settings
+
+| Variable | Default | What it does |
+|---|---|---|
+| `SHELLMAIL_API_URL` | `https://api.shellmail.ai` (placeholder) | The ShellMail server. Set it to your own Worker's URL if you self-host. |
+| `SHELLMAIL_TOKEN` | none | An agent token (`sma_...`). When set, it is always used, and the first-run flow below never runs. |
+| `SHELLMAIL_CONFIG_DIR` | `$XDG_CONFIG_HOME/shellmail`, else `~/.config/shellmail` | Where the stored token lives. |
+
+## First run: no signup
+
+With no token, the first tool call starts setup (`POST /v2/start`):
+
+1. The tool result gives the agent an approval link and a short code, and tells it to pass both to you.
+2. You open the link, check the code matches, type your own email (the agent cannot fill it in), and
+   approve from the sign-in email ShellMail sends you.
+3. The agent calls `wait_for_approval` until you approve. It then tells you which account it joined
+   (shown masked, like `a•••@example.com`).
+4. The MCP server saves the agent token to `~/.config/shellmail/token`, readable only by you (folder `0700`,
+   file `0600`). Until approval, a pending session is kept next to it in `session.json`, also `0600`.
+
+Approval keeps the same token: nothing new is issued. If the setup result included a demo inbox (only
+some servers offer one; the hosted service does not), the agent can try it before approval with
+`send_demo_code`, then `wait_for_code`. That inbox only accepts ShellMail's own demo code, so it is useless
+for real signups. Without one, `send_demo_code` just says there is no demo.
+
+If the setup session expires before the agent has checked it, the MCP server asks `GET /v2/me` whether
+the token was approved before forgetting anything.
+
+The token and the session secret are never put in a tool result, so they never enter the model's context.
+To start over, delete the `token` file. If the server refuses a saved token (because it was revoked, or
+the setup was never approved and expired), the MCP server deletes the file and the agent is told how to start again.
+
+## Tools
+
+| Tool | Use it when | Calls |
+|---|---|---|
+| `create_inbox` | A site asks for an email address. Set `for` to the site's domain. | `POST /v2/inboxes` |
+| `wait_for_code` | You just gave a site the address and need its code or link. | `GET /v2/inboxes/{id}/code?wait=` |
+| `wait_for_email` | You expect an email that may have no code, or want to watch for more. | `GET /v2/inboxes/{id}/emails?wait=` |
+| `list_emails` | You want to see what has already arrived, without waiting. | `GET /v2/inboxes/{id}/emails` |
+| `list_inboxes` | You need the id of an inbox you made earlier. | `GET /v2/inboxes` |
+| `delete_inbox` | The signup is done. | `DELETE /v2/inboxes/{id}` |
+| `wait_for_approval` | First run: after giving your human the approval link. With a token already set, reports whether it is approved. | `POST /v2/start/poll`, `GET /v2/me` |
+| `send_demo_code` | First run: to try the demo inbox before approval. | `POST /v2/demo/send` |
+
+Waits are capped at 50 seconds, by the server and the client, because many MCP clients give up on a tool
+call after 60. When `wait_for_code` ends with nothing, it answers `status: "waiting"` (not an error), and the
+agent calls it again.
+
+Errors come back exactly as the API sends them, `{error, message, next_step}`, so the agent always gets a
+next step. The client never rewrites them.
+
+## What the agent can and cannot see
+
+The server enforces all of this. The MCP server only passes on what the API returns.
+
+**It can see:**
+- Inbox addresses, ids, the site each inbox is for, and when they expire.
+- For mail from a verified sender (on the inbox's site, if it has one): the code or link, the sender's
+  address and domain, the subject, and safety flags.
+- For any other mail: that it arrived, the sender's site, and why it was withheld. Never what it says.
+
+**It cannot:**
+- Read an email body. A Sandbox token has no route that returns one.
+- Send email, change its own permissions, or see your owner key.
+- See your email address. After approval it gets only the masked form, so it can tell you which account it joined.
+
+## What is sent to ShellMail
+
+Every request carries `ShellMail-Client: mcp/<version>`, so the service can count installs, first inboxes
+and first codes by channel. Its counters keep only the channel name, `mcp`; the setup record also keeps
+`mcp/<version>`, which your approval page shows so you can see which client asked. Nothing about you or
+your machine is sent: no name, email, hostname or path.
+
+## Development
+
+```sh
+npm test          # Vitest, against a mocked fetch
+npm run typecheck
+npm run build
+```
+
+Licensed under Apache 2.0.
