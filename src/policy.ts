@@ -42,6 +42,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "GET /v2/inboxes/:id/code": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   "GET /v2/inboxes/:id/emails": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   "POST /v2/demo/send": { auth: "agent", minProfile: "sandbox", unclaimed: true },
+  // An unclaimed token sees only that it waits for approval, and the link (src/api/me.ts).
+  "GET /v2/me": { auth: "agent", minProfile: "sandbox", unclaimed: true },
 };
 
 export type Principal =

@@ -7,6 +7,7 @@ import { createOwner, recoverOwner, verifyOwner } from "./owners";
 import { decideLink, decideNotice, sendLink, showLink, showNotice, showStart } from "./go";
 import { pollSession, sendDemo, startSession } from "./start";
 import { receiveTelemetry } from "./telemetry";
+import { whoAmI } from "./me";
 
 export const app = createApp();
 
@@ -37,3 +38,4 @@ register(app, "GET /v2/inboxes/:id/code", withCodeMetrics(waitForCode));
 register(app, "GET /v2/inboxes/:id/emails", listEmails);
 register(app, "GET /v2/emails/:id/raw", rawEmail);
 register(app, "POST /v2/demo/send", sendDemo);
+register(app, "GET /v2/me", whoAmI);

@@ -79,6 +79,8 @@ const MATRIX: Record<string, Row> = {
   "GET /v2/inboxes/:id/emails": agentRoute(OK, GONE, GONE),
   // A verified owner's token has no demo inbox; the unclaimed one sends to its own.
   "POST /v2/demo/send": agentRoute(GONE, GONE, [202]),
+  // An unapproved token may ask whether it is approved yet.
+  "GET /v2/me": agentRoute(OK, OK, OK),
 };
 
 const BODIES: Record<string, unknown> = {

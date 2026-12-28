@@ -51,6 +51,7 @@ export async function loadInbox(c: Context<AppEnv>, id: string, opts: { allowExp
 }
 
 export const MAX_ACTIVE_INBOXES_PER_OWNER = 500;
+export const INBOXES_PER_HOUR = 60; // per token
 const ADDRESS_ATTEMPTS = 4; // the first draw and three retries
 
 const view = (i: InboxRow) => ({ inbox_id: i.id, address: i.address, for_domain: i.for_domain, expires_at: i.expires_at, created_at: i.created_at });
@@ -69,7 +70,7 @@ function parseSite(value: unknown): string {
 
 // An agent added to an existing account by a sign-in link (src/api/go.ts) holds at most this many live
 // inboxes until its owner confirms it from the notice, or for 24 hours.
-const PROBATION_INBOXES = 3;
+export const PROBATION_INBOXES = 3;
 
 // Inserts the inbox under a fresh random address. The caps (the owner's, and a probated token's) are checked
 // in the same statement as the insert, so parallel requests cannot all slip under them.
@@ -147,7 +148,7 @@ export async function createInbox(c: Context<AppEnv>) {
     expiresAt = isoIn(ttlMs);
   }
 
-  await checkRate(c.env.DB, `inbox:${p.tokenId}`, 60, HOUR);
+  await checkRate(c.env.DB, `inbox:${p.tokenId}`, INBOXES_PER_HOUR, HOUR);
   const row = await insertInbox(c, p.tokenId, {
     id: newId("ibx"),
     owner_id: p.ownerId,

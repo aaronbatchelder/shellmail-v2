@@ -28,14 +28,20 @@ export function createApp(): Hono<AppEnv> {
   return app;
 }
 
+// The link a token's human should open to approve it, if its session is still pending; else null.
+export async function pendingVerifyUrl(c: Context<AppEnv>, tokenId: string): Promise<string | null> {
+  const code = await c.env.DB
+    .prepare("SELECT user_code FROM start_sessions WHERE token_id = ? AND status = 'pending' AND expires_at > ?")
+    .bind(tokenId, nowIso())
+    .first<string>("user_code");
+  return code ? `${new URL(c.req.url).origin}/go/${formatUserCode(code)}` : null;
+}
+
 // An unclaimed token is told which link its human should open, if its session is still pending.
 async function withVerifyUrl(c: Context<AppEnv>, p: Principal, refusal: unknown): Promise<unknown> {
   if (!(refusal instanceof ApiError && refusal.code === "claim_required" && p.kind === "agent")) return refusal;
-  const code = await c.env.DB
-    .prepare("SELECT user_code FROM start_sessions WHERE token_id = ? AND status = 'pending' AND expires_at > ?")
-    .bind(p.tokenId, nowIso())
-    .first<string>("user_code");
-  return code ? claimRequired(`${new URL(c.req.url).origin}/go/${formatUserCode(code)}`) : refusal;
+  const url = await pendingVerifyUrl(c, p.tokenId);
+  return url ? claimRequired(url) : refusal;
 }
 
 const guards = new WeakSet<Function>();
