@@ -572,7 +572,7 @@ to the owner. `410 body_discarded` if the body was not kept (the `discard_bodies
 |---|---|
 | `GET /health` | `200 {"ok": true}` |
 | `GET` / `POST /go/...` | The HTML approval pages for humans. Not an API; agents should not call them |
-| `POST /v2/telemetry` | Receives opt-in weekly counts from self-hosted servers (see the README). Only on servers that enable it |
+| `POST /v2/telemetry` | Receives opt-in weekly counts from self-hosted servers (see [Privacy and telemetry](privacy.md)). Only on servers that enable it |
 
 ---
 
