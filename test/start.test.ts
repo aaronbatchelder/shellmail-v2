@@ -98,25 +98,41 @@ describe("POST /v2/start", () => {
 });
 
 describe("POST /v2/start limits", () => {
-  it("allows 3 an hour per /64, then 429; the next /64 is a new bucket", async () => {
-    for (let i = 1; i <= 3; i++) expect((await start({}, { ip: `2001:db8:1:1::${i}` })).status).toBe(201);
+  // Testers share an office or home network: a few restarts must not lock them out for the hour.
+  it("allows 10 an hour per /64, then 429 saying when to retry; the next /64 is a new bucket", async () => {
+    for (let i = 1; i <= 10; i++) expect((await start({}, { ip: `2001:db8:1:1::${i}` })).status, String(i)).toBe(201);
     const r = await start({}, { ip: "2001:db8:1:1::ffff" });
     expect([r.status, r.json.error]).toEqual([429, "rate_limited"]);
+    // The oldest of the ten leaves the window in just under an hour.
+    expect(r.json.retry_after_s).toBeGreaterThan(3500);
+    expect(r.json.retry_after_s).toBeLessThanOrEqual(3600);
+    expect(r.json.next_step).toMatch(/^Wait 60 minutes \(until \d{2}:\d{2} UTC\), then start a new session \(POST \/v2\/start\)\./);
     expect((await start({}, { ip: "2001:db8:1:2::1" })).status).toBe(201);
   });
 
-  it("allows 10 a day per narrow bucket", async () => {
+  it("names the minutes left when the hour is nearly over", async () => {
+    const ip = "198.51.100.8";
+    for (let i = 0; i < 10; i++) await start({}, { ip });
+    // As if the first of them was 50 minutes ago.
+    await env.DB.prepare("UPDATE rate_events SET ts = ? WHERE rowid = (SELECT MIN(rowid) FROM rate_events WHERE key LIKE 'start-ip:%')")
+      .bind(new Date(Date.now() - 50 * 60_000).toISOString()).run();
+    const r = await start({}, { ip });
+    expect(r.json.next_step).toMatch(/^Wait 10 minutes/);
+    expect(r.json.retry_after_s).toBeLessThanOrEqual(600);
+  });
+
+  it("allows 20 a day per narrow bucket, then says to wait for the day's window", async () => {
     const ip = "198.51.100.7";
     const earlier = new Date(Date.now() - 2 * HOUR).toISOString();
-    for (let i = 0; i < 3; i++) expect((await start({}, { ip })).status).toBe(201);
-    // Seven more, as if from earlier hours.
+    for (let i = 0; i < 10; i++) expect((await start({}, { ip })).status).toBe(201);
+    // Ten more, as if from earlier hours.
     await env.DB.prepare("UPDATE rate_events SET ts = ? WHERE key LIKE 'start-ip:%'").bind(earlier).run();
-    for (let i = 0; i < 3; i++) expect((await start({}, { ip })).status).toBe(201);
+    for (let i = 0; i < 10; i++) expect((await start({}, { ip })).status).toBe(201);
     await env.DB.prepare("UPDATE rate_events SET ts = ? WHERE key LIKE 'start-ip:%'").bind(earlier).run();
-    for (let i = 0; i < 3; i++) expect((await start({}, { ip })).status).toBe(201);
-    await env.DB.prepare("UPDATE rate_events SET ts = ? WHERE key LIKE 'start-ip:%'").bind(earlier).run();
-    expect((await start({}, { ip })).status).toBe(201);
-    expect((await start({}, { ip })).status).toBe(429);
+    const r = await start({}, { ip });
+    expect(r.status).toBe(429);
+    expect(r.json.next_step).toMatch(/^Wait \d+ hours? \(until \d{2}:\d{2} UTC\)/);
+    expect(r.json.retry_after_s).toBeGreaterThan(3600);
   });
 
   it("allows 30 a day per /48: the 31st from a fresh /64 is refused", async () => {
@@ -158,7 +174,7 @@ describe("POST /v2/start/poll", () => {
     for (let i = 0; i < 2; i++) {
       const r = await poll(s.session_secret);
       expect([r.status, r.json.error]).toEqual([410, "session_expired"]);
-      expect(r.json.next_step).toBe("POST /v2/start again.");
+      expect(r.json.next_step).toBe("Start a new session (POST /v2/start).");
     }
     expect(await env.DB.prepare("SELECT status FROM start_sessions").first<string>("status")).toBe("expired");
     expect(m.of("start_funnel").filter(([step]) => step === "expired_unapproved")).toHaveLength(1);
@@ -187,6 +203,22 @@ describe("POST /v2/start/poll", () => {
       const r = await call("POST", "/v2/start/poll", { body: { session_secret: s.session_secret, wait: 10 } });
       expect(r.json.status).toBe("pending");
       expect(now).toBe(10_000);
+    } finally {
+      Object.assign(clock, real);
+    }
+  });
+
+  it("caps a long-poll at 50 seconds, under the 60 s many MCP clients allow a call", async () => {
+    const { clock } = await import("../src/lib/http");
+    const real = { ...clock };
+    let now = 0;
+    clock.now = () => now;
+    clock.sleep = async (ms) => { now += ms; };
+    try {
+      const s = (await start()).json;
+      const r = await call("POST", "/v2/start/poll", { body: { session_secret: s.session_secret, wait: 60 } });
+      expect(r.json.status).toBe("pending");
+      expect(now).toBe(50_000);
     } finally {
       Object.assign(clock, real);
     }

@@ -8,7 +8,7 @@ import { newId, newSecret, randomCode6, randomString, sha256Hex } from "../lib/c
 import { domainOf } from "../lib/domains";
 import { ApiError } from "../lib/errors";
 import { clampWait, clock, readBody } from "../lib/http";
-import { DAY, HOUR, checkRate, takeRate } from "../lib/ratelimit";
+import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
 import { ipBuckets, rateKeySecret } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
 import type { Env } from "../env";
@@ -17,6 +17,7 @@ import {
   DEMO_INBOX_TTL_MS,
   SESSION_SECRET,
   SESSION_TTL_MS,
+  APPROVED_SESSION_KEEP_MS,
   UNCLAIMED_SETTINGS,
   agentTokenFor,
   cleanClient,
@@ -31,8 +32,9 @@ import {
 import { writeDemoMessage } from "../inbound/handler";
 import { agentOf } from "./inboxes";
 
-const START_PER_HOUR = 3;
-const START_PER_DAY = 10;
+// Per network: testers on one office or home network share a narrow bucket, so a few restarts must fit.
+const START_PER_HOUR = 10;
+const START_PER_DAY = 20;
 const START_WIDE_PER_DAY = 30;
 const DEFAULT_DEMO_DAILY_CAP = 1000;
 const POLLS_PER_MINUTE = 120;
@@ -51,6 +53,24 @@ function startHourlyCap(env: Env): number {
 function demoCap(env: Env): number {
   const n = Number(env.START_DEMO_DAILY_CAP?.trim() || NaN);
   return Number.isInteger(n) && n >= 0 ? n : DEFAULT_DEMO_DAILY_CAP;
+}
+
+// Like checkRate, but the refusal says when this network may start again: retry_after_s, and the wait in words.
+async function startRate(db: D1Database, key: string, limit: number, windowMs: number): Promise<void> {
+  if (await takeRate(db, key, limit, windowMs)) return;
+  const now = Date.now();
+  const at = (await rateFreesAt(db, key, windowMs, limit)) ?? now + windowMs;
+  const seconds = Math.max(1, Math.ceil((at - now) / 1000));
+  const minutes = Math.ceil(seconds / 60);
+  const wait = minutes < 120 ? `${minutes} minute${minutes === 1 ? "" : "s"}` : `${Math.ceil(minutes / 60)} hours`;
+  const until = new Date(at).toISOString().slice(11, 16);
+  throw new ApiError(
+    429,
+    "rate_limited",
+    `Too many sessions were started from this network (at most ${limit} ${windowMs >= DAY ? "a day" : "an hour"}).`,
+    `Wait ${wait} (until ${until} UTC), then start a new session (POST /v2/start). If you already have a session or token, keep using it instead.`,
+    { retry_after_s: seconds },
+  );
 }
 
 const origin = (c: Context<AppEnv>) => new URL(c.req.url).origin;
@@ -73,12 +93,12 @@ export async function startSession(c: Context<AppEnv>) {
 
   const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
   const { narrow, wide } = await ipBuckets(ip, rateKeySecret(c.env));
-  await checkRate(c.env.DB, `start-ip:${narrow}`, START_PER_HOUR, HOUR);
-  await checkRate(c.env.DB, `start-ip-day:${narrow}`, START_PER_DAY, DAY);
-  await checkRate(c.env.DB, `start-net-day:${wide}`, START_WIDE_PER_DAY, DAY);
+  await startRate(c.env.DB, `start-ip:${narrow}`, START_PER_HOUR, HOUR);
+  await startRate(c.env.DB, `start-ip-day:${narrow}`, START_PER_DAY, DAY);
+  await startRate(c.env.DB, `start-net-day:${wide}`, START_WIDE_PER_DAY, DAY);
   // Across all callers: each session writes an owner, a token and a session row, so the whole service is capped.
   if (!(await takeRate(c.env.DB, "start-global", startHourlyCap(c.env), HOUR))) {
-    throw new ApiError(503, "start_busy", "Too many agents are starting right now.", "Wait up to 60 minutes and POST /v2/start again.");
+    throw new ApiError(503, "start_busy", "Too many agents are starting right now.", "Wait up to 60 minutes, then start a new session (POST /v2/start).");
   }
 
   const domain = tryDomain(c.env);
@@ -146,8 +166,11 @@ export async function startSession(c: Context<AppEnv>) {
       demo: demo ? { agent_token: token, inbox_id: inboxId, address, expires_at: demoExpiresAt } : null,
       message:
         "Ask your human to open verify_url and approve, and show them user_code: the page asks them to check it. " +
-        "Once approved, POST /v2/start/poll returns approved_by (masked): tell your human which account you joined. " +
-        (demo ? "Until then, only the demo inbox works: POST /v2/demo/send, then wait_for_code on it." : "Until then, poll for your agent token."),
+        "Then wait for approval by polling with session_secret (POST /v2/start/poll); it returns approved_by (masked): tell your human which account you joined. " +
+        (demo
+          ? "Until then, only the demo inbox works: send yourself a demo code (POST /v2/demo/send), then call wait_for_code on it. " +
+            "demo.agent_token is your token: once approved it works everywhere, and no new token is issued."
+          : "The poll returns your agent token once approved."),
     },
     201,
   );
@@ -160,6 +183,8 @@ interface SessionRow {
   user_code: string;
   client: string | null;
   email: string | null;
+  approved_at?: string | null;
+  token_revoked?: number | null;
 }
 
 const sessionGone = (code: "session_expired" | "session_denied") =>
@@ -167,8 +192,13 @@ const sessionGone = (code: "session_expired" | "session_denied") =>
     410,
     code,
     code === "session_expired" ? "This session has expired, or does not exist." : "The human denied this session.",
-    "POST /v2/start again.",
+    code === "session_expired"
+      ? "Start a new session (POST /v2/start)."
+      : "This session's token no longer works. Ask your human before trying again; to retry, start a new session (POST /v2/start).",
   );
+
+const tokenRevoked = () =>
+  new ApiError(410, "token_revoked", "Your human revoked this agent's token after approving it.", "Ask your human before trying again; to retry, start a new session (POST /v2/start).");
 
 // Marks a pending session past its expiry as expired. Only the request that changes it counts it.
 export async function expireSession(env: Env, s: SessionRow): Promise<void> {
@@ -180,10 +210,12 @@ export async function pollSession(c: Context<AppEnv>) {
   const body = await readBody(c);
   const secret = typeof body.session_secret === "string" ? body.session_secret : "";
   if (!SESSION_SECRET.test(secret)) {
-    throw new ApiError(400, "invalid_session_secret", "`session_secret` must be the value POST /v2/start returned.", "Send {\"session_secret\": \"sms_...\"}.");
+    throw new ApiError(400, "invalid_session_secret", "`session_secret` must be the value POST /v2/start returned.", "Send the session_secret your session start returned, as {\"session_secret\": \"sms_...\"}.");
   }
   const waitS = clampWait(typeof body.wait === "number" || typeof body.wait === "string" ? String(body.wait) : undefined, 0);
-  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client, email FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
+  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client, email, approved_at, " +
+      "(SELECT revoked_at IS NOT NULL FROM tokens WHERE tokens.id = start_sessions.token_id) AS token_revoked " +
+      "FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
   let s = await lookup.first<SessionRow>();
   if (!s) throw sessionGone("session_expired");
   // Only polls that answer at once are counted: a pending long-poll holds its request for at least one poll
@@ -194,6 +226,9 @@ export async function pollSession(c: Context<AppEnv>) {
   const deadline = started + waitS * 1000;
   for (;;) {
     if (s.status === "approved") {
+      // Same cutoff as retention, so a late retention run never stretches it.
+      if (!s.approved_at || Date.parse(s.approved_at) + APPROVED_SESSION_KEEP_MS <= Date.now()) throw sessionGone("session_expired");
+      if (s.token_revoked) throw tokenRevoked();
       // Who approved, masked, so the agent can check with its human that it joined their account.
       const by = s.email ? maskEmail(s.email) : null;
       return c.json({
@@ -201,7 +236,9 @@ export async function pollSession(c: Context<AppEnv>) {
         agent_token: await agentTokenFor(secret),
         profile: "sandbox",
         approved_by: by,
-        message: `Approved by ${by ?? "your human"}. Tell your human this address; if it is not theirs, stop using this token and POST /v2/start again.`,
+        message:
+          `Approved by ${by ?? "your human"}. agent_token is the same token the demo gave you, if you had one: it works now on every Sandbox route, and no new token is issued. ` +
+          "Tell your human this address; if it is not theirs, stop using this token and start a new session (POST /v2/start).",
       });
     }
     if (s.status === "denied") throw sessionGone("session_denied");
@@ -234,7 +271,7 @@ export async function sendDemo(c: Context<AppEnv>) {
         .bind(p.tokenId, p.ownerId, now, domain)
         .first<{ id: string; client: string | null; demo_sent_at: string | null; inbox_id: string; address: string }>()
     : null;
-  if (!row) throw new ApiError(404, "not_found", "This token has no live demo inbox.", "Demo inboxes come from POST /v2/start and last an hour; start again for a new one.");
+  if (!row) throw new ApiError(404, "not_found", "This token has no live demo inbox.", "Demo inboxes come only with a new session and last an hour; start one for another (POST /v2/start).");
   const alreadySent = () => new ApiError(429, "demo_already_sent", "The demo code was already sent for this session.", `Call wait_for_code on ${row.inbox_id}.`);
   if (row.demo_sent_at) throw alreadySent();
   if (demoSender(c.env) === ownerSender(c.env)) {
@@ -254,7 +291,7 @@ export async function sendDemo(c: Context<AppEnv>) {
   funnel(c.env, "demo_code_sent", row.client);
   c.set("auditTarget", row.inbox_id);
   return c.json(
-    { status: "sent", inbox_id: row.inbox_id, next_step: `Call wait_for_code on ${row.inbox_id} (GET /v2/inboxes/${row.inbox_id}/code?wait=30). It arrives within seconds.` },
+    { status: "sent", inbox_id: row.inbox_id, next_step: `Wait for the code with wait_for_code on ${row.inbox_id} (GET /v2/inboxes/${row.inbox_id}/code?wait=30). It arrives within seconds.` },
     202,
   );
 }

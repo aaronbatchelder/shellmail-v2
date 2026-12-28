@@ -78,7 +78,8 @@ describe("http", () => {
   it("clamps wait seconds", () => {
     expect(clampWait(undefined)).toBe(30);
     expect(clampWait("5")).toBe(5);
-    expect(clampWait("999")).toBe(60);
+    expect(clampWait("999")).toBe(50);
+    expect(clampWait("60")).toBe(50);
     expect(clampWait("-3")).toBe(0);
     expect(clampWait("x")).toBe(30);
     expect(clampWait("")).toBe(30);

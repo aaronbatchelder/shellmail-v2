@@ -94,7 +94,7 @@ describe("authorize", () => {
 
   it("lets unclaimed tokens use only the Stage A routes", () => {
     const open = Object.entries(ROUTES).filter(([, r]) => r.auth === "agent" && r.unclaimed).map(([k]) => k).sort();
-    expect(open).toEqual(["DELETE /v2/inboxes/:id", "GET /v2/inboxes", "GET /v2/inboxes/:id/code", "GET /v2/inboxes/:id/emails", "POST /v2/demo/send"]);
+    expect(open).toEqual(["DELETE /v2/inboxes/:id", "GET /v2/inboxes", "GET /v2/inboxes/:id/code", "GET /v2/inboxes/:id/emails", "GET /v2/me", "POST /v2/demo/send"]);
   });
 
   it("denies unknown rule kinds", () => {

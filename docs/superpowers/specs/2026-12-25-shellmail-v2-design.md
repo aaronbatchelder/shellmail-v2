@@ -42,11 +42,11 @@ v2 is written from this spec and from v1's public interface (README, `openapi.js
 1. An agent with no token calls `POST /v2/start`. It gets a session secret (kept out of the model's context), a user code (8 letters of the RFC 8628 alphabet, shown as `WXYZ-BCDF`), a `verify_url` and, when the server has a `TRY_DOMAIN`, a demo inbox with its agent token. Nothing is mailed.
 2. Its human opens `verify_url` (valid 72 hours) in a browser, types an email (never prefilled: the agent cannot suggest one), passes Turnstile and gets a sign-in link (valid 24 hours). The page and the mail are held to the same gate as owner codes. Once a link went to one email, the session refuses links to any other (`409`); the agent can start again. Sending the link sets a random `__Host-` cookie (HttpOnly, Secure, SameSite=Lax) in that browser and stores its hash on the session. Opening the link shows the client and the requester's country, with Approve and Deny buttons; only a POST decides. From the browser that asked, that is all; from any other (a second device, a form-submitting mail scanner, an agent with curl) the POST must also pass Turnstile.
 3. Approve with a new email turns the session's unclaimed owner into a verified owner. Approve with an email that already has an owner is guarded against consent phishing: the page warns, does not show the code and requires the owner to type the code their own agent shows; the owner is mailed a notice (client, country, time) whose link revokes the agent by POST, or keeps it; and the token is on probation (at most 3 live inboxes, `403 probation_limit`) for 24 hours or until the owner keeps it. The session's token and demo inbox then move to that owner, whose key is neither rotated nor shown. This path never calls `POST /v2/owners/verify`. Deny revokes the token.
-4. `POST /v2/start/poll` then returns the session's agent token with `approved_by`, the approver's email masked (`a•••@gmail.com`), which the agent shows its human. The token is the same as the demo's (the demo token becomes the real token), derived from the session secret, so the server never stores it. An unclaimed token is refused once its owner's `unclaimed_expires_at` passes, whether or not retention has run.
+4. `POST /v2/start/poll` then returns the session's agent token with `approved_by`, the approver's email masked (`a•••@gmail.com`), which the agent shows its human. The token is the same as the demo's (the demo token becomes the real token; no new token is issued, and approval never changes it), derived from the session secret, so the server never stores it. An agent holding the demo token need not poll at all: the token works on every Sandbox route the moment the human approves, and `GET /v2/me` reports it. An approved session stays pollable for 7 days after approval (always past its 72 hours), so an agent without a demo, which gets its token only from poll, is not locked out by polling late. An unclaimed token is refused once its owner's `unclaimed_expires_at` passes, whether or not retention has run.
 
 **The owner key is shown only to the human, in a browser or the CLI, never in a tool result or any response an agent receives.**
 
-**Unclaimed tier.** Until approval, the session's owner is *unclaimed*: a placeholder email on `.invalid`, an owner key nobody holds, fixed settings (1-hour inboxes, no `keep`, bodies discarded), deleted 72 hours after creation. An unclaimed token may use only `GET /v2/inboxes`, `GET /v2/inboxes/{id}/code`, `GET /v2/inboxes/{id}/emails`, `DELETE /v2/inboxes/{id}` and `POST /v2/demo/send`; every other route answers `403 claim_required` with the `verify_url` (deny by default: a route's rule must say `unclaimed: true`). Its one demo inbox is on `TRY_DOMAIN`, a separate registrable domain, and accepts only verified mail from ShellMail's demo sender. An anonymous inbox for real sites (Stage B) is specified in the proposal and not built.
+**Unclaimed tier.** Until approval, the session's owner is *unclaimed*: a placeholder email on `.invalid`, an owner key nobody holds, fixed settings (1-hour inboxes, no `keep`, bodies discarded), deleted 72 hours after creation. An unclaimed token may use only `GET /v2/inboxes`, `GET /v2/inboxes/{id}/code`, `GET /v2/inboxes/{id}/emails`, `DELETE /v2/inboxes/{id}`, `POST /v2/demo/send` and `GET /v2/me` (which tells it only that it waits for approval, and the `verify_url`); every other route answers `403 claim_required` with the `verify_url` (deny by default: a route's rule must say `unclaimed: true`). Its one demo inbox is on `TRY_DOMAIN`, a separate registrable domain, and accepts only verified mail from ShellMail's demo sender. An anonymous inbox for real sites (Stage B) is specified in the proposal and not built.
 
 **Agent token** (given to the agent): uses only the tools its profile allows. It cannot create tokens, change profiles, configure webhooks (exception: Full tokens, through v1's webhook paths, for their own inbox), or read the audit log.
 
@@ -76,7 +76,7 @@ A Full token calling v2 Reader endpoints gets the labelled view regardless of `r
 ## 5. Inboxes
 
 - `create_inbox` takes no required arguments and returns `{inbox_id, address, expires_at}`.
-- `--for <domain>` anchors the inbox to a site. Codes and links count only from a verified sender on that domain or its subdomains; anything else returns an immediate "ignored" result naming both domains.
+- `--for <domain>` anchors the inbox to a site. Codes and links count only from a verified sender on that domain's registrable domain (the domain itself, its parent site or any subdomain of that site; section 9); anything else returns an immediate "ignored" result naming both domains.
 - Without `--for`, `wait_for_code` accepts `--from-domain`. If neither is given, results carry `sender_check: "not checked"`.
 - Lifetime: owner default (initially 24 hours), per-inbox `--ttl` capped by an owner maximum, and `--keep` for a named persistent inbox when the owner allows it.
 - Addresses: random local part on the service domain.
@@ -114,7 +114,7 @@ The API never reads message data except through Policy. Identity (later) attache
 - `audit_log(id, ts, owner_id, token_id, action, target, result, detail_json)`: insert only, never contains email bodies
 - `tokens` also has `probation_until`, `notice_hash` and `notice_expires_at`, for agents added to an existing account by a sign-in link
 - `owners` also has `tier` (`verified` or `unclaimed`), `unclaimed_expires_at` and `origin_client` (the `channel/version` that started it), plus `first_inbox_at` and `first_code_at` for the funnel counters
-- `start_sessions(id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at, approved_at, decision_id, demo_sent_at, link_sent_at, browser_hash)`: device-flow sessions, 72 hours; `ip_bucket` is an HMAC of the /32 or /64, never an IP
+- `start_sessions(id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at, approved_at, decision_id, demo_sent_at, link_sent_at, browser_hash)`: device-flow sessions, 72 hours, or until 7 days after approval for approved ones (so up to about 10 days, including the approver's email); `ip_bucket` is an HMAC of the /32 or /64, never an IP
 - `owner_codes` also holds sign-in links (`purpose = 'link'`, the token's hash, `session_id`)
 - Funnel counts are Analytics Engine events (section 16), not a D1 table: the proposal's `funnel_daily` was not built
 
@@ -132,7 +132,7 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 6. Extract codes and links; keep links only on the sender's verified domain; record ignored items with a reason.
 7. Write the summary to D1. Requests read the summary, not the raw message.
 8. Reader inboxes: queue the monitor classification; it never blocks Sandbox.
-9. Fire webhooks (HMAC-signed, profile-filtered; phase 4). `wait_for_code` and `wait_for_email` poll D1 with backoff (1s, then 2s, then 3s; about 31 polls in 60s) until the timeout.
+9. Fire webhooks (HMAC-signed, profile-filtered; phase 4). `wait_for_code` and `wait_for_email` poll D1 with backoff (1s, then 2s, then 3s; 28 polls in the longest wait, 50s) until the wait ends.
 
 **Forwarded mail:** mail from a registered forwarder is checked for the owner's own signature. The owner's added note is marked as owner instructions only when verified; the forwarded content is always untrusted. High-risk owner instructions can still require confirmation through a separate channel (Correspondent release).
 
@@ -143,8 +143,11 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 ## 9. API surface
 
 **v2 REST (agent token)**
-- `POST /v2/inboxes` · `DELETE /v2/inboxes/{id}`
-- `GET /v2/inboxes/{id}/code?wait=` · `GET /v2/inboxes/{id}/emails?wait=`
+- `POST /v2/inboxes` · `GET /v2/inboxes` · `DELETE /v2/inboxes/{id}`. `for` is kept as the host given (`https://app.acme.com/x` is stored as `app.acme.com`), but matching uses its *registrable domain* (`acme.com`): a verified sender passes when its registrable domain is the same, so mail from the parent or a sibling subdomain counts, and another tenant of a shared suffix does not. A bare public suffix (`co.uk`, `github.io`) is refused as `400 invalid_domain`. `from_domain` on the wait routes works the same way, and is ignored when the inbox has `for`.
+- `wait_for_code` is `GET /v2/inboxes/{id}/code?wait=`; `wait_for_email` and `list_emails` are both `GET /v2/inboxes/{id}/emails` (with `?wait=` it holds the request until the page has an email; pass `after`, the last `latest_email_id`, to wait for new arrivals only).
+- Waits are whole seconds, 0 to 50 (larger values are treated as 50), so a call always answers before the 60 s many MCP clients allow a tool call. `wait_for_code` defaults to 30, `wait_for_email` and `POST /v2/start/poll` to 0.
+- When nothing matched before the wait ended, `wait_for_code` answers `200 {"status": "waiting", "code": null, "link": null, "waited_s": N, "emails_received": M, "next_step": "..."}`, not an error; a found code is `200` with `"status": "found"` beside the Sandbox view, `code`, `link` and `sender_check`. `wait_for_email` that finds nothing answers `200` with `emails: []` and the cursor unchanged.
+- `GET /v2/me`: for an approved token `{status: "approved", claimed: true, profile, owner, probation_until, limits, next_step}`, where `owner` is the owner's email masked like `approved_by` and `limits` is `{max_wait_s, inbox_default_ttl, inbox_max_ttl, keep_allowed, max_live_inboxes, inboxes_per_hour}`; for an unclaimed one only `{status: "waiting_for_approval", claimed: false, verify_url, next_step}`. No ids and never an unmasked email.
 - `POST /v2/demo/send`: writes a code from the demo sender straight into the session's demo inbox (no mail is sent, so it spends no mail budget), once per session (unclaimed tokens allowed)
 - `GET /v2/emails/{id}` (Reader) · `GET /v2/search` (Reader) · `GET /v2/threads` (Reader) · `POST /v2/emails/{id}/ask` (Reader, quarantine mode)
 
@@ -154,7 +157,7 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 - `GET /go/{user_code}` · `POST /go/{user_code}` · `GET /go/link/{token}` · `POST /go/link/{token}` · `GET /go/notice/{token}` · `POST /go/notice/{token}`: HTML pages for the human; GET never changes anything
 
 **v2 REST (owner key)**
-- `POST /v2/tokens` (profile, reader mode, optional persistent address to assign) · `PATCH /v2/tokens/{id}` · `DELETE /v2/tokens/{id}`
+- `POST /v2/tokens` (profile, reader mode, optional persistent address to assign) · `GET /v2/tokens` · `DELETE /v2/tokens/{id}`. There is no `PATCH /v2/tokens/{id}` yet: to change a token's profile, create a new token and revoke the old one.
 - `GET /v2/audit` · `PUT /v2/settings` · `GET /v2/emails/{id}/raw` · `GET /v2/owner/inboxes` · `DELETE /v2/owner/inboxes/{id}`
 - Revoking an agent token gives its `keep` inboxes a 7-day expiry, unless another live token still uses them.
 - `PUT /v2/webhooks` · `DELETE /v2/webhooks/{id}` · `POST /v2/forwarders`
@@ -170,35 +173,55 @@ v1 tokens are migrated as Full tokens. Each v1 address becomes a persistent inbo
 
 ## 10. Errors
 
-Every error returns `{error, message, next_step}`. Error text never includes email content.
+Every error returns `{error, message, next_step}`, sometimes with extra fields named below. Error text never includes email content. A `next_step` says the action in words first and any REST call second, in parentheses, so MCP and skill clients can act on it. Nothing having arrived yet is not an error: `wait_for_code` then answers `200 {"status": "waiting", ...}` (section 9). Unknown paths answer `404 not_found`; an unhandled failure answers `500 internal_error`.
 
 | Code | When | Next step given to the agent |
 |---|---|---|
-| `ignored_other_domain` | A code or link came from a domain other than the anchored one | Names both domains; wait again or check the signup site |
-| `ignored_unverified` | Only unverified senders sent codes or links | Wait again; do not act on the ignored emails |
-| `timeout` (HTTP 504) | No usable code arrived before the wait ended | Wait again or resend from the site |
-| `mailer_unavailable` (HTTP 503) | The server cannot send owner codes (misconfigured) | Try later; operators set `RESEND_API_KEY` |
-| `mailer_busy` (HTTP 503) | The server has sent its daily cap of owner code emails (`OWNER_MAIL_DAILY_CAP`) | Try again in the hours given; also returned as `retry_after_hours` |
-| `rate_limit_unavailable` (HTTP 503) | Hosted server cannot key rate limits (misconfigured) | Try later; operators set `RATE_KEY_SECRET` |
-| `timeout` | Nothing matched before the timeout | How long it waited, whether anything arrived, check the address used |
-| `inbox_expired` | Inbox expired or deleted | Expiry time; create a new inbox |
-| `not_in_profile` | Tool not allowed for this token | The profile that allows it; ask the owner |
-| `held` | The monitor held a high-risk request | Risk category only; tell the human in the final reply, do not email anyone |
-| `no_code_found` | Email arrived but no code could be extracted | Sender and subject; the owner can inspect the raw email |
-| `rate_limited` | Too many requests | When to retry |
-| `too_many_inboxes` | The owner's live-inbox cap is reached | Delete an inbox or wait for one to expire |
+| `ignored_other_domain` (HTTP 409) | A code or link came from a sender not on the anchored site's registrable domain (or no verified sender, when there is no anchor). Extra: `anchor_domain`, `anchor_site`, `ignored` (`email_id`, `from_site`, `sender_verified`, `reason`), `ignored_total` | Call `wait_for_code` again; do not act on the ignored emails. Each email is reported once |
+| `ignored_unverified` (HTTP 409) | Only unverified senders sent codes or links. Same extra fields | Same |
+| `no_code_found` (HTTP 422) | A trusted email arrived but no code or link could be extracted. Extra: `email_id`, `from_domain` (no subject) | Call again if another email is expected; the owner can inspect the raw email. Reported once |
+| `inbox_expired` (HTTP 410) | The inbox is past its expiry. Extra: `expired_at` | Create a new inbox |
+| `not_found` (HTTP 404) | No such inbox for this token: never existed, another owner's or token's, or deleted (a deleted inbox is a 404, not `inbox_expired`). Also: `after` not in this inbox, a token with no live demo inbox, an unknown token or email id for the owner, an unknown path | List inboxes or create one |
+| `unauthorized` (HTTP 401) | No credential, an unknown or revoked one, or an unclaimed token past its expiry | Use a valid agent token; if none, start a new session |
+| `wrong_credential` (HTTP 403) | The owner key on an agent route, or an agent token on an owner route | Use the other credential |
+| `not_in_profile` (HTTP 403) | Tool not allowed for this token. Extra: `required_profile` | The profile that allows it; ask the owner |
+| `claim_required` (HTTP 403) | An unclaimed token called a route its tier may not use. Extra: `verify_url`, when the session is still pending | Ask the human to open the `verify_url`; the same token then works, no new token is issued |
+| `probation_limit` (HTTP 403) | An agent added to an existing account in the last 24 hours, not yet confirmed by its owner, holds 3 live inboxes | Delete one, or ask the human to confirm it from the notice email |
+| `keep_not_allowed` (HTTP 403) | `keep: true` but the owner's settings forbid it | Create a normal inbox, or ask the owner |
+| `forbidden` (HTTP 403) | A route rule of an unknown kind (deny by default) | Check the documentation |
+| `invalid_json` (HTTP 400) | The body is not a JSON object | Send one |
+| `invalid_domain` (HTTP 400) | `for` or `from_domain` is not a site (or is a bare public suffix) | Pass the site's domain |
+| `invalid_ttl`, `ttl_too_long` (HTTP 400) | `ttl` malformed, or over the owner's `max_ttl` (extra: `max_ttl`) | Fix `ttl` |
+| `invalid_keep`, `invalid_demo` (HTTP 400) | `keep` or `demo` is not a boolean | Send a boolean or leave it out |
+| `invalid_session_secret` (HTTP 400) | `session_secret` is not one `POST /v2/start` returned | Send the session's secret |
+| `invalid_email` (HTTP 400) | Owner signup: not an address, or a ShellMail or reserved one | Use an address a person reads |
+| `invalid_code` (HTTP 400) | Owner signup or recovery: wrong, expired or over-guessed code | Request a new code |
+| `invalid_setting` (HTTP 400) | `PUT /v2/settings` field out of range. Extra: `field` | Fix the field |
+| `profile_unavailable` (HTTP 400) | `POST /v2/tokens` asked for a profile not in this release | Create a Sandbox token |
+| `invalid_telemetry` (HTTP 400) | `POST /v2/telemetry` body is not a telemetry report | Send the documented shape |
+| `session_expired` (HTTP 410) | Polling a pending session past its 72 hours, an approved one more than 7 days after approval, or an unknown secret | Start a new session |
+| `token_revoked` (HTTP 410) | Polling an approved session whose token the human has since revoked | Ask the human before starting a new session |
+| `session_denied` (HTTP 410) | The human pressed Deny; the token is revoked | Ask the human before starting a new session |
+| `body_discarded` (HTTP 410) | Owner raw-email download, but the body was never stored or is gone | Use the extracted code or links |
+| `rate_limited` (HTTP 429) | Too many requests. From `POST /v2/start` (10 an hour and 20 a day per /32 or /64, 30 a day per /24 or /48) it carries `retry_after_s` and names the wait and its end in UTC | When to retry |
+| `too_many_inboxes` (HTTP 429) | The owner's live-inbox cap (500) is reached | Delete an inbox or wait for one to expire |
 | `too_many_tokens` (HTTP 429) | The owner's live agent-token cap is reached | Revoke unused tokens with `DELETE /v2/tokens/{id}` |
-| `safety_unavailable` | Reader safety model unreachable | Fails closed: bodies withheld |
-| `gone` | v1 signup path after cutover | Upgrade command |
-| `claim_required` (HTTP 403) | An unclaimed token called a route its tier may not use | Ask the human to open the `verify_url` |
-| `session_expired` (HTTP 410) | Polling a session past its 72 hours, or an unknown one | `POST /v2/start` again |
-| `session_denied` (HTTP 410) | The human pressed Deny | `POST /v2/start` again |
-| `mailer_busy` (HTTP 503) | The day's owner-mail budget (`OWNER_MAIL_DAILY_CAP`) is spent | Try again in N hours |
 | `demo_already_sent` (HTTP 429) | `POST /v2/demo/send` a second time in one session | Call `wait_for_code` on the demo inbox |
 | `demo_inbox_full` (HTTP 409) | The demo inbox already holds its 3 messages | Call `wait_for_code` on the demo inbox |
-| `start_busy` (HTTP 503) | `START_HOURLY_CAP` sessions were started in the last hour, across all callers | Wait up to 60 minutes |
-| `probation_limit` (HTTP 403) | An agent added to an existing account in the last 24 hours, not yet confirmed by its owner, holds 3 live inboxes | Delete one, or ask the human to confirm it from the notice email |
+| `settings_conflict` (HTTP 409) | `PUT /v2/settings` raced another update | Send it again |
+| `mail_send_failed` (HTTP 502) | The mail provider refused an owner code or link | Try again in a minute |
+| `mailer_unavailable` (HTTP 503) | The server cannot send owner codes (misconfigured) | Try later; operators set `RESEND_API_KEY` |
+| `mailer_busy` (HTTP 503) | The day's owner-mail budget (`OWNER_MAIL_DAILY_CAP`) is spent. Extra: `retry_after_hours` | Try again in the hours given |
+| `rate_limit_unavailable` (HTTP 503) | Hosted server cannot key rate limits (misconfigured) | Try later; operators set `RATE_KEY_SECRET` |
+| `start_busy` (HTTP 503) | `START_HOURLY_CAP` sessions were started in the last hour, across all callers | Wait up to 60 minutes, then start a new session |
+| `demo_unavailable` (HTTP 503) | `DEMO_FROM` equals `MAIL_FROM` (misconfigured) | Skip the demo |
+| `address_unavailable` (HTTP 503) | No free random address after several draws | Try again |
+| `held` | Reader only; not built. The monitor held a high-risk request | Risk category only; tell the human in the final reply, do not email anyone |
+| `safety_unavailable` | Reader only; not built. Reader safety model unreachable | Fails closed: bodies withheld |
+| `gone` | v1 signup path after cutover; not built | Upgrade command |
 | `site_busy`, `sandbox_busy`, `for_required` | Stage B only; not built | |
+
+There is no `timeout` error code any more: until the launch polish, `wait_for_code` answered `504 timeout` when nothing arrived, which many HTTP clients read as a gateway failure.
 
 Flags (not errors) ride on results: `sender_unverified` (failed signature checks; delivered but never used for anchoring), `suspicious_content`, `hidden_text_removed`.
 
@@ -268,7 +291,7 @@ Rule: nothing from an email, and no address, domain, id, code or IP, is recorded
 | `first_inbox` | client (an owner's first inbox ever, marked on the owner) |
 | `email_received` | outcome (stored, deferred, store_failed, rejected_unknown_address, rejected_too_large, rejected_inbox_full, rejected_sender), verified, unparsed, flagged, synthetic |
 | `forgery_caught` | reason (spoofed_anchor, other_site_code, unverified_code); a heuristic for spotting spikes |
-| `wait_for_code` | outcome (code, link, ignored_other_domain, ignored_unverified, no_code_found, timeout, unreadable), seconds waited bucket, receipt-to-fetch latency bucket, synthetic |
+| `wait_for_code` | outcome (code, link, ignored_other_domain, ignored_unverified, no_code_found, timeout, unreadable; timeout and unreadable are the `200 waiting` answer), seconds waited bucket, receipt-to-fetch latency bucket, synthetic |
 | `first_code` | client (an owner's first successful `wait_for_code` ever, marked on the owner) |
 | `retention_run` | had_failures; counts purged and deleted |
 | `start_funnel` | step (start_created, demo_issued, demo_code_sent, demo_code_returned, link_sent, approved, denied, expired_unapproved), client |

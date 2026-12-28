@@ -381,8 +381,8 @@ describe("wait_for_email", () => {
   });
 
   it.each([
-    ["wait=60", 60_000],
-    ["wait=999", 60_000],
+    ["wait=60", 50_000],
+    ["wait=999", 50_000],
     ["", 0],
   ])("polls with backoff within the D1 limit (%j)", async (wait, total) => {
     const { token, inbox } = await setup();
@@ -398,7 +398,7 @@ describe("wait_for_email", () => {
     expect(r.json).toEqual({ emails: [], has_more: false, latest_email_id: after });
     expect(now).toBe(total);
     // Token lookup, last_used_at, inbox, `after`, the polls, audit.
-    expect(prepare).toHaveBeenCalledTimes(total ? 36 : 6);
+    expect(prepare).toHaveBeenCalledTimes(total ? 33 : 6);
   });
 });
 

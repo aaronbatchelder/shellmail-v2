@@ -17,7 +17,11 @@ export async function readBody(c: Context, required = true): Promise<Record<stri
   throw new ApiError(400, "invalid_json", "The request body must be a JSON object.", "Send a JSON object body with Content-Type: application/json.");
 }
 
-export function clampWait(raw: string | undefined, fallback = 30, max = 60): number {
+// The longest any long poll holds a request. Many MCP clients cut a tool call at 60 s, so every wait answers
+// well before that, even with a slow network either side.
+export const MAX_WAIT_S = 50;
+
+export function clampWait(raw: string | undefined, fallback = 30, max = MAX_WAIT_S): number {
   if (raw === undefined || raw.trim() === "") return fallback;
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;

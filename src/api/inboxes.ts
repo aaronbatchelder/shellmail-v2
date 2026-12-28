@@ -4,10 +4,11 @@ import { CLIENT_HEADER, clientOf } from "../client";
 import { newId, randomString } from "../lib/crypto";
 import { baseDomain, normalizeDomain, registrableHost, senderSite } from "../lib/domains";
 import { ApiError } from "../lib/errors";
-import { clampWait, clock, readBody } from "../lib/http";
+import { MAX_WAIT_S, clampWait, clock, readBody } from "../lib/http";
 import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso, parseTtl } from "../lib/time";
 import { isSynthetic, metricsEnabled, track } from "../metrics";
+import { UNAUTHORIZED_NEXT_STEP } from "../policy";
 import { purgeInbox } from "../purge";
 import { readSettings } from "../settings";
 import { sandboxView, withheldView, type ExtractionRow, type MessageRow } from "./views";
@@ -51,6 +52,7 @@ export async function loadInbox(c: Context<AppEnv>, id: string, opts: { allowExp
 }
 
 export const MAX_ACTIVE_INBOXES_PER_OWNER = 500;
+export const INBOXES_PER_HOUR = 60; // per token
 const ADDRESS_ATTEMPTS = 4; // the first draw and three retries
 
 const view = (i: InboxRow) => ({ inbox_id: i.id, address: i.address, for_domain: i.for_domain, expires_at: i.expires_at, created_at: i.created_at });
@@ -69,7 +71,7 @@ function parseSite(value: unknown): string {
 
 // An agent added to an existing account by a sign-in link (src/api/go.ts) holds at most this many live
 // inboxes until its owner confirms it from the notice, or for 24 hours.
-const PROBATION_INBOXES = 3;
+export const PROBATION_INBOXES = 3;
 
 // Inserts the inbox under a fresh random address. The caps (the owner's, and a probated token's) are checked
 // in the same statement as the insert, so parallel requests cannot all slip under them.
@@ -147,7 +149,7 @@ export async function createInbox(c: Context<AppEnv>) {
     expiresAt = isoIn(ttlMs);
   }
 
-  await checkRate(c.env.DB, `inbox:${p.tokenId}`, 60, HOUR);
+  await checkRate(c.env.DB, `inbox:${p.tokenId}`, INBOXES_PER_HOUR, HOUR);
   const row = await insertInbox(c, p.tokenId, {
     id: newId("ibx"),
     owner_id: p.ownerId,
@@ -234,7 +236,7 @@ async function poll(
   const { results } = await c.env.DB.prepare(sql).bind(inboxId, p.ownerId, p.tokenId, limit, site, afterRow, trustedOnly ? 1 : 0).all<PollRow>();
   const inbox = results[0];
   if (!inbox) throw inboxNotFound();
-  if (!inbox.token_ok) throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", "Send Authorization: Bearer <token>.");
+  if (!inbox.token_ok) throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", UNAUTHORIZED_NEXT_STEP);
   if (inbox.expires_at && inbox.expires_at <= nowIso()) throw inboxExpired(inbox.expires_at);
   return results.filter((r): r is PollRow & PolledMessage => r.id !== null);
 }
@@ -254,7 +256,7 @@ async function claimReports(db: D1Database, ids: string[]): Promise<Set<string>>
   return new Set(results.map((r) => r.id));
 }
 
-// Poll every second at first, then less often: a 60s wait is about 31 polls.
+// Poll every second at first, then less often: a 50s wait is 28 polls.
 const pollDelay = (elapsedMs: number) => (elapsedMs < 10_000 ? 1000 : elapsedMs < 30_000 ? 2000 : 3000);
 
 // The domain that mail must come from: the inbox's own site, else the from_domain param (checked for form
@@ -288,7 +290,7 @@ export async function waitForCode(c: Context<AppEnv>) {
   const inbox = await loadInbox(c, c.req.param("id")!);
   const { anchor, fromDomain, site } = anchorOf(c, inbox);
   const overridden = inbox.for_domain && fromDomain && fromDomain !== inbox.for_domain;
-  // At most 60s. This also bounds the loop when the client has gone away.
+  // At most MAX_WAIT_S. This also bounds the loop when the client has gone away.
   const waitS = clampWait(c.req.query("wait"));
   const started = clock.now();
   const deadline = started + waitS * 1000;
@@ -307,6 +309,7 @@ export async function waitForCode(c: Context<AppEnv>) {
         if (code || link) {
           c.set("auditDetail", { email_id: m.id });
           return c.json({
+            status: "found",
             ...message,
             code,
             link,
@@ -349,13 +352,17 @@ export async function waitForCode(c: Context<AppEnv>) {
     }
     const now = clock.now();
     if (now >= deadline) {
-      throw new ApiError(
-        504,
-        "timeout",
-        `No matching code arrived within ${waitS} seconds.`,
-        messages.length ? "Emails arrived but none had a matching code; check them with list_emails." : "Check that the signup used this inbox's address, then call wait_for_code again.",
-        { waited_seconds: waitS, emails_received: messages.length },
-      );
+      // Nothing yet is a normal answer, not an error: many HTTP clients treat a 504 as a gateway failure.
+      return c.json({
+        status: "waiting",
+        code: null,
+        link: null,
+        waited_s: waitS,
+        emails_received: messages.length,
+        next_step: messages.length
+          ? `Nothing usable yet: emails arrived, but none had a matching code or link (see them with list_emails). Call wait_for_code again to keep waiting (wait up to ${MAX_WAIT_S} s).`
+          : `Nothing yet. Call wait_for_code again (wait up to ${MAX_WAIT_S} s); if nothing ever comes, check the signup used this inbox's address, or ask the site to resend.`,
+      });
     }
     await clock.sleep(Math.min(pollDelay(now - started), deadline - now));
   }

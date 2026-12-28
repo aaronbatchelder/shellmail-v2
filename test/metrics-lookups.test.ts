@@ -15,7 +15,7 @@ it("runs no metric-only D1 lookups when METRICS is not bound", async () => {
   const { agent_token: token } = await signup("lookups@example.com");
   const prepare = vi.spyOn(env.DB, "prepare");
   const inbox = (await callWith("POST", "/v2/inboxes", { token, body: { for: "acme.com" }, env: unbound })).json;
-  expect((await callWith("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token, env: unbound })).status).toBe(504);
+  expect((await callWith("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token, env: unbound })).status).toBe(200);
   await deliver({ from: "no-reply@acme.com", to: inbox.address, subject: "Code", text: "Your code is 482913", auth: pass("acme.com") });
   expect((await callWith("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token, env: unbound })).status).toBe(200);
   const sql = prepare.mock.calls.map((c) => String(c[0]));

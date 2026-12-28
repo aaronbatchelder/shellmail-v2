@@ -42,6 +42,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "GET /v2/inboxes/:id/code": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   "GET /v2/inboxes/:id/emails": { auth: "agent", minProfile: "sandbox", unclaimed: true },
   "POST /v2/demo/send": { auth: "agent", minProfile: "sandbox", unclaimed: true },
+  // An unclaimed token sees only that it waits for approval, and the link (src/api/me.ts).
+  "GET /v2/me": { auth: "agent", minProfile: "sandbox", unclaimed: true },
 };
 
 export type Principal =
@@ -77,27 +79,30 @@ export async function authenticate(db: D1Database, header: string | undefined): 
   return { kind: "invalid" };
 }
 
+export const UNAUTHORIZED_NEXT_STEP = "Use a valid agent token, sent as the header Authorization: Bearer <token>. If you have none, start a new session (POST /v2/start).";
+
 // app.ts adds the session's verify_url to next_step when it can find one.
 export const claimRequired = (verifyUrl?: string) =>
   new ApiError(
     403,
     "claim_required",
     "This agent has not been approved by its human yet, so only the demo inbox works.",
-    verifyUrl ? `Ask your human to open ${verifyUrl} and approve this agent.` : "Ask your human to open the verify_url from POST /v2/start and approve this agent.",
+    // The token itself is what gets approved (src/api/go.ts): it is never replaced.
+    `Ask your human to open ${verifyUrl ?? "the verify_url your session start returned"} and approve this agent. After that this same token works here; no new token is issued.`,
     verifyUrl ? { verify_url: verifyUrl } : {},
   );
 
 export function authorize(rule: RouteRule, p: Principal): void {
   if (rule.auth === "none") return;
   if (p.kind === "anonymous" || p.kind === "invalid") {
-    throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", "Send Authorization: Bearer <token>.");
+    throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", UNAUTHORIZED_NEXT_STEP);
   }
   if (rule.auth === "owner" && p.kind !== "owner") {
     throw new ApiError(403, "wrong_credential", "This endpoint needs the owner key, not an agent token.", "Ask your human to do this with their owner key.");
   }
   if (rule.auth === "agent") {
     if (p.kind !== "agent") {
-      throw new ApiError(403, "wrong_credential", "This endpoint needs an agent token, not the owner key.", "Create an agent token with POST /v2/tokens and use it here.");
+      throw new ApiError(403, "wrong_credential", "This endpoint needs an agent token, not the owner key.", "Use an agent token here, not the owner key. The owner can create one (POST /v2/tokens).");
     }
     // Written as "not at least" so an unknown profile value (undefined rank) is denied.
     if (!(RANK[p.profile] >= RANK[rule.minProfile])) {

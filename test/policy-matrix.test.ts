@@ -79,6 +79,8 @@ const MATRIX: Record<string, Row> = {
   "GET /v2/inboxes/:id/emails": agentRoute(OK, GONE, GONE),
   // A verified owner's token has no demo inbox; the unclaimed one sends to its own.
   "POST /v2/demo/send": agentRoute(GONE, GONE, [202]),
+  // An unapproved token may ask whether it is approved yet.
+  "GET /v2/me": agentRoute(OK, OK, OK),
 };
 
 const BODIES: Record<string, unknown> = {
@@ -267,7 +269,7 @@ const attacks: Attack[] = [
           .replace("secret subject 482913", `X_EVIL_SUBJECT ${INJECTION}`)
           .replace("Your code is 482913", evilText),
       ),
-    code: [504, "timeout"],
+    code: [200, "waiting"],
     withheld: ["unparsed"],
   },
 ];
@@ -279,7 +281,7 @@ describe("safety regressions", () => {
     await send(inbox.address);
 
     const before = await agentResponses(agent_token, inbox);
-    expect([before.code.status, before.code.json.error]).toEqual(code);
+    expect([before.code.status, before.code.json.error ?? before.code.json.status]).toEqual(code);
     // Not vacuous: the mail did arrive, and is listed as withheld.
     expect(before.listed.map((e) => e.withheld)).toEqual(withheld);
     expectClean(before.all);
