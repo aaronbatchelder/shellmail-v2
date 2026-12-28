@@ -43,12 +43,11 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - Still open from 5.1's neighbours: `verifyOwner` on an existing email rotates the owner key (recovery semantics), and retention never purges `owners` rows.
 
 ## Handing codes over once (launch safety, migration 0013)
-- A response lost in transit is not repeated: the code is marked delivered before it is sent. The agent must ask the site to resend. An idempotency key on wait_for_code (repeat the same answer to the same key for a few seconds) would fix client retries without reopening the repeat-fetch hole; not built.
+- A response lost in transit is not repeated unless the client sent a `retry_key` and retries within 10 seconds (the MCP client does, once, on a network error). Other clients must ask the site to resend.
 - The window (`CODE_GRACE_MINUTES`, 15) narrows, but does not close, the case of a page that tricks the agent: within the window, a code the page caused a real site to send is still handed over once. Together with `for` the site must also be the inbox's own site.
 - `requested` is decided at arrival from `last_wait_at`. A wait that starts at the same moment as a delivery is covered by also counting mail received after the call started.
 - Older undelivered codes are `superseded` by arrival order (rowid), not by `received_at`.
 - Two clocks: "arrived during this call" compares the message's `received_at` (stamped by the inbound Worker) with the call's start (stamped by the API Worker). Both are Cloudflare's clock, but skew between isolates of a few milliseconds could let mail that arrived just before the call count as during it, or the reverse. Harmless in practice: such mail is also within the window opened by the call's own `last_wait_at` unless the window is shorter than the skew.
-- `wait_for_code` metrics (src/api/code-metrics.ts) do not yet count `arrived_unrequested` as an outcome.
 
 ## Mail held for the owner (launch safety, migration 0014, src/inbound/holds.ts)
 - Deterministic English phrases and link paths only. Mail in other languages, or worded in a way the table does not know, is not held: the codes/links in it are still handed over (once, while waiting, from the inbox's own site).
@@ -57,5 +56,5 @@ Collected from task reviews on branch `phase-1-sandbox-core`.
 - "Security code" in a subject is held (account_change): it is how several large providers word sign-in codes for existing accounts, and some signup mail uses it too.
 - The whole email is held, not only the matching link: a held email gives the agent no code or link at all.
 - The subject is read for holding even when the sender's signature does not cover it (it is never shown); a forged unsigned subject can only cause a hold, never a release.
-- Held mail is listed to the owner only through `GET /v2/owner/inboxes` (20 newest per inbox) and the raw download; there is no owner page or notice email yet. Consider emailing the owner when mail is held.
+- Held mail is listed to the owner through `GET /v2/owner/inboxes` (20 newest per inbox), the raw download and a daily digest email (counts per site). There is no owner web page for it yet; the digest has to explain the API calls.
 - Classifying with a model (Reader's monitor) could replace or back up the phrases later; it must only ever add holds.

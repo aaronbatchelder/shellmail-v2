@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { CLIENT_HEADER, clientOf } from "../client";
-import { newId, randomString } from "../lib/crypto";
+import { newId, randomString, sha256Hex } from "../lib/crypto";
 import { baseDomain, normalizeDomain, registrableHost, senderSite } from "../lib/domains";
 import { ApiError } from "../lib/errors";
 import { MAX_WAIT_S, clampWait, clock, readBody } from "../lib/http";
@@ -367,10 +367,53 @@ function isUnreadable(m: PolledMessage): boolean {
 }
 
 // Responses about mail that fails the rule carry ids, registrable domains and reasons, never content.
+// retry_key: a client that lost a found answer (a network failure) may ask again with the same key within
+// RETRY_WINDOW_MS and get the same answer. Only a hash of token, inbox and key and the email's id are stored.
+const RETRY_KEY = /^[A-Za-z0-9_-]{8,64}$/;
+export const RETRY_WINDOW_MS = 10_000;
+
+async function retryKeyHash(c: Context<AppEnv>, inboxId: string): Promise<string | null> {
+  const key = c.req.query("retry_key");
+  if (key === undefined) return null;
+  if (!RETRY_KEY.test(key)) {
+    throw new ApiError(400, "invalid_retry_key", "`retry_key` must be 8 to 64 letters, digits, '-' or '_'.", "Send a fresh random retry_key, or leave it out.");
+  }
+  return sha256Hex(`${agentOf(c).tokenId}:${inboxId}:${key}`);
+}
+
+// The found answer for a message the same retry_key was already given, if it is still within the window.
+async function retried(c: Context<AppEnv>, inbox: InboxRow, site: string | null, keyHash: string) {
+  const row = await c.env.DB
+    .prepare("SELECT m.rowid AS n FROM code_retries r JOIN messages m ON m.id = r.email_id WHERE r.key_hash = ? AND r.inbox_id = ? AND r.created_at > ?")
+    .bind(keyHash, inbox.id, new Date(Date.now() - RETRY_WINDOW_MS).toISOString())
+    .first<{ n: number }>();
+  if (!row) return null;
+  const [m] = await poll(c, inbox.id, site, { sql: POLL_NEXT, limit: 1, afterRow: row.n - 1 });
+  return m && !senderProblem(m, site) && !isUnreadable(m) && !m.held_reason ? m : null;
+}
+
 export async function waitForCode(c: Context<AppEnv>) {
   const inbox = await loadInbox(c, c.req.param("id")!);
   const { anchor, fromDomain, site } = anchorOf(c, inbox);
   const overridden = !isAnySender(inbox) && fromDomain && fromDomain !== inbox.for_domain;
+  const keyHash = await retryKeyHash(c, inbox.id);
+  const found = (m: PolledMessage) => {
+    const { codes, links, ...message } = sandboxView(m, extractionsOf(m));
+    c.set("auditDetail", { email_id: m.id });
+    return c.json({
+      status: "found",
+      ...message,
+      code: codes[0] ?? null,
+      link: links[0] ?? null,
+      sender_check: !site
+        ? "not checked: inbox created with any_sender"
+        : `passed: verified sender on ${site}` + (overridden ? ` (from_domain ignored: this inbox was created for ${inbox.for_domain})` : ""),
+    });
+  };
+  if (keyHash) {
+    const again = await retried(c, inbox, site, keyHash);
+    if (again) return found(again);
+  }
   // At most MAX_WAIT_S. This also bounds the loop when the client has gone away.
   const waitS = clampWait(c.req.query("wait"));
   const started = clock.now();
@@ -396,10 +439,7 @@ export async function waitForCode(c: Context<AppEnv>) {
         continue;
       }
       if (!reason && !unreadable) {
-        const { codes, links, ...message } = sandboxView(m, extractionsOf(m));
-        const code = codes[0] ?? null;
-        const link = links[0] ?? null;
-        if (code || link) {
+        if (extractionsOf(m).length) {
           if (!requested(m, callStart)) {
             if (!m.ignored_reported_at) unrequested.push({ email_id: m.id, from_site: senderSite(m.sender_domain) });
             continue;
@@ -409,16 +449,13 @@ export async function waitForCode(c: Context<AppEnv>) {
             raced = true;
             break;
           }
-          c.set("auditDetail", { email_id: m.id });
-          return c.json({
-            status: "found",
-            ...message,
-            code,
-            link,
-            sender_check: !site
-              ? "not checked: inbox created with any_sender"
-              : `passed: verified sender on ${site}` + (overridden ? ` (from_domain ignored: this inbox was created for ${inbox.for_domain})` : ""),
-          });
+          if (keyHash) {
+            await c.env.DB
+              .prepare("INSERT OR REPLACE INTO code_retries (key_hash, inbox_id, email_id, created_at) VALUES (?, ?, ?, ?)")
+              .bind(keyHash, inbox.id, m.id, nowIso())
+              .run();
+          }
+          return found(m);
         }
       }
       if (m.ignored_reported_at) continue;

@@ -44,6 +44,7 @@ async function purge(env: Env, inboxId: string): Promise<void> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM extractions WHERE message_id IN (SELECT id FROM messages WHERE inbox_id = ?)").bind(inboxId),
     env.DB.prepare("DELETE FROM messages WHERE inbox_id = ?").bind(inboxId),
+    env.DB.prepare("DELETE FROM code_retries WHERE inbox_id = ?").bind(inboxId),
     env.DB.prepare("UPDATE inboxes SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL").bind(nowIso(), inboxId),
   ]);
 }

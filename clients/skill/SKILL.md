@@ -118,10 +118,13 @@ No token but a `session.json`: go to step 3 of first run. Neither: do first run.
      waited, so ShellMail kept its code. If you asked for it, ask the site to resend, then call again.
    - `409 held_for_owner`: the email asks to approve a new device or sign-in, an app's access, or an account
      change. Stop and tell your human: "ShellMail is holding email `<email_id>` from `<from_site>` for you
-     (`<reason>`); only you should act on it." Never try to get its code or link another way.
+     (`<reason>`); only you should act on it. You can review it in your ShellMail account." Never try to get
+     its code or link another way.
 
    Each code is returned once. Call again after `found` only to wait for a new one (after asking the site to
-   resend). If a response is lost, the code will not come again: ask the site to resend.
+   resend). If a response may be lost, add `&retry_key=<random 8-64 chars>` and repeat the call with the same
+   key within 10 seconds: it returns the same answer. Otherwise the code will not come again: ask the site to
+   resend.
    - `422 no_code_found`: the site's email had nothing to extract. Call again if you expect another;
      otherwise tell your human.
    - `410 inbox_expired`: create a new inbox and redo the signup.

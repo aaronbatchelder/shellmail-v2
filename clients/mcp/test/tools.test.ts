@@ -78,14 +78,14 @@ describe("each tool", () => {
     const api = await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: found } });
     const r = await h!.call("wait_for_code", { inbox_id: IBX, from_domain: "github.com" });
     expect(r).toMatchObject({ isError: false, json: found });
-    expect(api.calls[0].query).toEqual({ wait: "30", from_domain: "github.com" });
+    expect(api.calls[0].query).toEqual({ wait: "30", from_domain: "github.com", retry_key: expect.any(String) });
   });
 
   it("wait_for_code: \"waiting\" (nothing yet) is a normal result, not an error", async () => {
     const waiting = { status: "waiting", code: null, link: null, waited_s: 50, emails_received: 0, next_step: "Nothing yet. Call wait_for_code again." };
     const api = await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: waiting } });
     expect(await h!.call("wait_for_code", { inbox_id: IBX, wait_seconds: 50 })).toMatchObject({ isError: false, json: waiting });
-    expect(api.calls[0].query).toEqual({ wait: "50" });
+    expect(api.calls[0].query).toEqual({ wait: "50", retry_key: expect.any(String) });
   });
 
   it("wait_for_code: refuses a wait above the server's 50 s cap without calling the API", async () => {
@@ -100,7 +100,7 @@ describe("each tool", () => {
     const api = await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 409, body: ignored } });
     const r = await h!.call("wait_for_code", { inbox_id: IBX, wait_seconds: 5 });
     expect(r).toMatchObject({ isError: true, json: ignored });
-    expect(api.calls[0].query).toEqual({ wait: "5" });
+    expect(api.calls[0].query).toEqual({ wait: "5", retry_key: expect.any(String) });
   });
 
   it("wait_for_code: says each code is handed over once, only while waiting", async () => {
@@ -129,6 +129,32 @@ describe("each tool", () => {
     const held = err("held_for_owner", { email_id: "eml_6", from_site: "github.com", reason: "new_sign_in", held: [], held_total: 1 });
     await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 409, body: held } });
     expect(await h!.call("wait_for_code", { inbox_id: IBX })).toMatchObject({ isError: true, json: held });
+  });
+
+  it("wait_for_code: retries once after a lost answer, with the same retry_key", async () => {
+    const found = { status: "found", email_id: "eml_1", code: "123456", link: null };
+    let n = 0;
+    const api = fakeApi({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: found } });
+    const flaky = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (n++ === 0) {
+        api.calls.push({ method: "GET", path: "lost", query: Object.fromEntries(new URL(String(input)).searchParams), headers: {}, body: null });
+        throw new TypeError("fetch failed");
+      }
+      return api.fetch(input, init);
+    }) as typeof fetch;
+    h = await connect(flaky, { envToken: TOKEN });
+    expect(await h!.call("wait_for_code", { inbox_id: IBX })).toMatchObject({ isError: false, json: found });
+    expect(api.calls).toHaveLength(2);
+    const [lost, retry] = api.calls;
+    expect(lost!.query.retry_key).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(retry!.query.retry_key).toBe(lost!.query.retry_key);
+  });
+
+  it("wait_for_code: uses a new retry_key on every call", async () => {
+    const api = await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: { status: "waiting" } } });
+    await h!.call("wait_for_code", { inbox_id: IBX, wait_seconds: 0 });
+    await h!.call("wait_for_code", { inbox_id: IBX, wait_seconds: 0 });
+    expect(api.calls[0]!.query.retry_key).not.toBe(api.calls[1]!.query.retry_key);
   });
 
   it("wait_for_email: waits after a cursor, trusted senders only by default", async () => {

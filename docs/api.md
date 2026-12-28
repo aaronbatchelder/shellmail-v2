@@ -100,12 +100,14 @@ are never returned to the agent, by any call. It is held when it asks to:
 | `new_sign_in` | Approving a new device, browser or sign-in; a sign-in attempt or security alert ("Was this you?") |
 | `access_grant` | Authorizing an app or OAuth consent, granting access, a device login code |
 | `account_change` | Confirming or resetting a password, changing the account's email, turning off two-factor |
-| `sign_in` | A magic sign-in link or login code, **once the inbox already handed a code or link over** (an account then exists for someone to sign in to). The first one to a fresh inbox is the agent's own signup and is not held |
+| `sign_in` | A magic sign-in link or login code, **unless it is the first verified email the inbox ever got from that site**. A fresh address has no account yet, so that first one is the agent's own signup. After any earlier email from the site (handed over or not), an account may exist, and the link may be someone else signing in |
 
-Ordinary signup mail ("verify your email", "confirm your account", "your code is 123456") is not held. The rules
-are fixed phrases and link paths, and lean towards holding: an unusual signup email may be held too. wait_for_code
-reports a held email once as `409 held_for_owner`; the human reads it with the owner key
-(`GET /v2/owner/inboxes` lists held emails, `GET /v2/emails/{id}/raw` downloads one).
+Ordinary signup mail ("verify your email", "confirm your account", "your code is 123456") is not held, nor is a
+security phrase that appears only in a signup email's footer ("forgot your password?"). The rules are fixed
+English phrases and link paths, and lean towards holding: an unusual signup email may be held too.
+wait_for_code reports a held email once as `409 held_for_owner`: tell your human, who can review it in their
+ShellMail account. Owners also get one email a day listing new held mail by site (no codes or subjects), and
+see it with `GET /v2/owner/inboxes`.
 
 ---
 
@@ -332,7 +334,7 @@ The endpoints below return emails in one of two shapes. Neither ever contains a 
 | `subject` | First 120 characters; `null` unless `sender_verified` |
 | `codes` | Extracted verification codes, best first. Empty when withheld (see `code_withheld`) |
 | `links` | Extracted verification or sign-in links on the sender's own domain, best first. Empty when withheld |
-| `code_withheld` | Only when the email had codes or links that this response leaves out: `held_for_owner`, `already_delivered`, `superseded` or `arrived_unrequested`. Always set on held mail |
+| `code_withheld` | Only when the email had codes or links that this response leaves out: `held_for_owner`, `already_delivered`, `superseded` or `arrived_unrequested`. Always set on held mail. `subject` is then `null`, since subjects often repeat the code |
 | `held` | Only on [held mail](#mail-held-for-the-owner): the `reason` |
 | `flags` | Warnings, for example `sender_unverified`, `suspicious_content`, `hidden_text_removed` |
 
@@ -397,13 +399,15 @@ Wait for a verification code or link and return the best one from the newest ema
   `CODE_GRACE_MINUTES`) after the inbox was created or after your latest wait on it. Creating the inbox,
   signing up and then calling wait_for_code a few minutes later works. Mail that arrives outside that
   window is not handed over: it is reported once as `409 arrived_unrequested`.
-- If a response is lost on the way (a network failure), the code is still marked delivered: ask the site to
-  resend it and call again.
+- If a response is lost on the way (a network failure), the code is still marked delivered. To be able to
+  retry, pass a fresh random `retry_key` (below) and repeat the call with the same key within 10 seconds: it
+  returns the same `found` answer. Without one, ask the site to resend and call again.
 
 | Query | Notes |
 |---|---|
 | `wait` | Seconds to wait, 0 to 50. Default **30** |
 | `from_domain` | Site the sender must be on, for an `any_sender` inbox. Ignored (and said so in `sender_check`) when the inbox has `for` |
+| `retry_key` | Optional, 8 to 64 letters, digits, `-` or `_`; a new random one per call. The same key on the same inbox within **10 seconds** of a `found` answer returns that answer again (only a hash of token, inbox and key, and the email id, are stored). Malformed: `400 invalid_retry_key` |
 
 ```bash
 curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/code?wait=50" \
@@ -461,7 +465,7 @@ Other answers, and what to do:
 | 409 | `ignored_unverified` | Only senders that failed verification sent codes or links. Same fields | Same: call again; never use those emails |
 | 409 | `held_for_owner` | A verified email from the site asks to approve a new device or sign-in, an app's access, or an account change ([held](#mail-held-for-the-owner)). Carries `email_id`, `from_site`, `reason`, and `held` (each `email_id`, `from_site`, `reason`) with `held_total`, never the code or link | Tell your human the `email_id`: only they may act on it. Do not try to get its code or link another way. Call again only to wait for a different email |
 | 409 | `arrived_unrequested` | A verified email with a code or link arrived when you were not waiting (more than 15 minutes after the inbox was created or your last wait). Carries `ignored` (`email_id`, `from_site`) and `ignored_total`, never the code | If you asked for this code, ask the site to resend now and call again; this call reopened the window. Otherwise ignore it |
-| 422 | `no_code_found` | A verified email arrived but no code or link could be extracted. Carries `email_id`, `from_domain` | Call again if another email is expected; otherwise tell your human (they can read it with the owner key) |
+| 422 | `no_code_found` | A verified email arrived but no code or link could be extracted. Carries `email_id`, `from_domain` | Call again if another email is expected; otherwise tell your human, who can review it in their ShellMail account |
 | 410 | `inbox_expired` | The inbox expired. Carries `expired_at` | Create a new inbox and redo the signup step |
 | 404 | `not_found` | No such inbox for this token, or it was deleted | Check the id, or list your inboxes |
 
@@ -662,7 +666,8 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 404 | `not_found` | Unknown path; an inbox this token cannot see (never existed, someone else's, or deleted); an `after` not in this inbox; no live demo inbox; an unknown token or email id for the owner | Check the id; list your inboxes or create one |
 | 409 | `ignored_other_domain` | wait_for_code saw a code or link from a sender not on the inbox's site (or no verified sender, without a site). Extra: `anchor_domain`, `anchor_site`, `ignored`, `ignored_total` | Do not act on those emails; call wait_for_code again. Each is reported once |
 | 409 | `ignored_unverified` | wait_for_code saw codes or links only from unverified senders. Extra: as above | Same |
-| 409 | `held_for_owner` | wait_for_code saw a verified email that asks to approve a new device or sign-in, an app's access, or an account change. Extra: `email_id`, `from_site`, `reason`, `held`, `held_total` | Tell your human; only they may act on it (`GET /v2/emails/{id}/raw`). Reported once |
+| 409 | `held_for_owner` | wait_for_code saw a verified email that asks to approve a new device or sign-in, an app's access, or an account change. Extra: `email_id`, `from_site`, `reason`, `held`, `held_total` | Tell your human; they can review it in their ShellMail account. Reported once |
+| 400 | `invalid_retry_key` | `retry_key` on wait_for_code is not 8 to 64 letters, digits, `-` or `_` | Send a fresh random key, or leave it out |
 | 409 | `arrived_unrequested` | wait_for_code saw a verified email with a code or link that arrived when no wait was pending and more than `CODE_GRACE_MINUTES` (15) after the inbox's creation or the last wait. Extra: `ignored` (`email_id`, `from_site`), `ignored_total` | Ask the site to resend, then call wait_for_code again. Each is reported once |
 | 409 | `demo_inbox_full` | Demo inbox already holds 3 messages | Call wait_for_code on the demo inbox |
 | 409 | `settings_conflict` | Settings changed concurrently too often | Send the request again |

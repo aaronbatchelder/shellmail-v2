@@ -4,3 +4,5 @@
 -- and for every message stored before this migration.
 ALTER TABLE messages ADD COLUMN held_reason TEXT;
 CREATE INDEX idx_messages_held ON messages(inbox_id) WHERE held_reason IS NOT NULL;
+-- The last daily digest of held mail emailed to the owner (src/held-digest.ts). NULL: never sent.
+ALTER TABLE owners ADD COLUMN held_digest_at TEXT;

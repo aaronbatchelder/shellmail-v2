@@ -1,5 +1,6 @@
 // The MCP tools. They mirror the Sandbox agent endpoints (spec sections 4 and 9) plus two first-run helpers.
 // Descriptions are part of the product: short, plain, saying when to use each tool and what it shows.
+import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -96,9 +97,19 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
     },
     (args) => {
       const wait = args.wait_seconds ?? DEFAULT_WAIT_S;
-      return run((token) =>
-        api.request("GET", `/v2/inboxes/${args.inbox_id}/code`, { token, query: { wait, from_domain: args.from_domain }, waitS: wait }),
-      );
+      // A code is handed over once. If the answer is lost on the way (the connection failed), one retry with the
+      // same retry_key gets the same answer back from the server, within its 10-second window.
+      const retryKey = randomUUID();
+      return run(async (token) => {
+        const ask = () =>
+          api.request("GET", `/v2/inboxes/${args.inbox_id}/code`, { token, query: { wait, from_domain: args.from_domain, retry_key: retryKey }, waitS: wait });
+        try {
+          return await ask();
+        } catch (e) {
+          if (e instanceof ApiFailure && e.body.error === "network_error") return ask();
+          throw e;
+        }
+      });
     },
   );
 
