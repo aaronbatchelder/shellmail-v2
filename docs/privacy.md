@@ -17,6 +17,13 @@ These live for the session's 72 hours. An approved session, which also holds the
 Rate-limit keys are HMACs too and are deleted after 25 hours. An unapproved session, its unclaimed owner,
 token, demo inbox and audit rows are deleted within about an hour of expiring.
 
+## Inboxes and owners
+
+Mail is kept for its inbox's life (24 hours by default, up to 30 days, or until deleted for a `keep` inbox), unless
+the owner turns on `discard_bodies`. When an inbox expires or is deleted, its mail goes with it, but the inbox
+record (address, its site, owner and token ids) is kept so an address is never handed out twice. Owner accounts
+are kept until the owner asks for deletion. The audit log is kept 90 days by default.
+
 ## Client header
 
 Clients identify themselves with `ShellMail-Client: <channel>/<version>`, where the channel is one of
