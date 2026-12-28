@@ -16,6 +16,8 @@ const ERROR_OUTCOMES: Partial<Record<string, Outcome>> = {
   ignored_other_domain: "ignored_other_domain",
   ignored_unverified: "ignored_unverified",
   no_code_found: "no_code_found",
+  held_for_owner: "held_for_owner",
+  arrived_unrequested: "arrived_unrequested",
 };
 
 // Mail wait_for_code skips because it could not be read ('unparsed' also matches html_unparsed).
