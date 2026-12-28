@@ -235,14 +235,21 @@ async function purgeUnclaimedBulk(env: Env, summary: RetentionSummary): Promise<
   for (const s of pending!.results as { client: string | null }[]) funnel(env, "expired_unapproved", s.client);
 }
 
-// Sessions past their 72 h whose owner stays (approved ones), and any left over: they and their links go.
+// An approved session stays this long after approval, so an agent that polls late (one without a demo
+// gets its token only from poll) still gets its token. Always past the session's 72 h.
+export const APPROVED_SESSION_KEEP_MS = 7 * DAY;
+// Sessions past their 72 h whose owner stays (approved ones, once APPROVED_SESSION_KEEP_MS has passed too),
+// and any left over: they and their links go. Binds: now, the approval cutoff.
+const SESSION_DUE = "expires_at <= ?1 AND (status != 'approved' OR approved_at IS NULL OR approved_at <= ?2)";
+
 async function deleteSessions(env: Env, summary: RetentionSummary): Promise<void> {
   const now = nowIso();
+  const cutoff = new Date(Date.now() - APPROVED_SESSION_KEEP_MS).toISOString();
   const db = env.DB;
   const [pending, , deletedSessions] = await db.batch([
     db.prepare("SELECT client FROM start_sessions WHERE expires_at <= ? AND status = 'pending'").bind(now),
-    db.prepare("DELETE FROM owner_codes WHERE purpose = 'link' AND session_id IN (SELECT id FROM start_sessions WHERE expires_at <= ?)").bind(now),
-    db.prepare("DELETE FROM start_sessions WHERE expires_at <= ?").bind(now),
+    db.prepare(`DELETE FROM owner_codes WHERE purpose = 'link' AND session_id IN (SELECT id FROM start_sessions WHERE ${SESSION_DUE})`).bind(now, cutoff),
+    db.prepare(`DELETE FROM start_sessions WHERE ${SESSION_DUE}`).bind(now, cutoff),
   ]);
   summary.sessions_deleted += deletedSessions!.meta.changes;
   for (const s of pending!.results as { client: string | null }[]) funnel(env, "expired_unapproved", s.client);

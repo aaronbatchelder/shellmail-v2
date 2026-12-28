@@ -82,19 +82,30 @@ describe("retention of unclaimed owners and sessions", () => {
     expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 0, sessions_deleted: 0 });
   });
 
-  it("leaves unexpired sessions and approved owners alone, and removes expired sessions of approved ones", async () => {
+  // An agent that started without a demo gets its token only from poll: an approval must not be lost
+  // because the agent polled after the session's 72 hours.
+  it("leaves unexpired sessions and approved owners alone, and keeps an approved session for poll 7 days after approval", async () => {
     quiet();
     const { runRetention } = await import("../src/retention");
-    const { approve, startAndLink } = await import("./start-helpers");
+    const { approve, poll, startAndLink } = await import("./start-helpers");
     const fresh = (await start({}, { ip: "203.0.113.1" })).json;
-    const a = await startAndLink("approved@example.com");
+    const a = await startAndLink("approved@example.com", { demo: false });
     await approve(a.link);
     expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 0, sessions_deleted: 0 });
     expect(await count("start_sessions")).toBe(2);
-    await env.DB.prepare("UPDATE start_sessions SET expires_at = ? WHERE status = 'approved'").bind(new Date(Date.now() - 1000).toISOString()).run();
+    // Past its 72 hours, approved 6 days ago: still there, and poll still hands over the token.
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    await env.DB.prepare("UPDATE start_sessions SET expires_at = ?, approved_at = ? WHERE status = 'approved'").bind(ago(1000), ago(6 * 24 * HOUR)).run();
+    expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 0, sessions_deleted: 0 });
+    const late = await poll(a.session.session_secret);
+    expect(late.json).toMatchObject({ status: "approved", agent_token: expect.stringMatching(/^sma_/) });
+    expect((await call("GET", "/v2/me", { token: late.json.agent_token })).json.status).toBe("approved");
+    // Seven days after approval it goes.
+    await env.DB.prepare("UPDATE start_sessions SET approved_at = ? WHERE status = 'approved'").bind(ago(7 * 24 * HOUR + 1000)).run();
     expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 0, sessions_deleted: 1 });
+    expect((await poll(a.session.session_secret)).json.error).toBe("session_expired");
+    expect((await call("GET", "/v2/inboxes", { token: late.json.agent_token })).status).toBe(200);
     expect(await count("owners WHERE email = 'approved@example.com' AND tier = 'verified'")).toBe(1);
-    expect((await call("GET", "/v2/inboxes", { token: a.session.demo.agent_token })).status).toBe(200);
     expect((await call("GET", "/v2/inboxes", { token: fresh.demo.agent_token })).status).toBe(200);
   });
 
