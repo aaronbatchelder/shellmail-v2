@@ -40,7 +40,7 @@ describe("held mail digest", () => {
     expect(memoryOutbox).toHaveLength(1);
     // A day later: the first two were in the last digest, the third was not.
     await env.DB.prepare("UPDATE messages SET received_at = ? WHERE subject NOT LIKE '%682913'").bind(ago(DAY + 120_000)).run();
-    await env.DB.prepare("UPDATE owners SET held_digest_at = ?").bind(ago(DAY + 60_000)).run();
+    await env.DB.prepare("UPDATE owners SET held_digest_at = ? WHERE id <> 'own_detached'").bind(ago(DAY + 60_000)).run();
     await sendHeldDigests(env);
     expect(memoryOutbox).toHaveLength(2);
     // Only mail since the last digest is counted.
@@ -60,7 +60,7 @@ describe("held mail digest", () => {
     await sendHeldDigests(env);
     expect(memoryOutbox).toEqual([]);
     await held(inbox.address);
-    await env.DB.prepare("UPDATE owners SET tier = 'unclaimed'").run();
+    await env.DB.prepare("UPDATE owners SET tier = 'unclaimed' WHERE id <> 'own_detached'").run();
     await sendHeldDigests(env);
     expect(memoryOutbox).toEqual([]);
   });

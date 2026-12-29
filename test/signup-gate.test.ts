@@ -119,7 +119,7 @@ describe("rate-limit identity", () => {
 
   it("stores the owner email as written", async () => {
     await signup("A.B+Shop@Gmail.com");
-    const row = await env.DB.prepare("SELECT email FROM owners").first<{ email: string }>();
+    const row = await env.DB.prepare("SELECT email FROM owners WHERE id <> 'own_detached'").first<{ email: string }>();
     expect(row!.email).toBe("a.b+shop@gmail.com");
   });
 });
@@ -296,7 +296,7 @@ describe("POST /v2/tokens limits", () => {
 
   it("refuses the 51st live token with 429 too_many_tokens, and counts only live ones", async () => {
     const { owner_key } = await signup();
-    const owner = (await env.DB.prepare("SELECT id FROM owners").first<{ id: string }>())!.id;
+    const owner = (await env.DB.prepare("SELECT id FROM owners WHERE id <> 'own_detached'").first<{ id: string }>())!.id;
     // Signup made one; seed 49 more, so 50 are live.
     for (let i = 0; i < 49; i++) {
       await env.DB.prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, created_at) VALUES (?, ?, ?, 'sandbox', ?)")
@@ -314,7 +314,7 @@ describe("POST /v2/tokens limits", () => {
 
   it("holds the live-token cap under parallel requests", async () => {
     const { owner_key } = await signup();
-    const owner = (await env.DB.prepare("SELECT id FROM owners").first<{ id: string }>())!.id;
+    const owner = (await env.DB.prepare("SELECT id FROM owners WHERE id <> 'own_detached'").first<{ id: string }>())!.id;
     for (let i = 0; i < 45; i++) {
       await env.DB.prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, created_at) VALUES (?, ?, ?, 'sandbox', ?)")
         .bind(`tok_seed${i}`, owner, `hash${i}`, new Date().toISOString()).run();

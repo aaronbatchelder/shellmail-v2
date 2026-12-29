@@ -178,7 +178,7 @@ describe("concurrent settings updates", () => {
       [{ allow_keep: false }, { discard_bodies: true }, { audit_retention_days: 7 }].map((body) => call("PUT", "/v2/settings", { token: owner_key, body })),
     );
     expect(results.map((r) => r.status)).toEqual([200, 200, 200]);
-    const row = await env.DB.prepare("SELECT settings_json FROM owners").first<{ settings_json: string }>();
+    const row = await env.DB.prepare("SELECT settings_json FROM owners WHERE id <> 'own_detached'").first<{ settings_json: string }>();
     expect(JSON.parse(row!.settings_json)).toMatchObject({ allow_keep: false, discard_bodies: true, audit_retention_days: 7 });
   });
 });
@@ -242,7 +242,7 @@ describe("owner inboxes", () => {
 
   it("returns at most 500", async () => {
     const { owner_key } = await signup();
-    const owner = (await env.DB.prepare("SELECT id FROM owners").first<{ id: string }>())!.id;
+    const owner = (await env.DB.prepare("SELECT id FROM owners WHERE id <> 'own_detached'").first<{ id: string }>())!.id;
     await env.DB.prepare(
       "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 501) " +
         "INSERT INTO inboxes (id, owner_id, address, created_at) SELECT 'ibx_' || i, ?, i || '@shellmail.test', '2026-01-01' FROM n",
@@ -270,7 +270,7 @@ describe("owner inboxes", () => {
   it("answers 404 for a malformed id without looking it up", async () => {
     const { owner_key } = await signup();
     // A row under such an id shows that the form is what refuses it.
-    await env.DB.prepare("INSERT INTO inboxes (id, owner_id, address, created_at) SELECT 'ibx_bad', id, 'bad@shellmail.test', '2026-01-01' FROM owners").run();
+    await env.DB.prepare("INSERT INTO inboxes (id, owner_id, address, created_at) SELECT 'ibx_bad', id, 'bad@shellmail.test', '2026-01-01' FROM owners WHERE id <> 'own_detached'").run();
     const r = await call("DELETE", "/v2/owner/inboxes/ibx_bad", { token: owner_key });
     expect([r.status, r.json.error]).toEqual([404, "not_found"]);
   });

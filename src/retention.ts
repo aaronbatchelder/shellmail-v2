@@ -5,6 +5,7 @@ import { DAY, HOUR } from "./lib/ratelimit";
 import { nowIso } from "./lib/time";
 import { clampCount, track, type Values } from "./metrics";
 import { purgeInbox } from "./purge";
+import { inboxCaps } from "./api/inboxes";
 import { funnel } from "./api/start";
 import { APPROVED_SESSION_KEEP_MS } from "./start";
 import { report, type RetentionStep } from "./sentry";
@@ -28,6 +29,7 @@ export interface RetentionSummary {
   codes_deleted: number;
   rate_events_deleted: number;
   audit_deleted: number;
+  owner_links_cut: number;
   // Logged, not recorded as values (retentionValues picks only the fields in VALUES.retention_run).
   unclaimed_purged: number;
   sessions_deleted: number;
@@ -43,6 +45,7 @@ export function retentionValues(s: RetentionSummary): Values<"retention_run"> {
     codes_deleted: clampCount(s.codes_deleted),
     rate_events_deleted: clampCount(s.rate_events_deleted),
     audit_deleted: clampCount(s.audit_deleted),
+    owner_links_cut: clampCount(s.owner_links_cut),
   };
 }
 
@@ -253,6 +256,55 @@ async function deleteSessions(env: Env, summary: RetentionSummary): Promise<void
   for (const s of pending!.results as { client: string | null }[]) funnel(env, "expired_unapproved", s.client);
 }
 
+// Which owner made an inbox is kept for OWNER_LINK_RETENTION_DAYS after the inbox ends, so an abuse report about
+// the address can be traced, then cut: the row stays, so the address is never handed out again (src/api/inboxes.ts),
+// but owner_id moves to DETACHED_OWNER (migration 0017), which nobody is and nothing lists, and the fields that name
+// the owner's tokens or the site it was for are cleared. Never sooner than the per-site cap looks back: that cap
+// counts the owner's inboxes by site_key, deleted and expired ones included.
+export const DETACHED_OWNER = "own_detached";
+const DEFAULT_OWNER_LINK_DAYS = 90;
+const MAX_OWNER_LINK_DAYS = 3650;
+// Inboxes cut per run, in 3 queries: a few runs a day keep up with any steady rate, and the purges, which come
+// after and can use up the run's D1 query allowance (50 on Workers Free), lose little.
+const DETACH_BATCH = 500;
+
+export function ownerLinkDays(env: Env): number {
+  const n = Number(env.OWNER_LINK_RETENTION_DAYS?.trim() || NaN);
+  const days = Number.isInteger(n) && n >= 1 ? Math.min(n, MAX_OWNER_LINK_DAYS) : DEFAULT_OWNER_LINK_DAYS;
+  return Math.max(days, inboxCaps(env).windowDays);
+}
+
+// COALESCE(expires_at, deleted_at) is when the inbox ended (deleting sets expires_at first, src/purge.ts); kept
+// inboxes have neither until their token is revoked. Read off idx_inboxes_link_due, which cut inboxes leave.
+const LINK_DUE = (n: number) => `owner_id <> '${DETACHED_OWNER}' AND COALESCE(expires_at, deleted_at) < ?${n}`;
+
+async function detachOwners(env: Env, summary: RetentionSummary): Promise<void> {
+  const db = env.DB;
+  const before = cutoff(ownerLinkDays(env));
+  const due = await db.prepare(`SELECT id, owner_id FROM inboxes WHERE ${LINK_DUE(1)} LIMIT ${DETACH_BATCH}`).bind(before).all<{ id: string; owner_id: string }>();
+  if (!due.results.length) return;
+  const ids = JSON.stringify(due.results.map((r) => r.id));
+  const owners = JSON.stringify([...new Set(due.results.map((r) => r.owner_id))]);
+  // One transaction, each statement checking again that the inbox is due and still linked.
+  const [, cut] = await db.batch([
+    // The owner's own audit rows name the inbox by id, and the id still leads to the address: the rows stay (the
+    // owner chose how long), without the id. Read off idx_audit_owner. Before the inboxes, while they still say whose.
+    db
+      .prepare(
+        "UPDATE audit_log SET target = NULL WHERE owner_id IN (SELECT value FROM json_each(?1)) AND target IN (SELECT value FROM json_each(?2)) " +
+          `AND EXISTS (SELECT 1 FROM inboxes WHERE id = audit_log.target AND owner_id = audit_log.owner_id AND ${LINK_DUE(3)})`,
+      )
+      .bind(owners, ids, before),
+    db
+      .prepare(
+        `UPDATE inboxes SET owner_id = '${DETACHED_OWNER}', for_domain = NULL, site_key = NULL, created_by_token = NULL, assigned_token = NULL ` +
+          `WHERE id IN (SELECT value FROM json_each(?1)) AND ${LINK_DUE(2)}`,
+      )
+      .bind(ids, before),
+  ]);
+  summary.owner_links_cut += cut!.meta.changes;
+}
+
 export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQueries = AUDIT_QUERIES } = {}): Promise<RetentionSummary> {
   const start = Date.now();
   const summary: RetentionSummary = {
@@ -261,6 +313,7 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
     codes_deleted: 0,
     rate_events_deleted: 0,
     audit_deleted: 0,
+    owner_links_cut: 0,
     unclaimed_purged: 0,
     sessions_deleted: 0,
   };
@@ -295,6 +348,8 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
     await purgeUnclaimed(env, start + budgetMs / 2, summary);
   });
   await step("start_sessions", () => deleteSessions(env, summary));
+  // Before the purges, which can use up the time and query allowance: 3 queries.
+  await step("owner_links", () => detachOwners(env, summary));
   await step("inboxes", () => purgeInboxes(env, start + budgetMs, summary));
 
   console.log("retention_run", JSON.stringify(summary));

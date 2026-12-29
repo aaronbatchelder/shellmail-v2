@@ -137,12 +137,12 @@ describe("I-4: /v2/start can't flood the database", () => {
     await start({}, { ip: "198.51.100.1" }); // with a demo inbox
     const past = new Date(Date.now() - 1000).toISOString();
     await env.DB.batch([
-      env.DB.prepare("UPDATE owners SET unclaimed_expires_at = ?").bind(past),
+      env.DB.prepare("UPDATE owners SET unclaimed_expires_at = ? WHERE id <> 'own_detached'").bind(past),
       env.DB.prepare("UPDATE start_sessions SET expires_at = ?").bind(past),
     ]);
     const m = captureMetrics();
     expect(await runRetention({ ...env, RETENTION_MAX_INBOXES: "1" })).toMatchObject({ unclaimed_purged: 6 });
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owners").first<number>("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owners WHERE id <> 'own_detached'").first<number>("n")).toBe(0);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens").first<number>("n")).toBe(0);
     expect(m.of("start_funnel").filter(([s]) => s === "expired_unapproved")).toHaveLength(6);
   });
@@ -252,7 +252,7 @@ describe("M-1: an unclaimed token stops at its owner's expiry", () => {
     const s = (await start()).json;
     const tok = s.demo.agent_token;
     expect((await call("GET", "/v2/inboxes", { token: tok })).status).toBe(200);
-    await env.DB.prepare("UPDATE owners SET unclaimed_expires_at = ?").bind(new Date(Date.now() - 1000).toISOString()).run();
+    await env.DB.prepare("UPDATE owners SET unclaimed_expires_at = ? WHERE id <> 'own_detached'").bind(new Date(Date.now() - 1000).toISOString()).run();
     expect((await call("GET", "/v2/inboxes", { token: tok })).status).toBe(401);
     expect((await call("GET", `/v2/inboxes/${s.demo.inbox_id}/code?wait=0`, { token: tok })).status).toBe(401);
   });

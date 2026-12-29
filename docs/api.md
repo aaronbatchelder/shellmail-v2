@@ -641,6 +641,8 @@ Delete any of the owner's inboxes. `200 {"deleted": true}`.
 
 Query `limit` (1 to 500, default 100). `200`: `{"entries": [{"ts", "token_id", "action", "target", "result", "detail_json"}, ...]}`,
 newest first. Every agent call and every refusal of a known token is logged. Entries never contain email content.
+An entry about an inbox that ended more than 90 days ago no longer names it: its `target` is `null` (see
+[Inboxes and owners](privacy.md#inboxes-and-owners)).
 
 ### GET /v2/emails/{id}/raw
 

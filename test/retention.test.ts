@@ -40,11 +40,12 @@ it("purges expired inboxes, old codes, rate events and old audit entries", async
   await env.DB.prepare("INSERT INTO owner_codes (email, purpose, code_hash, expires_at) VALUES ('old@example.com', 'signup', 'h', '2000-01-01')").run();
   await env.DB.prepare("INSERT INTO owner_codes (email, purpose, code_hash, expires_at) VALUES ('new@example.com', 'signup', 'h', '2999-01-01')").run();
   await env.DB.prepare("INSERT INTO rate_events (key, ts) VALUES ('x', '2000-01-01')").run();
-  await env.DB.prepare("INSERT INTO audit_log (ts, owner_id, action, result) SELECT '2000-01-01', id, 'old', 'ok' FROM owners").run();
+  await env.DB.prepare("INSERT INTO audit_log (ts, owner_id, action, result) SELECT '2000-01-01', id, 'old', 'ok' FROM owners WHERE id <> 'own_detached'").run();
 
   const summary = await runRetention(env);
 
-  expect(summary).toEqual({ inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 1, rate_events_deleted: 1, audit_deleted: 1, unclaimed_purged: 0, sessions_deleted: 0 });
+  // The inbox expired in 2000, long past the 90 days its owner stays linked to it (test/owner-link-expiry.test.ts).
+  expect(summary).toEqual({ inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 1, rate_events_deleted: 1, audit_deleted: 1, owner_links_cut: 1, unclaimed_purged: 0, sessions_deleted: 0 });
   expect((await env.DB.prepare("SELECT deleted_at FROM inboxes WHERE id = ?").bind(inbox.inbox_id).first<any>()).deleted_at).toBeTruthy();
   expect(await env.MAIL.head(key)).toBeNull();
   expect(await env.MAIL.head(keptKey)).not.toBeNull();
@@ -56,7 +57,7 @@ it("purges expired inboxes, old codes, rate events and old audit entries", async
   expect(await count("audit_log WHERE action = 'owner.signup'")).toBe(1);
 
   // Running again finds nothing left to do.
-  expect(await runRetention(env)).toEqual({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0, unclaimed_purged: 0, sessions_deleted: 0 });
+  expect(await runRetention(env)).toEqual({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 0, audit_deleted: 0, owner_links_cut: 0, unclaimed_purged: 0, sessions_deleted: 0 });
 });
 
 it("finishes purging a queued deleted inbox that still holds mail", async () => {
@@ -318,5 +319,5 @@ it("runs from the scheduled handler and logs counts only", async () => {
   await waitOnExecutionContext(ctx);
 
   expect(await count("rate_events")).toBe(0);
-  expect(logged).toHaveBeenCalledWith("retention_run", JSON.stringify({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 1, audit_deleted: 0, unclaimed_purged: 0, sessions_deleted: 0 }));
+  expect(logged).toHaveBeenCalledWith("retention_run", JSON.stringify({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 1, audit_deleted: 0, owner_links_cut: 0, unclaimed_purged: 0, sessions_deleted: 0 }));
 });

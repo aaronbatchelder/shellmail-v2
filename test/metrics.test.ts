@@ -10,7 +10,7 @@ const withBinding = () => {
   return { env: { METRICS: { writeDataPoint } } as unknown as Env, writeDataPoint };
 };
 
-const RETENTION = { inboxes_purged: 2, inboxes_failed: 1, codes_deleted: 0, rate_events_deleted: 5, audit_deleted: 0 };
+const RETENTION = { inboxes_purged: 2, inboxes_failed: 1, codes_deleted: 0, rate_events_deleted: 5, audit_deleted: 0, owner_links_cut: 3 };
 
 describe("track", () => {
   it("writes the event and its dimensions in declared order", () => {
@@ -22,7 +22,7 @@ describe("track", () => {
   it("writes an event's values after the count", () => {
     const { env: e, writeDataPoint } = withBinding();
     track(e, "retention_run", { had_failures: true }, RETENTION);
-    expect(writeDataPoint).toHaveBeenCalledWith({ indexes: ["retention_run"], blobs: ["retention_run", "true"], doubles: [1, 2, 1, 0, 5, 0] });
+    expect(writeDataPoint).toHaveBeenCalledWith({ indexes: ["retention_run"], blobs: ["retention_run", "true"], doubles: [1, 2, 1, 0, 5, 0, 3] });
   });
 
   it("is a no-op without a METRICS binding", () => {

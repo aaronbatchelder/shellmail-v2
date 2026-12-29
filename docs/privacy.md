@@ -18,6 +18,24 @@ Rate-limit keys are HMACs too and are deleted after 25 hours. An unapproved sess
 token, demo inbox and audit rows are deleted within about an hour of expiring. Only the demo inbox's random
 address is kept, with nothing linking it to anyone, so that it is never issued to another inbox.
 
+## Inboxes and owners
+
+Every inbox address is random, and once given out it is never given to anyone else. To keep that promise we
+keep each address forever, even after its inbox is deleted or expires. We keep nothing else with it for long.
+
+While an inbox is live, and for 90 days after it ends (it is deleted or expires), we keep which owner made
+it, so that if someone reports abuse from that address we can find who was responsible. After those 90
+days we remove that link. The address stays, but nothing we keep says whose it was: not the owner, not the
+agent token that made it, and not the site it was for. The owner's own audit log stops naming that inbox
+too, even if the owner chose to keep their log for longer. An inbox kept with `keep: true` has no end while
+it is live, so it stays linked to its owner until it ends.
+
+The mail itself goes much sooner: an inbox's messages are deleted by the next hourly cleanup after it ends, or a few runs later when many inboxes end at once.
+
+Self-hosters can change the 90 days with `OWNER_LINK_RETENTION_DAYS`. It is never shorter than the per-site
+inbox window (`SITE_INBOX_WINDOW_DAYS`, 30 days by default), because that limit counts an owner's past
+inboxes for each site.
+
 ## Client header
 
 Clients identify themselves with `ShellMail-Client: <channel>/<version>`, where the channel is one of

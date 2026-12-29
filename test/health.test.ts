@@ -10,7 +10,7 @@ it("answers /health", async () => {
 });
 
 it("has the schema applied", async () => {
-  const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM owners").first<{ n: number }>();
+  const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM owners WHERE id <> 'own_detached'").first<{ n: number }>();
   expect(row?.n).toBe(0);
 });
 
