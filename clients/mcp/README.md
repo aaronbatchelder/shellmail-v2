@@ -93,7 +93,7 @@ the setup was never approved and expired), the MCP server deletes the file and t
 
 | Tool | Use it when | Calls |
 |---|---|---|
-| `create_inbox` | A site asks for an email address. `for` (the site's domain) is required; `any_sender: true` with `for: null` is a discouraged opt-out. | `POST /v2/inboxes` |
+| `create_inbox` | A site asks for an email address. `for` (the site's domain) is required; `any_sender: true` with `for: null` is a discouraged opt-out. `keep: true` for a site you come back to. | `POST /v2/inboxes` |
 | `wait_for_code` | You just gave a site the address and need its code or link. | `GET /v2/inboxes/{id}/code?wait=` |
 | `wait_for_email` | You expect an email that may have no code, or want to watch for more. | `GET /v2/inboxes/{id}/emails?wait=` |
 | `list_emails` | You want to see what has already arrived, without waiting. | `GET /v2/inboxes/{id}/emails` |
@@ -107,7 +107,9 @@ call after 60. When `wait_for_code` ends with nothing, it answers `status: "wait
 agent calls it again.
 
 Errors come back exactly as the API sends them, `{error, message, next_step}`, so the agent always gets a
-next step. The client never rewrites them.
+next step. The client never rewrites them. For example, an owner may create only 2 inboxes per site in 30
+days (`site_cap_reached`, with `retry_after_s`) and hold 10 at once (`inbox_cap_reached`): the `next_step`
+tells the agent to reuse its inbox for that site, or to delete one it no longer needs.
 
 Each code or link is handed over once, and only if it arrived while the agent was waiting (or within 15
 minutes of creating the inbox or its last wait); otherwise `wait_for_code` answers `arrived_unrequested`

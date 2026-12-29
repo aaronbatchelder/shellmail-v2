@@ -3,7 +3,7 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { pendingVerifyUrl } from "./app";
-import { INBOXES_PER_HOUR, MAX_ACTIVE_INBOXES_PER_OWNER, PROBATION_INBOXES, agentOf } from "./inboxes";
+import { INBOXES_PER_HOUR, PROBATION_INBOXES, agentOf, inboxCaps } from "./inboxes";
 import { MAX_WAIT_S } from "../lib/http";
 import { nowIso } from "../lib/time";
 import { readSettings } from "../settings";
@@ -30,6 +30,7 @@ export async function whoAmI(c: Context<AppEnv>) {
     .first<{ email: string; settings_json: string | null; probation_until: string | null }>();
   const settings = readSettings(row?.settings_json);
   const probation = row?.probation_until && row.probation_until > nowIso() ? row.probation_until : null;
+  const caps = inboxCaps(c.env);
   return c.json({
     status: "approved",
     claimed: true,
@@ -41,7 +42,9 @@ export async function whoAmI(c: Context<AppEnv>) {
       inbox_default_ttl: settings.default_ttl,
       inbox_max_ttl: settings.max_ttl,
       keep_allowed: settings.allow_keep,
-      max_live_inboxes: probation ? PROBATION_INBOXES : MAX_ACTIVE_INBOXES_PER_OWNER,
+      max_live_inboxes: probation ? Math.min(PROBATION_INBOXES, caps.live) : caps.live,
+      max_inboxes_per_site: caps.site,
+      site_window_days: caps.windowDays,
       inboxes_per_hour: INBOXES_PER_HOUR,
     },
     next_step: "This token is approved. Create an inbox with create_inbox (POST /v2/inboxes), then wait for the code with wait_for_code.",

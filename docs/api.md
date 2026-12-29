@@ -300,7 +300,9 @@ Approved, `200`:
     "inbox_default_ttl": "24h",
     "inbox_max_ttl": "30d",
     "keep_allowed": true,
-    "max_live_inboxes": 500,
+    "max_live_inboxes": 10,
+    "max_inboxes_per_site": 2,
+    "site_window_days": 30,
     "inboxes_per_hour": 60
   },
   "next_step": "This token is approved. Create an inbox with create_inbox (POST /v2/inboxes), then wait for the code with wait_for_code."
@@ -308,7 +310,8 @@ Approved, `200`:
 ```
 
 `owner` is the owner's email, masked. `probation_until` is set, and `max_live_inboxes` is 3, while a token
-added to an existing account is on probation.
+added to an existing account is on probation. `max_inboxes_per_site` and `site_window_days` are the
+[per-site cap](#per-site-and-live-inbox-caps).
 
 Not yet approved (only possible with a demo token), `200`:
 
@@ -372,8 +375,37 @@ curl -s -X POST https://api.shellmail.ai/v2/inboxes \
 Create one inbox per signup. `for` is stored as the host you gave; a bare public suffix (`co.uk`,
 `github.io`) is refused with `400 invalid_domain`.
 
+#### Per-site and live-inbox caps
+
+- **Per site:** an owner may create at most 2 inboxes for the same site in any rolling 30 days. The site is
+  the registrable domain of `for` (`login.github.com`, `www.github.com` and `github.com` are all `github.com`;
+  a tenant of a shared suffix such as `my-app.vercel.app` is its own site). Deleted and expired inboxes count,
+  so deleting an inbox and creating another does not reset it. `any_sender` inboxes share one bucket of their
+  own with the same cap. Past it: `429 site_cap_reached`, with `retry_after_s` (seconds until the window has
+  room again: the oldest counted inbox leaves it). Reuse the inbox you already have for that site; for a site
+  you will come back to, create it with `keep: true` (if the owner allows it).
+- **Live inboxes:** at most 10 live (not deleted, not expired) inboxes per owner, across all its tokens. Past
+  it: `429 inbox_cap_reached`. Delete an inbox you no longer need, or wait for one to expire.
+
+When more than one applies, `site_cap_reached` is returned first, then `probation_limit`, then
+`inbox_cap_reached`. Self-hosted servers set the numbers with `SITE_INBOX_CAP`, `SITE_INBOX_WINDOW_DAYS` and
+`LIVE_INBOX_CAP` (see `docs/deploy.md`).
+
+```json
+{
+  "error": "site_cap_reached",
+  "message": "This owner already created 2 inboxes for github.com in the last 30 days, and 2 is the most allowed. Deleted and expired inboxes count too.",
+  "next_step": "Reuse the inbox you already have for github.com instead of creating another: list_inboxes (GET /v2/inboxes) shows the live ones, and wait_for_code works on it again. For a site you will come back to, create the inbox with keep: true (if your owner allows it) so it does not expire. A new one is possible in 12 days.",
+  "retry_after_s": 1036800
+}
+```
+
+Inbox addresses are random, never a role name (`abuse`, `postmaster`, `admin`, `support`, `noreply` and the
+others in `RESERVED_LOCAL_PARTS`, `src/lib/addresses.ts`), and an address is never handed out twice, even after
+its inbox is deleted.
+
 Errors: `for_required`, `invalid_any_sender`, `invalid_domain`, `invalid_ttl`, `ttl_too_long` (carries `max_ttl`), `invalid_keep`,
-`keep_not_allowed`, `too_many_inboxes`, `probation_limit`, `rate_limited`, `claim_required`,
+`keep_not_allowed`, `site_cap_reached` (carries `retry_after_s`), `inbox_cap_reached`, `probation_limit`, `rate_limited`, `claim_required`,
 `address_unavailable`.
 
 ### GET /v2/inboxes
@@ -678,7 +710,8 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 410 | `body_discarded` | Raw body not kept | Use the extracted codes and links |
 | 422 | `no_code_found` | A verified email arrived with nothing extractable. Extra: `email_id`, `from_domain` | Call again if another email is expected, or ask your human to inspect it. Reported once |
 | 429 | `rate_limited` | A rate limit was hit. From `POST /v2/start` it carries `retry_after_s`; elsewhere `next_step` says how long to wait | Wait as told, then retry. There is no `Retry-After` header |
-| 429 | `too_many_inboxes` | Owner has 500 live inboxes | Delete some, or wait for expiry |
+| 429 | `site_cap_reached` | Owner created 2 inboxes for this site (or 2 `any_sender` inboxes) in the last 30 days, deleted and expired ones included. Extra: `retry_after_s` | Reuse the inbox you already have for the site (`keep: true` for one you will come back to), or wait `retry_after_s` |
+| 429 | `inbox_cap_reached` | Owner has 10 live inboxes | Delete an inbox you no longer need, or wait for one to expire |
 | 429 | `too_many_tokens` | Owner has 50 live tokens | Revoke unused tokens (`DELETE /v2/tokens/{id}`) |
 | 429 | `demo_already_sent` | Second demo send in one session | Call wait_for_code on the demo inbox |
 | 500 | `internal_error` | Bug on the server | Retry; report it if it persists |
@@ -698,7 +731,7 @@ signup after cutover), `site_busy`, `sandbox_busy` (anonymous real-site inboxes)
 ## Rate limits and caps
 
 Limits a client will meet in normal use. A `429 rate_limited` says in `next_step` how long to wait; from
-`POST /v2/start` it also has `retry_after_s`. There is no `Retry-After` header.
+`POST /v2/start` it also has `retry_after_s`, as does `429 site_cap_reached`. There is no `Retry-After` header.
 
 **Agent**
 
@@ -709,7 +742,8 @@ Limits a client will meet in normal use. A `429 rate_limited` says in `next_step
 | `POST /v2/start/poll` | 120 a minute per session, counting only polls that answer at once | `429 rate_limited` |
 | Pending session | 72 hours; an approved one stays pollable 7 days after approval | `410 session_expired` |
 | `POST /v2/inboxes` | 60 an hour per token | `429 rate_limited` |
-| Live inboxes | 500 per owner; 3 per token on probation | `429 too_many_inboxes`, `403 probation_limit` |
+| Inboxes per site | 2 per owner per site (registrable domain of `for`) in any rolling 30 days, deleted and expired ones included; `any_sender` inboxes are one bucket | `429 site_cap_reached` with `retry_after_s` |
+| Live inboxes | 10 per owner; 3 per token on probation | `429 inbox_cap_reached`, `403 probation_limit` |
 | `wait` on long polls | 50 seconds at most | clamped |
 | Demo inboxes (self-hosted only) | 1,000 a day by default, then `demo` is `null`; once per session for `/v2/demo/send`; inbox lives 1 hour | `429 demo_already_sent` |
 
@@ -738,4 +772,5 @@ limit of their own; use `wait` rather than tight loops.
 | Demo inbox | 3 messages in total, only from ShellMail's demo sender |
 
 Self-hosted servers may change the service-wide caps (`START_HOURLY_CAP`, `START_DEMO_DAILY_CAP`,
-`OWNER_MAIL_DAILY_CAP`); see `docs/deploy.md`.
+`OWNER_MAIL_DAILY_CAP`) and the per-owner inbox caps (`SITE_INBOX_CAP`, `SITE_INBOX_WINDOW_DAYS`,
+`LIVE_INBOX_CAP`); see `docs/deploy.md`.

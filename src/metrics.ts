@@ -35,6 +35,8 @@ export const EVENTS = {
   owner_code_email: { purpose: ["signup", "recover", "link", "notice"], result: ["sent", "failed", "misconfigured"] },
   inbox_created: { anchored: BOOL, keep: BOOL, synthetic: BOOL, client: CLIENTS },
   first_inbox: { client: CLIENTS },
+  // create_inbox refused by a per-owner cap: the owner's inboxes for one site in the window, or its live inboxes.
+  inbox_refused: { reason: ["site_cap", "live_cap"], anchored: BOOL, synthetic: BOOL, client: CLIENTS },
   email_received: {
     outcome: ["stored", "deferred", "store_failed", "rejected_unknown_address", "rejected_too_large", "rejected_inbox_full", "rejected_sender"],
     verified: BOOL,

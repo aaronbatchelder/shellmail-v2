@@ -50,7 +50,9 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
         "Create a fresh email address for one signup or verification. Use this when a website or app asks for an email " +
         "address and will send a code or link. `for` is required: the domain of the site you are signing up for (like " +
         "github.com). Only verified mail from that site counts, which blocks lookalike phishing. Give the site the returned " +
-        "address, then call wait_for_code. " +
+        "address, then call wait_for_code. Reuse an inbox you already have for the same site (list_inboxes) rather than " +
+        "creating another: each owner may create only a few per site a month, and hold only a few at once. If this " +
+        "refuses with site_cap_reached or inbox_cap_reached, follow its next_step. " +
         `${SAFETY} On a new install the first call instead returns an approval link for your human: follow its next_step.`,
       inputSchema: {
         for: z
@@ -63,12 +65,16 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
           .optional()
           .describe("Discouraged. true creates an inbox not bound to a site: a code from any verified sender then counts. Use only when you cannot know the site, with for: null."),
         ttl: z.string().regex(/^\d{1,4}[mhd]$/).optional().describe("How long the inbox lives, like 30m, 2h or 7d. Default: your owner's setting."),
+        keep: z
+          .boolean()
+          .optional()
+          .describe("true for an inbox that does not expire, for a site you will come back to. Only if your owner allows it (otherwise keep_not_allowed)."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     (args) =>
       run(
-        (token) => api.request("POST", "/v2/inboxes", { token, body: compact({ for: args.for ?? undefined, any_sender: args.any_sender, ttl: args.ttl }) }),
+        (token) => api.request("POST", "/v2/inboxes", { token, body: compact({ for: args.for ?? undefined, any_sender: args.any_sender, ttl: args.ttl, keep: args.keep }) }),
         // A brand-new install: the inbox needs approval first, so say that rather than fail.
         { onStart: true },
       ),

@@ -12,6 +12,8 @@
   // Optional var RESERVED_EMAIL_DOMAINS: comma list of more domains refused as owner emails, besides DOMAIN (docs/deploy.md).
   // Optional var OWNER_MAIL_DAILY_CAP: code emails per rolling 24 h across all owners (default 80, for Resend Free).
   // Optional var RETENTION_MAX_INBOXES: inboxes purged per hourly run (default and cap 200). About 8 suits Workers Free.
+  // Optional vars SITE_INBOX_CAP (default 2) and SITE_INBOX_WINDOW_DAYS (default 30): inboxes one owner may create per site
+  // in a rolling window, deleted ones included. LIVE_INBOX_CAP (default 10, at most 500): live inboxes per owner.
   // No-signup first run (docs/deploy.md): optional vars TRY_DOMAIN (demo inboxes; unset = no demo), START_DEMO_DAILY_CAP
   // (default 1000), START_HOURLY_CAP (default 200), DEMO_FROM (default demo@DOMAIN), TURNSTILE_SITE_KEY, and secret TURNSTILE_SECRET. Without both
   // Turnstile keys the sign-in link page fails closed (it works keyless only with MAILER_MODE=memory).

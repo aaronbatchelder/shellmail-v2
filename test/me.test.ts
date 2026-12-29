@@ -19,7 +19,7 @@ describe("GET /v2/me", () => {
       profile: "sandbox",
       owner: "a•••@example.com",
       probation_until: null,
-      limits: { max_wait_s: 50, inbox_default_ttl: "24h", inbox_max_ttl: "30d", keep_allowed: true, max_live_inboxes: 500, inboxes_per_hour: 60 },
+      limits: { max_wait_s: 50, inbox_default_ttl: "24h", inbox_max_ttl: "30d", keep_allowed: true, max_live_inboxes: 10, max_inboxes_per_site: 2, site_window_days: 30, inboxes_per_hour: 60 },
       next_step: expect.stringMatching(/create_inbox/),
     });
     expect(r.text).not.toMatch(/alice@|tok_|own_/);

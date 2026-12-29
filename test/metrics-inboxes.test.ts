@@ -34,7 +34,7 @@ it("counts a first inbox once, even after the first one is deleted", async () =>
 it("counts a first inbox exactly once when two are created at the same moment", async () => {
   const { agent_token: token } = await signup("race@example.com");
   const m = captureMetrics();
-  const created = await Promise.all([1, 2, 3].map(() => callWith("POST", "/v2/inboxes", { token, body: { any_sender: true } })));
+  const created = await Promise.all([1, 2, 3].map((i) => callWith("POST", "/v2/inboxes", { token, body: { for: `race${i}.com` } })));
   expect(created.map((r) => r.status)).toEqual([201, 201, 201]);
   expect(m.of("first_inbox")).toEqual([["none"]]);
 });

@@ -15,7 +15,8 @@ These live for the session's 72 hours. An approved session, which also holds the
 7 days after approval, so a late poll still gets its token.
 
 Rate-limit keys are HMACs too and are deleted after 25 hours. An unapproved session, its unclaimed owner,
-token, demo inbox and audit rows are deleted within about an hour of expiring.
+token, demo inbox and audit rows are deleted within about an hour of expiring. Only the demo inbox's random
+address is kept, with nothing linking it to anyone, so that it is never issued to another inbox.
 
 ## Client header
 

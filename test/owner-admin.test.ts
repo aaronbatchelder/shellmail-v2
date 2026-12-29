@@ -194,7 +194,9 @@ it("answers 404 for a settings update when the owner row is gone", async () => {
   expect([r.status, r.json.error]).toEqual([404, "not_found"]);
 });
 
-const newInbox = async (token: string, body: object = {}) => (await call("POST", "/v2/inboxes", { token, body: inboxBody(body) })).json;
+// These tests are not about the per-site cap: more any_sender inboxes than it allows.
+const newInbox = async (token: string, body: object = {}) =>
+  (await call("POST", "/v2/inboxes", { token, body: inboxBody(body), env: { SITE_INBOX_CAP: "50" } })).json;
 const expiry = async (id: string) =>
   (await env.DB.prepare("SELECT expires_at FROM inboxes WHERE id = ?").bind(id).first<{ expires_at: string | null }>())!.expires_at;
 const WEEK = 7 * 24 * 3_600_000;

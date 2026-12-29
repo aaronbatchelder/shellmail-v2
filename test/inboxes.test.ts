@@ -69,7 +69,8 @@ describe("create_inbox", () => {
   it("validates a ttl sent with keep, then ignores it", async () => {
     const { agent_token } = await signup();
     for (const ttl of ["soon", 5]) expect((await create(agent_token, { keep: true, ttl })).error, String(ttl)).toBe("invalid_ttl");
-    for (const ttl of ["2h", "90d", null]) expect((await create(agent_token, { keep: true, ttl })).expires_at, String(ttl)).toBeNull();
+    // One site each: two inboxes per site is the cap.
+    for (const ttl of ["2h", "90d", null]) expect((await create(agent_token, { keep: true, ttl, for: `keep-${ttl}.com` })).expires_at, String(ttl)).toBeNull();
   });
 
   it("refuses a `for` that does not name one site", async () => {
@@ -110,19 +111,22 @@ describe("create_inbox", () => {
     expect(await count("inboxes")).toBe(1);
   });
 
-  it("caps active inboxes per owner", async () => {
+  it("never lets LIVE_INBOX_CAP go past 500 live inboxes per owner", async () => {
     const { agent_token } = await signup();
-    const first = await create(agent_token);
+    const o = { env: { LIVE_INBOX_CAP: "100000" } };
+    const first = (await call("POST", "/v2/inboxes", { token: agent_token, body: { for: "first.com" }, ...o })).json;
     await env.DB
       .prepare(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 499) " +
-          "INSERT INTO inboxes (id, owner_id, address, created_at) SELECT 'ibx_seed' || i, owner_id, 'seed' || i || '@shellmail.test', created_at FROM inboxes, n WHERE id = ?",
+          "INSERT INTO inboxes (id, owner_id, address, site_key, created_at) SELECT 'ibx_seed' || i, owner_id, 'seed' || i || '@shellmail.test', 'seed' || i || '.com', created_at FROM inboxes, n WHERE id = ?",
       )
       .bind(first.inbox_id)
       .run();
-    expect((await create(agent_token)).error).toBe("too_many_inboxes");
+    const r = await call("POST", "/v2/inboxes", { token: agent_token, body: { for: "acme.com" }, ...o });
+    expect([r.status, r.json.error]).toEqual([429, "inbox_cap_reached"]);
+    expect(r.json.message).toMatch(/500 live inboxes, and 500 is the most/);
     await call("DELETE", `/v2/inboxes/${first.inbox_id}`, { token: agent_token });
-    expect((await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } })).status).toBe(201);
+    expect((await call("POST", "/v2/inboxes", { token: agent_token, body: { for: "acme.com" }, ...o })).status).toBe(201);
   });
 });
 
