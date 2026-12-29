@@ -4,6 +4,11 @@ export interface Env {
   DOMAIN: string;
   // Optional sender for owner-code emails; defaults to noreply@DOMAIN. Must be a domain verified with the mail provider.
   MAIL_FROM?: string;
+  // Optional comma list of more domains ShellMail addresses live on (one being retired, say), published at
+  // GET /domains with DOMAIN and TRY_DOMAIN. Inboxes are still only created on DOMAIN.
+  EXTRA_MAIL_DOMAINS?: string;
+  // Optional domain of the abuse@ and security@ contacts on /abuse and /.well-known/security.txt (default DOMAIN).
+  CONTACT_DOMAIN?: string;
   // Optional comma list of more domains (and their subdomains) refused as owner emails, besides DOMAIN.
   RESERVED_EMAIL_DOMAINS?: string;
   // Most owner code emails sent in any 24 hours, across all owners (default 80, for Resend Free's 100 a day).

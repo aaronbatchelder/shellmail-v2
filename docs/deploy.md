@@ -12,6 +12,27 @@
 - Held-mail digest: after each hourly retention run, owners with new held mail from verified senders get one email a day (counts per site and how to read them; no codes, links or subjects), at most 50 owners a run. Digests have their own cap, optional var `HELD_DIGEST_DAILY_CAP` (default 20 in any rolling 24 hours), never more than a quarter of `OWNER_MAIL_DAILY_CAP`, so signup, sign-in and recovery mail always keeps at least three quarters. Each digest also spends one slot of `OWNER_MAIL_DAILY_CAP`. The owner is claimed before any budget is spent, so overlapping runs spend one unit. When a cap is reached the run stops and the rest are told later. Unclaimed owners get none.
 - Optional var `CODE_GRACE_MINUTES` (whole minutes, 1 to 1440, default 15): how long after an inbox is created, or after the agent's latest wait on it, arriving mail may hand its code to the agent. Mail arriving later is reported as `409 arrived_unrequested`. Raise it if your agents' signups often take longer; lowering it narrows the time in which a page that tricks the agent could get a code mailed to it and handed over.
 
+## Trust pages
+
+`GET /abuse`, `GET /.well-known/security.txt`, `GET /domains`, `GET /agents.md` and `GET /llms.txt` (see
+[Public endpoints](api.md#public-endpoints)) are built from this deployment's settings, so a self-hosted copy
+publishes its own values. Two optional vars:
+
+| Var | Default | What it does |
+|---|---|---|
+| `CONTACT_DOMAIN` | `DOMAIN` | The domain of the `abuse@` and `security@` addresses on `/abuse` and in `security.txt`. Set it when those mailboxes live elsewhere (for example on your website's domain). A value that is not a host name means the default |
+| `EXTRA_MAIL_DOMAINS` | unset | Comma list of more domains your addresses live on (one you are moving off, say), published at `/domains` after `DOMAIN` and `TRY_DOMAIN`. Publishing only: inboxes are still created on `DOMAIN` alone. Malformed entries are skipped |
+
+- `abuse@` and `security@` are reserved local parts, so no inbox ever takes them, and the Worker rejects mail to
+  addresses that are not inboxes. If `CONTACT_DOMAIN` is your mail domain, add Email Routing custom-address
+  rules that forward `abuse@` and `security@` to a mailbox a person reads; Cloudflare applies those before the
+  catch-all rule that sends mail to the Worker.
+- `security.txt` names the upstream repository's GitHub private vulnerability reporting as its second
+  `Contact`, since reports about the software belong upstream whoever runs it. Its `Expires` is computed per
+  request, so it never goes stale.
+- The site opt-out at `/.well-known/shellmail-optout` that `/abuse` describes is planned, not built: until it
+  is, opt-out requests arrive at `abuse@` and are handled by hand.
+
 ## Owner signup gate
 
 - Owner emails on `DOMAIN` or any subdomain of it, and on the `.invalid`, `.test`, `.example`, `.localhost`, `.local`, `.onion`, `.internal` and `.arpa` TLDs, are refused (`400 invalid_email`). Optional var `RESERVED_EMAIL_DOMAINS` (comma list) refuses more domains and their subdomains; add `TRY_DOMAIN` there when it exists, and any other domain that serves ShellMail inboxes (staging's `DOMAIN` is `v2test.shellmail.ai`, so staging lists `shellmail.ai` here). Only plain ASCII addresses are accepted (no Unicode, comments, quotes, `%` or address literals).

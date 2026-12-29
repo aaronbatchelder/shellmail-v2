@@ -50,6 +50,11 @@ const agentRoute = (own: Outcome, other: Outcome, unclaimed: Outcome = CLAIM): R
 
 const MATRIX: Record<string, Row> = {
   "GET /health": open(OK),
+  "GET /abuse": open(OK),
+  "GET /.well-known/security.txt": open(OK),
+  "GET /domains": open(OK),
+  "GET /agents.md": open(OK),
+  "GET /llms.txt": open(OK),
   "POST /v2/owners": open([202]),
   "POST /v2/owners/verify": open([400, "invalid_code"]),
   "POST /v2/owners/recover": open([202]),

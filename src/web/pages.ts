@@ -12,13 +12,20 @@ const STYLE =
   "button{font:inherit;padding:.5rem 1rem;margin:.8rem .5rem 0 0;cursor:pointer}" +
   ".error{border-left:4px solid #b00020;padding:.2rem .8rem;background:#fdecee}" +
   ".key{font:1rem ui-monospace,monospace;word-break:break-all;padding:.6rem;background:#f3f3f3}" +
-  "@media (prefers-color-scheme:dark){body{color:#eee;background:#111}.key{background:#222}.error{background:#3a0d14}}";
+  "h2{font-size:1.1rem;margin-top:1.6rem}code{font:.95em ui-monospace,monospace}a{color:#0645ad}" +
+  "@media (prefers-color-scheme:dark){body{color:#eee;background:#111}.key{background:#222}.error{background:#3a0d14}a{color:#8ab4f8}}";
 
-export function renderPage(title: string, body: string, opts: { status?: number; turnstile?: boolean; headers?: Record<string, string> } = {}): Response {
+// `indexable` drops the noindex tag, for public pages meant to be found (the /go pages never are).
+export function renderPage(
+  title: string,
+  body: string,
+  opts: { status?: number; turnstile?: boolean; indexable?: boolean; headers?: Record<string, string> } = {},
+): Response {
   const script = opts.turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>` : "";
+  const robots = opts.indexable ? "" : `<meta name="robots" content="noindex">`;
   const html =
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
-    `<meta name="robots" content="noindex"><title>${esc(title)} · ShellMail</title><style>${STYLE}</style>${script}</head>` +
+    `${robots}<title>${esc(title)} · ShellMail</title><style>${STYLE}</style>${script}</head>` +
     `<body><main><h1>${esc(title)}</h1>${body}</main></body></html>`;
   const csp = [
     "default-src 'none'",
