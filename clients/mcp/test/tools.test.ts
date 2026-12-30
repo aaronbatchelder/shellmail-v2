@@ -150,6 +150,41 @@ describe("each tool", () => {
     expect(retry!.query.retry_key).toBe(lost!.query.retry_key);
   });
 
+  it("wait_for_code: retries when the connection drops while the answer's body is read", async () => {
+    const found = { status: "found", email_id: "eml_1", code: "123456", link: null };
+    let n = 0;
+    const api = fakeApi({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: found } });
+    const flaky = (async (input: string | URL | Request, init?: RequestInit) => {
+      const res = await api.fetch(input, init);
+      if (n++ > 0) return res;
+      // Headers arrived; the body stream then fails.
+      const body = new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) });
+      return new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+    h = await connect(flaky, { envToken: TOKEN });
+    expect(await h!.call("wait_for_code", { inbox_id: IBX })).toMatchObject({ isError: false, json: found });
+    expect(api.calls).toHaveLength(2);
+    expect(api.calls[1]!.query.retry_key).toBe(api.calls[0]!.query.retry_key);
+  });
+
+  it("wait_for_code: the retry waits only for what is left of the wait, so the call stays under 60 seconds", async () => {
+    const api = fakeApi({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: { status: "waiting" } } });
+    let n = 0;
+    const flaky = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (n++ === 0) {
+        api.calls.push({ method: "GET", path: "lost", query: Object.fromEntries(new URL(String(input)).searchParams), headers: {}, body: null });
+        await new Promise((r) => setTimeout(r, 2100));
+        throw new TypeError("fetch failed");
+      }
+      return api.fetch(input, init);
+    }) as typeof fetch;
+    h = await connect(flaky, { envToken: TOKEN });
+    await h!.call("wait_for_code", { inbox_id: IBX, wait_seconds: 5 });
+    expect(api.calls).toHaveLength(2);
+    expect(api.calls[0]!.query.wait).toBe("5");
+    expect(Number(api.calls[1]!.query.wait)).toBeLessThanOrEqual(3);
+  });
+
   it("wait_for_code: uses a new retry_key on every call", async () => {
     const api = await withToken({ [`GET /v2/inboxes/${IBX}/code`]: { status: 200, body: { status: "waiting" } } });
     await h!.call("wait_for_code", { inbox_id: IBX, wait_seconds: 0 });

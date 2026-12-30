@@ -98,15 +98,18 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
     (args) => {
       const wait = args.wait_seconds ?? DEFAULT_WAIT_S;
       // A code is handed over once. If the answer is lost on the way (the connection failed), one retry with the
-      // same retry_key gets the same answer back from the server, within its 10-second window.
+      // same retry_key gets the same answer back from the server, within its 10-second window. The retry waits only
+      // for what is left of the wait, so both together stay within the MCP client's 60 seconds; the server replays a
+      // stored answer before it reads the wait.
       const retryKey = randomUUID();
       return run(async (token) => {
-        const ask = () =>
-          api.request("GET", `/v2/inboxes/${args.inbox_id}/code`, { token, query: { wait, from_domain: args.from_domain, retry_key: retryKey }, waitS: wait });
+        const deadline = Date.now() + wait * 1000;
+        const ask = (waitS: number) =>
+          api.request("GET", `/v2/inboxes/${args.inbox_id}/code`, { token, query: { wait: waitS, from_domain: args.from_domain, retry_key: retryKey }, waitS });
         try {
-          return await ask();
+          return await ask(wait);
         } catch (e) {
-          if (e instanceof ApiFailure && e.body.error === "network_error") return ask();
+          if (e instanceof ApiFailure && e.body.error === "network_error") return ask(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
           throw e;
         }
       });
