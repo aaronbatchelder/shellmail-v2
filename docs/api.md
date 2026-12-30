@@ -675,7 +675,9 @@ An entry about an inbox that ended more than 90 days ago no longer names it: its
 ### GET /v2/emails/{id}/raw
 
 The full raw message, as a `message/rfc822` download. This is the only way a body leaves ShellMail, and only
-to the owner. `410 body_discarded` if the body was not kept (the `discard_bodies` setting, or a demo inbox).
+to the owner, and only while its inbox is live: once the inbox has expired or was deleted, the answer is
+`404 not_found`, the same as for an unknown id, even before the hourly retention run removes the mail.
+`410 body_discarded` if the body was not kept (the `discard_bodies` setting, or a demo inbox).
 A held email carries the header `ShellMail-Held: <reason>`. Read it yourself before acting on it: it may be
 someone else trying to sign in to, or take over, an account your agent created.
 

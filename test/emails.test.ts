@@ -441,6 +441,41 @@ describe("owner raw email", () => {
     expect((await raw(owner, id)).status).toBe(404);
   });
 
+  it("is the same 404 as an unknown id once the inbox has expired, before the hourly run purges it", async () => {
+    const { owner, token, inbox } = await setup();
+    await mail(inbox.address, "Raw", "acme.com", "raw body here");
+    const id = await firstId(token, inbox);
+    expect((await raw(owner, id)).status).toBe(200);
+    await env.DB.prepare("UPDATE inboxes SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), inbox.inbox_id).run();
+    const expired = await raw(owner, id);
+    const unknown = await raw(owner, "em_aaaaaaaaaaaaaaaa");
+    expect(expired.status).toBe(404);
+    expect(expired.json).toEqual(unknown.json);
+    expect(expired.text).not.toContain("raw body here");
+    // The stored message is still there: only the hourly run removes it.
+    expect(await env.MAIL.get(`${inbox.inbox_id}/${id}.eml`)).not.toBeNull();
+  });
+
+  it("works on a keep inbox, which never expires", async () => {
+    const { owner, token } = await setup();
+    const inbox = (await call("POST", "/v2/inboxes", { token, body: inboxBody({ keep: true }) })).json;
+    await mail(inbox.address, "Raw", "acme.com", "raw body here");
+    expect((await env.DB.prepare("SELECT expires_at FROM inboxes WHERE id = ?").bind(inbox.inbox_id).first())!.expires_at).toBeNull();
+    expect((await raw(owner, await firstId(token, inbox))).status).toBe(200);
+  });
+
+  it.each(["owner", "agent"] as const)("is the same 404 as an unknown id after the %s deletes the inbox", async (who) => {
+    const { owner, token, inbox } = await setup();
+    await mail(inbox.address, "Raw", "acme.com", "raw body here");
+    const id = await firstId(token, inbox);
+    expect((await raw(owner, id)).status).toBe(200);
+    const path = who === "owner" ? `/v2/owner/inboxes/${inbox.inbox_id}` : `/v2/inboxes/${inbox.inbox_id}`;
+    expect((await call("DELETE", path, { token: who === "owner" ? owner : token })).status).toBe(200);
+    const gone = await raw(owner, id);
+    expect(gone.status).toBe(404);
+    expect(gone.json).toEqual((await raw(owner, "em_aaaaaaaaaaaaaaaa")).json);
+  });
+
   it("explains when the body was discarded", async () => {
     const { owner_key, agent_token } = await signup();
     await call("PUT", "/v2/settings", { token: owner_key, body: { discard_bodies: true } });
