@@ -231,6 +231,11 @@ are secret, and finding a way past a mitigation described above is still a valid
 14. **It does not protect what happens after the code.** ShellMail does not see the account the agent creates,
     the password it chooses, or what it does next.
 
+15. **The signup API can be used to send setup codes without a human check.** `POST /v2/owners` has no
+    Turnstile, so a script can make ShellMail email a 6-digit code to any address it does not refuse, within the
+    per-address and per-network limits, and can use up the service-wide daily mail budget. The `/go` sign-in
+    page does need Turnstile.
+
 ## What the operator can see
 
 What a deployment stores, and for how long, as of `main`. See also [Privacy and telemetry](privacy.md).
