@@ -16,8 +16,11 @@ const create = (token: string, body: unknown, overrides?: Partial<Cloudflare.Env
 const outcomes = () => env.DB.prepare("SELECT site, day, ended, no_mail FROM site_mail_outcomes ORDER BY site, day").all().then((r) => r.results);
 const today = () => new Date().toISOString().slice(0, 10);
 const expire = (id: string) => env.DB.prepare("UPDATE inboxes SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), id).run();
-const seed = (site: string, day: string, ended: number, noMail: number) =>
-  env.DB.prepare("INSERT INTO site_mail_outcomes (site, day, ended, no_mail) VALUES (?, ?, ?, ?)").bind(site, day, ended, noMail).run();
+// `owners`: how many distinct owners those inboxes came from (default: one each).
+const seed = (site: string, day: string, ended: number, noMail: number, owners = ended) =>
+  env.DB.prepare("INSERT INTO site_mail_outcomes (site, day, ended, no_mail, owners) VALUES (?, ?, ?, ?, ?)").bind(site, day, ended, noMail, owners).run();
+const ownersOf = (site: string) =>
+  env.DB.prepare("SELECT COALESCE(SUM(owners), 0) AS n FROM site_mail_outcomes WHERE site = ?").bind(site).first<number>("n");
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
 
 describe("counting inboxes that end", () => {
@@ -33,9 +36,6 @@ describe("counting inboxes that end", () => {
     expect(await outcomes()).toEqual([{ site: "acme.com", day: today(), ended: 1, no_mail: 1 }]);
   });
 
-  it("counts an inbox that got mail from its site as ended only, verified or not", async () => {
-    const { agent_token } = await signup();
-    const a = (await create(agent_token, { for: "acme.com" })).json;
   it("never counts an inbox purged before migration 0018 (deleted, uncounted) when it is purged again", async () => {
     const { agent_token } = await signup();
     const inbox = (await create(agent_token, { for: "acme.com" })).json;
@@ -48,6 +48,9 @@ describe("counting inboxes that end", () => {
     expect(await outcomes()).toEqual([]);
   });
 
+  it("counts an inbox that got mail from its site as ended only, verified or not", async () => {
+    const { agent_token } = await signup();
+    const a = (await create(agent_token, { for: "acme.com" })).json;
     const b = (await create(agent_token, { for: "acme.com" })).json;
     await deliver({ from: "no-reply@mail.acme.com", to: a.address, subject: "Your code", text: "Your code is 482913", auth: pass("mail.acme.com") });
     await deliver({ from: "no-reply@acme.com", to: b.address, subject: "Welcome", text: "Hi", auth: "mx.test; dkim=fail" });
@@ -86,6 +89,49 @@ describe("counting inboxes that end", () => {
     await purgeInbox(env, x.inbox_id);
 
     expect(await outcomes()).toEqual([]);
+  });
+});
+
+describe("counting distinct owners", () => {
+  it("counts an owner once per site, however many of its inboxes end, and stores no owner id", async () => {
+    const one = await signup("one@example.com");
+    const loose = { SITE_INBOX_CAP: "5" };
+    for (let i = 0; i < 3; i++) {
+      const x = (await create(one.agent_token, { for: "acme.com" }, loose)).json;
+      await call("DELETE", `/v2/inboxes/${x.inbox_id}`, { token: one.agent_token });
+    }
+    expect(await outcomes()).toEqual([{ site: "acme.com", day: today(), ended: 3, no_mail: 3 }]);
+    expect(await ownersOf("acme.com")).toBe(1);
+    const two = await signup("two@example.com");
+    const y = (await create(two.agent_token, { for: "acme.com" })).json;
+    await call("DELETE", `/v2/inboxes/${y.inbox_id}`, { token: two.agent_token });
+    expect(await ownersOf("acme.com")).toBe(2);
+    // The counts table holds counts only.
+    const cols = (await env.DB.prepare("SELECT name FROM pragma_table_info('site_mail_outcomes')").all<{ name: string }>()).results.map((r) => r.name);
+    expect(cols.sort()).toEqual(["day", "ended", "no_mail", "owners", "site"]);
+  });
+
+  it("does not count an owner again on a later day while its earlier inbox for the site is within 30 days", async () => {
+    const one = await signup("one@example.com");
+    const a = (await create(one.agent_token, { for: "acme.com" })).json;
+    await call("DELETE", `/v2/inboxes/${a.inbox_id}`, { token: one.agent_token });
+    await env.DB.prepare("UPDATE inboxes SET site_outcome_at = ? WHERE id = ?").bind(new Date(Date.now() - 20 * 86_400_000).toISOString(), a.inbox_id).run();
+    const b = (await create(one.agent_token, { for: "acme.com" })).json;
+    await call("DELETE", `/v2/inboxes/${b.inbox_id}`, { token: one.agent_token });
+    expect(await ownersOf("acme.com")).toBe(1);
+    // Past 30 days, the owner counts again.
+    await env.DB.prepare("UPDATE inboxes SET site_outcome_at = ? WHERE owner_id = (SELECT id FROM owners WHERE email = 'one@example.com')").bind(new Date(Date.now() - 31 * 86_400_000).toISOString()).run();
+    const c = (await create(one.agent_token, { for: "acme.com" }, { SITE_INBOX_CAP: "5" })).json;
+    await call("DELETE", `/v2/inboxes/${c.inbox_id}`, { token: one.agent_token });
+    expect(await ownersOf("acme.com")).toBe(2);
+  });
+
+  it("never warns on one owner's inboxes alone, however many ended without mail", async () => {
+    const { agent_token } = await signup();
+    await seed("acme.com", today(), 50, 50, 1);
+    expect((await create(agent_token, { for: "acme.com" })).json.warning).toBeUndefined();
+    await seed("acme.com", daysAgo(1), 10, 10, 9);
+    expect((await create(agent_token, { for: "acme.com" })).json.warning).toBeDefined();
   });
 });
 

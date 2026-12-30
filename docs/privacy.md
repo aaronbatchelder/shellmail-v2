@@ -35,8 +35,10 @@ remove it.
 ## Per-site mail counts
 
 To warn agents about sites that seem to refuse ShellMail addresses, the service counts, per site (registrable
-domain) and UTC day, how many inboxes ended and how many of those got no mail from their site. Only the two
-numbers are kept, never which inbox, owner or address, and rows are deleted after 31 days. They are not
+domain) and UTC day, how many inboxes ended, how many of those got no mail from their site, and how many
+owners they came from. Only the three numbers are kept, never which inbox, owner or address (not even hashed):
+whether an owner was already counted for the site is read, when the inbox ends, from the inbox records the
+service keeps anyway. Rows are deleted after 31 days. They are not
 published; the only thing derived from them is the `warning` on `POST /v2/inboxes` (see [api.md](api.md)).
 
 Site opt-outs (`POST /v2/optout`) keep the site's domain, when it opted out and how (its own file, or by hand).

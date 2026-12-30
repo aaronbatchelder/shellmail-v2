@@ -387,8 +387,9 @@ Create one inbox per signup. `for` is stored as the host you gave; a bare public
 - **Warning:** when most recent inboxes for a site ended (expired or were deleted) without any mail at all from
   that site, the `201` carries an extra `warning` string: the site may be refusing ShellMail addresses, and if
   no code arrives the agent should ask its human to use their own email. The inbox is created as usual. The
-  warning shows once, across all owners, at least 10 anchored inboxes for the site ended in the last 7 UTC days
-  (today included) and at least 80% of them got no mail from it. Self-hosted servers set these with
+  warning shows once anchored inboxes for the site from at least 10 different owners ended in the last 7 UTC
+  days (today included) and at least 80% of those inboxes got no mail from it, so one owner alone never
+  raises it. Self-hosted servers set these with
   `SITE_NO_MAIL_MIN_INBOXES`, `SITE_NO_MAIL_PERCENT` and `SITE_NO_MAIL_WINDOW_DAYS` (see `docs/deploy.md`).
   `any_sender` inboxes neither count nor get the warning.
 

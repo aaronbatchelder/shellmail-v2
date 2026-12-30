@@ -14,14 +14,17 @@ CREATE TABLE site_optouts (
 -- owners (and unexpired 'unclaimed' ones for agent tokens), so a blocked owner's key and tokens stop at once.
 ALTER TABLE owners ADD COLUMN blocked_at TEXT;
 
--- Per site and UTC day: how many anchored inboxes ended (expired or were deleted, counted once when first purged)
--- and how many of those got no mail at all from their site. Counts only: no inbox, owner or address. Rows older
--- than 31 days are deleted by retention. Read by POST /v2/inboxes to warn that a site may refuse ShellMail addresses.
+-- Per site and UTC day: how many anchored inboxes ended (expired or were deleted, counted once when first purged),
+-- how many of those got no mail at all from their site, and how many owners they added: an inbox adds one only
+-- when its owner had no other inbox for the site counted in the last 30 days (src/site-signal.ts), so the warning
+-- can need distinct owners. Counts only: no inbox, owner or address, not even hashed. Rows older than 31 days are
+-- deleted by retention. Read by POST /v2/inboxes to warn that a site may refuse ShellMail addresses.
 CREATE TABLE site_mail_outcomes (
   site TEXT NOT NULL,
   day TEXT NOT NULL,
   ended INTEGER NOT NULL DEFAULT 0,
   no_mail INTEGER NOT NULL DEFAULT 0,
+  owners INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (site, day)
 );
 -- When the inbox was counted in site_mail_outcomes (or passed over), so a purge that runs again counts it once.

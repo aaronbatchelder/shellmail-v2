@@ -71,19 +71,20 @@ Both scripts talk to D1 through `wrangler d1 execute` (local unless `--remote`, 
 and print the SQL they would run in a dry run.
 
 **Sites that may refuse ShellMail.** When an anchored inbox of a verified owner on `DOMAIN` ends (expires or is
-deleted, counted once when first purged), `site_mail_outcomes` counts it for its site and UTC day, and whether
-it got no mail at all from that site. Counts only: no inbox, owner or address. Demo, canary and `any_sender`
+deleted, counted once when first purged), `site_mail_outcomes` counts it for its site and UTC day, whether
+it got no mail at all from that site, and whether it adds an owner (only if none of that owner's other inboxes
+for the site was counted in the last 30 days, read from `inboxes`). Counts only: no inbox, owner or address. Demo, canary and `any_sender`
 inboxes and those of blocked owners are left out. Retention deletes rows older than 31 days. `POST /v2/inboxes`
 adds a `warning` to its `201` once a site crosses all three of:
 
 | Var | Default | What it does |
 |---|---|---|
-| `SITE_NO_MAIL_MIN_INBOXES` | 10 | Ended inboxes for the site the window must hold before any warning |
+| `SITE_NO_MAIL_MIN_INBOXES` | 10 | Distinct owners whose inboxes for the site ended in the window before any warning |
 | `SITE_NO_MAIL_PERCENT` | 80 | Share of those with no mail from the site at which the warning shows (1 to 100) |
 | `SITE_NO_MAIL_WINDOW_DAYS` | 7 | UTC days summed, today included (1 to 30) |
 
 A value that is not a whole number in range means the default (above the maximum, the maximum). Nothing else
-shows these counts. To look: `wrangler d1 execute shellmail-v2 --remote --command "SELECT site, SUM(ended), SUM(no_mail) FROM site_mail_outcomes GROUP BY site ORDER BY 3 DESC LIMIT 20"`.
+shows these counts. To look: `wrangler d1 execute shellmail-v2 --remote --command "SELECT site, SUM(ended), SUM(no_mail), SUM(owners) FROM site_mail_outcomes GROUP BY site ORDER BY 3 DESC LIMIT 20"`.
 
 ## Owner signup gate
 

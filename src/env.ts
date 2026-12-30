@@ -21,7 +21,7 @@ export interface Env {
   SITE_INBOX_CAP?: string;
   SITE_INBOX_WINDOW_DAYS?: string;
   // The warning POST /v2/inboxes adds when a site's recent inboxes ended without mail from it (src/site-signal.ts):
-  // at least SITE_NO_MAIL_MIN_INBOXES ended inboxes (default 10), SITE_NO_MAIL_PERCENT of them with no mail from
+  // ended inboxes from at least SITE_NO_MAIL_MIN_INBOXES distinct owners (default 10), SITE_NO_MAIL_PERCENT of them with no mail from
   // the site (default 80), summed over SITE_NO_MAIL_WINDOW_DAYS UTC days, today included (default 7, at most 30).
   SITE_NO_MAIL_MIN_INBOXES?: string;
   SITE_NO_MAIL_PERCENT?: string;
