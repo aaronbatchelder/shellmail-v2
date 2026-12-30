@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-// The hosted API. Placeholder: the production hostname is not decided yet. Self-hosters set SHELLMAIL_API_URL.
+// The hosted API. Self-hosters set SHELLMAIL_API_URL.
 export const DEFAULT_API_URL = "https://api.shellmail.ai";
 
 // Sent on every request as `ShellMail-Client: mcp/<version>`, so the service can count installs by channel.
