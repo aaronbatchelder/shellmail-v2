@@ -3,7 +3,7 @@
 import { audit } from "../audit";
 import type { Env } from "../env";
 import { newId } from "../lib/crypto";
-import { domainOf, senderSite } from "../lib/domains";
+import { baseDomain, domainOf, senderSite } from "../lib/domains";
 import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
 import { isSynthetic, track } from "../metrics";
@@ -51,10 +51,18 @@ interface InboxRow {
   owner_id: string;
   tier: string;
   for_domain: string | null;
+  any_sender: number;
   expires_at: string | null;
   settings_json: string | null;
   // The agent's latest wait on the inbox, or its creation when it never waited.
   window_from: string;
+}
+
+// The sender rule wait_for_code applies: verified, and from the inbox's site unless it takes any sender.
+function trustedForInbox(s: Summary, inbox: InboxRow): boolean {
+  if (!s.verified) return false;
+  if (inbox.any_sender === 1 || inbox.for_domain === null) return true;
+  return senderSite(s.senderDomain) === baseDomain(inbox.for_domain);
 }
 
 export const DEFAULT_GRACE_MINUTES = 15;
@@ -286,7 +294,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     const now = nowIso();
     const inbox = await env.DB
       .prepare(
-        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, COALESCE(i.last_wait_at, i.created_at) AS window_from, o.settings_json, o.tier " +
+        "SELECT i.id, i.owner_id, i.for_domain, i.any_sender, i.expires_at, COALESCE(i.last_wait_at, i.created_at) AS window_from, o.settings_json, o.tier " +
           "FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
           "WHERE i.address = ? AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)",
       )
@@ -315,6 +323,9 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       r2Key = `${inbox.id}/${messageId}.eml`;
       await env.MAIL.put(r2Key, raw);
     }
+    // Only mail that passes the inbox's sender rule is held: wait_for_code ignores the rest anyway, and a hold would
+    // let any sender with a domain of its own raise held-mail alerts and digests (src/held-digest.ts) for the owner.
+    if (summary.held && !trustedForInbox(summary, inbox)) summary.held = null;
     // A sign-in link or login code is released only as the first verified mail the inbox ever got from the
     // sender's site: a fresh address has no account there yet, so it is the agent's own signup. After any earlier
     // mail from the site (delivered or not), an account may exist, and the link may be someone else signing in.

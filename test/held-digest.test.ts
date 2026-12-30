@@ -75,6 +75,33 @@ describe("held mail digest", () => {
     expect(memoryOutbox).toHaveLength(1);
   });
 
+  it("ignores held-looking mail that fails the inbox's sender rule: another site, or unverified", async () => {
+    const { inbox } = await setup();
+    // Verified, but from a site the inbox is not for.
+    await held(inbox.address, "482913", "evil.example");
+    // Unverified, claiming to be the site.
+    await deliver({ from: "no-reply@acme.com", to: inbox.address, subject: "Please verify your device", text: "Verification code: 582913" });
+    const rows = (await env.DB.prepare("SELECT held_reason FROM messages").all<{ held_reason: string | null }>()).results;
+    expect(rows.map((r) => r.held_reason)).toEqual([null, null]);
+    await sendHeldDigests(env);
+    expect(memoryOutbox).toEqual([]);
+    expect(await digestAt()).toBeNull();
+    // Mail from the inbox's own site is still held.
+    await held(inbox.address);
+    await sendHeldDigests(env);
+    expect(memoryOutbox).toHaveLength(1);
+    expect(memoryOutbox[0]!.text).toContain("acme.com: 1");
+    expect(memoryOutbox[0]!.text).not.toContain("evil.example");
+  });
+
+  it("still holds mail from any verified site in an any_sender inbox", async () => {
+    const { token } = await setup();
+    const inbox = (await call("POST", "/v2/inboxes", { token, body: { any_sender: true } })).json;
+    await held(inbox.address, "482913", "evil.example");
+    const row = await env.DB.prepare("SELECT held_reason FROM messages").first<{ held_reason: string | null }>();
+    expect(row!.held_reason).toBe("new_sign_in");
+  });
+
   const rateCount = async (key: string) =>
     (await env.DB.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE key = ?").bind(key).first<{ n: number }>())!.n;
   async function owners(n: number) {
