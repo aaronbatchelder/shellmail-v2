@@ -188,6 +188,42 @@ describe("live-inbox cap", () => {
     expect((await create(agent_token, site(10))).status).toBe(201);
   });
 
+  it("creates the inbox when the cap clears between the refused insert and the check that names the cap", async () => {
+    const { agent_token } = await signup();
+    const first = (await create(agent_token, site(0), { LIVE_INBOX_CAP: "1" })).json;
+    // The live inbox expires a moment from now: after the first insert is refused, before whichCap reads the clock.
+    await env.DB.prepare("UPDATE inboxes SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() + 300).toISOString(), first.inbox_id).run();
+    const real = env.DB;
+    let refusedOnce = false;
+    const db = new Proxy(real, {
+      get(target, prop) {
+        if (prop !== "prepare") return Reflect.get(target, prop).bind?.(target) ?? Reflect.get(target, prop);
+        return (sql: string) => {
+          const st = target.prepare(sql);
+          if (!sql.startsWith("INSERT INTO inboxes")) return st;
+          return {
+            bind: (...args: unknown[]) => {
+              const bound = st.bind(...args);
+              return {
+                run: async () => {
+                  const res = await bound.run();
+                  if (!res.meta.changes && !refusedOnce) {
+                    refusedOnce = true;
+                    await new Promise((r) => setTimeout(r, 500));
+                  }
+                  return res;
+                },
+              };
+            },
+          };
+        };
+      },
+    });
+    const r = await create(agent_token, site(1), { LIVE_INBOX_CAP: "1", DB: db as D1Database });
+    expect(refusedOnce).toBe(true);
+    expect(r.status).toBe(201);
+  });
+
   it("reads LIVE_INBOX_CAP", async () => {
     const { agent_token } = await signup();
     const o = { LIVE_INBOX_CAP: "3" };
