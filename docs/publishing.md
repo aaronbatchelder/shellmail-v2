@@ -43,12 +43,13 @@ exists at that version and that its `mcpName` equals the `server.json` `name`, s
     echo "v=MCPv1; k=ed25519; p=$(openssl pkey -in shellmail-registry-key.pem -pubout -outform DER | tail -c 32 | base64)"
     ```
 
-    Add the printed line as a TXT record on the apex of `shellmail.ai` (name `@`) in Cloudflare DNS. It holds
-    only the public key. Then log in with the private key:
+    Add the printed line as a second TXT record on the apex of `shellmail.ai` (name `@`, not a subdomain) in
+    Cloudflare DNS, next to the existing SPF record, which stays. It holds only the public key. The key needs
+    OpenSSL 3 (Homebrew's `openssl`); the LibreSSL that ships with macOS cannot make Ed25519 keys. Then log in with the private key:
 
     ```sh
-    mcp-publisher login dns --domain shellmail.ai \
-      --private-key "$(openssl pkey -in shellmail-registry-key.pem -noout -text | grep -A3 "priv:" | tail -n +2 | tr -d ' :\n')"
+    MCP_PRIVATE_KEY="$(openssl pkey -in shellmail-registry-key.pem -noout -text | grep -A3 "priv:" | tail -n +2 | tr -d ' :\n')" \
+      mcp-publisher login dns --domain shellmail.ai
     ```
 13. **owner**: `cd clients/mcp && mcp-publisher publish`.
 14. **Claude can do**: Check it is listed:
@@ -72,10 +73,11 @@ rules when you submit; they change often.
 
 | Directory | What it needs | Who |
 |---|---|---|
-| Docker MCP Catalog (`docker/mcp-registry`) | A `Dockerfile` in the source repository, then a PR adding `servers/shellmail/server.yaml` (their `task wizard` generates it; Docker reviews every PR). In a container the saved token is lost on restart unless a volume is mounted at the config directory, so `server.yaml` should declare `SHELLMAIL_TOKEN` as a secret and `SHELLMAIL_API_URL` as config. | **Claude can do** the Dockerfile and `server.yaml` draft; **owner** opens the PR from a fork |
+| Docker MCP Catalog | Closed to new submissions (`docker/mcp-registry` was archived in December 2026). | none |
 | Cline MCP Marketplace (`cline/mcp-marketplace`) | A submission issue with the repository URL (a nested `tree/main/clients/mcp` link is fine), a 400x400 PNG logo and a reason. They test that Cline can install it from the README alone; an optional `llms-install.md` helps. | **Claude can do** the `llms-install.md`; **owner** provides the logo and files the issue |
 | mcp.so | The submit form on the site, with the repository or npm link and a short description. | **owner** |
-| Smithery | Now part of Arcade, and focused on hosted servers. For a local stdio server, check whether it currently takes an MCPB bundle or a `smithery.yaml` start command. | **Claude can do** the config file once the format is confirmed; **owner** signs in and submits |
+| Smithery | Read-only directory now; it no longer takes new servers. | none |
+| PulseMCP | Copies entries from the official MCP Registry; nothing to submit. | none |
 
 ## Never do
 
