@@ -173,12 +173,17 @@ const EMAIL_ID = /^em_[a-z2-7]{16}$/;
 
 // The one place a whole message leaves the service, and only to the owner. Sent as a download that must
 // not be sniffed: the content is sender-written and must never render in a browser.
+// Only from a live inbox, as GET /v2/owner/inboxes lists them: mail in an expired inbox that the hourly
+// retention run has not purged yet, or in a deleted one, is the same 404 as an unknown id.
 export async function rawEmail(c: Context<AppEnv>) {
   const id = c.req.param("id")!;
   const row = EMAIL_ID.test(id)
     ? await c.env.DB
-        .prepare("SELECT m.r2_key, m.body_retained, m.held_reason, m.sender_verified FROM messages m JOIN inboxes i ON i.id = m.inbox_id WHERE m.id = ? AND i.owner_id = ? AND i.deleted_at IS NULL")
-        .bind(id, ownerId(c))
+        .prepare(
+          "SELECT m.r2_key, m.body_retained, m.held_reason, m.sender_verified FROM messages m JOIN inboxes i ON i.id = m.inbox_id " +
+            "WHERE m.id = ? AND i.owner_id = ? AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)",
+        )
+        .bind(id, ownerId(c), nowIso())
         .first<{ r2_key: string | null; body_retained: number; held_reason: string | null; sender_verified: number }>()
     : null;
   if (!row) throw new ApiError(404, "not_found", "No email with that id.", "Check the email_id.");

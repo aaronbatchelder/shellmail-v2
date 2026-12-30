@@ -4,12 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { getMailer, memoryOutbox } from "../src/mailer";
 import { sha256Hex } from "../src/lib/crypto";
+import { turnstile } from "../src/turnstile";
 import { call, emailKey, signup } from "./helpers";
 
 const lastCode = () => /\b(\d{6})\b/.exec(memoryOutbox.at(-1)!.text)![1];
 const wrongFor = (code: string) => (code === "000000" ? "111111" : "000000");
 const start = (email: string) => call("POST", "/v2/owners", { body: { email } });
 const verify = (email: string, code: string) => call("POST", "/v2/owners/verify", { body: { email, code } });
+// A real mailer needs Turnstile on these routes; the check itself is stubbed to pass.
+const TURNSTILE_ON = { TURNSTILE_SITE_KEY: "0x4AAAAAAA-site", TURNSTILE_SECRET: "0x4AAAAAAA-secret" };
+const passTurnstile = () => vi.spyOn(turnstile, "verify").mockResolvedValue(true);
 
 beforeEach(() => { memoryOutbox.length = 0; });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -158,6 +162,7 @@ describe("recover", () => {
 describe("recover timing", () => {
   it("returns 202 while the mail send is still pending", async () => {
     await signup("slow@example.com");
+    passTurnstile();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     let delivered = false;
@@ -169,7 +174,7 @@ describe("recover timing", () => {
     const ctx = createExecutionContext();
     const res = await worker.fetch(
       new Request("https://shellmail.test/v2/owners/recover", { method: "POST", body: JSON.stringify({ email: "slow@example.com" }) }),
-      { ...env, MAILER_MODE: "resend", RESEND_API_KEY: "k" },
+      { ...env, ...TURNSTILE_ON, MAILER_MODE: "resend", RESEND_API_KEY: "k" },
       ctx,
     );
     expect(res.status).toBe(202);
@@ -214,12 +219,13 @@ describe("resend mailer", () => {
 describe("missing Resend key", () => {
   it.each([undefined, ""])("signup answers 503 without sending or storing a code (key %j)", async (key) => {
     const logs = vi.spyOn(console, "error").mockImplementation(() => {});
+    passTurnstile();
     const fetched = vi.fn(async () => new Response("{}"));
     vi.stubGlobal("fetch", fetched);
     const ctx = createExecutionContext();
     const res = await worker.fetch(
       new Request("https://shellmail.test/v2/owners", { method: "POST", body: JSON.stringify({ email: "nokey@example.com" }) }),
-      { ...env, MAILER_MODE: "resend", RESEND_API_KEY: key },
+      { ...env, ...TURNSTILE_ON, MAILER_MODE: "resend", RESEND_API_KEY: key },
       ctx,
     );
     await waitOnExecutionContext(ctx);

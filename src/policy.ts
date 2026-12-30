@@ -25,6 +25,11 @@ export const ROUTES: Record<string, RouteRule> = {
   "POST /v2/owners": { auth: "none" },
   "POST /v2/owners/verify": { auth: "none" },
   "POST /v2/owners/recover": { auth: "none" },
+  // HTML pages for the two above, with the Turnstile widget (src/api/owner-pages.ts).
+  "GET /signup": { auth: "none" },
+  "POST /signup": { auth: "none" },
+  "GET /recover": { auth: "none" },
+  "POST /recover": { auth: "none" },
   "POST /v2/telemetry": { auth: "none" },
   // A site asking not to get ShellMail inboxes (src/api/optout.ts).
   "POST /v2/optout": { auth: "none" },

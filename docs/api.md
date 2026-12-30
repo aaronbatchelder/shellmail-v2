@@ -202,8 +202,9 @@ What the human sees:
    inboxes (`403 probation_limit`).
 5. **Deny** revokes the token at once.
 
-If the server has no Turnstile keys configured, the approval page says sign-in by link is unavailable. The
-human can then sign up with [`POST /v2/owners`](#post-v2owners) and give you a token they create.
+If the server has no Turnstile keys configured (and sends real mail), the approval page says sign-in by
+link is unavailable. Owner signup needs Turnstile too, so the human asks whoever runs the server to set the
+keys.
 
 ### Step 3. Poll until approved
 
@@ -596,13 +597,24 @@ For the human, or for tooling the human runs. All except signup need `Authorizat
 
 ### POST /v2/owners
 
-Sign up (or recover) without the device flow. No auth. Body `{"email": "you@example.com"}`. Sends a 6-digit
-code to that email. The answer is the same whether or not the email has an account.
+Sign up (or recover) without the device flow. No auth. Body `{"email": "you@example.com", "turnstile_token": "..."}`.
+Sends a 6-digit code to that email. The answer is the same whether or not the email has an account.
 
 `202`: `{"status": "code_sent", "message": "...", "next_step": "POST /v2/owners/verify with the email and the code."}`
 
 ShellMail's own addresses and reserved domains (`.invalid`, `.test`, `.example` and similar) are refused with
 `400 invalid_email`.
+
+**Human check.** This sends mail, so it needs a Cloudflare Turnstile token, as the `/go` pages do. The easy
+way is the page: open `/signup` (or `/recover`) on the server in a browser, type your email, pass the check,
+and the code is sent from there; then call `POST /v2/owners/verify`. A page of your own on the same hostname
+can instead send the token from a widget with `data-action="owner-signup"` (or `owner-recover`) as
+`turnstile_token` in the body or in the `CF-Turnstile-Response` header. The check runs after the email is
+validated and before any rate limit or mail budget is spent.
+
+- No token, or one that does not pass (wrong hostname or action included): `403 turnstile_failed`, nothing sent.
+- A server with a real mailer and no Turnstile keys: `503 turnstile_unavailable`, nothing sent (see
+  [deploy notes](deploy.md)). With the memory mailer and no keys (tests, local dev) no token is needed.
 
 ### POST /v2/owners/verify
 
@@ -616,7 +628,8 @@ Errors: `400 invalid_code`, `invalid_email`.
 
 ### POST /v2/owners/recover
 
-No auth. Body `{"email"}`. Sends a recovery code if the account exists; the answer is the same either way.
+No auth. Body `{"email", "turnstile_token"}`. Sends a recovery code if the account exists; the answer is the
+same either way. Needs Turnstile like [`POST /v2/owners`](#post-v2owners) (action `owner-recover`; page `/recover`).
 `202`: `{"status": "code_sent_if_account_exists", "next_step": "..."}`. Verify it with `/v2/owners/verify`: that
 issues a new owner key and invalidates the old one.
 
@@ -675,7 +688,9 @@ An entry about an inbox that ended more than 90 days ago no longer names it: its
 ### GET /v2/emails/{id}/raw
 
 The full raw message, as a `message/rfc822` download. This is the only way a body leaves ShellMail, and only
-to the owner. `410 body_discarded` if the body was not kept (the `discard_bodies` setting, or a demo inbox).
+to the owner, and only while its inbox is live: once the inbox has expired or was deleted, the answer is
+`404 not_found`, the same as for an unknown id, even before the hourly retention run removes the mail.
+`410 body_discarded` if the body was not kept (the `discard_bodies` setting, or a demo inbox).
 A held email carries the header `ShellMail-Held: <reason>`. Read it yourself before acting on it: it may be
 someone else trying to sign in to, or take over, an account your agent created.
 
@@ -687,6 +702,7 @@ someone else trying to sign in to, or take over, an account your agent created.
 |---|---|
 | `GET /health` | `200 {"ok": true}` |
 | `GET /domains` | The mail domains this server hands out addresses on: `200 {"domains": ["<mail domain>", ...]}`. `DOMAIN` first, then the demo `TRY_DOMAIN` if in use, then `EXTRA_MAIL_DOMAINS`. A small HTML page instead when the `Accept` header prefers `text/html` to `application/json` (a browser); JSON otherwise, including for `*/*` |
+| `GET /signup`, `GET /recover` | HTML pages for the human: an email field and the Turnstile check. Submitting sends the code of [`POST /v2/owners`](#post-v2owners) or [`/v2/owners/recover`](#post-v2ownersrecover), with the same limits; then verify it with `POST /v2/owners/verify` |
 | `GET /abuse` | HTML page for sites: what ShellMail is, that inboxes are receive-only, how to report abuse to `abuse@<contact domain>`, what happens to a report, and how to opt a site out (below) |
 | `GET /.well-known/security.txt` | [RFC 9116](https://www.rfc-editor.org/rfc/rfc9116) `text/plain`: `Contact` (`mailto:security@<contact domain>` and the repository's GitHub private vulnerability reporting), `Expires` (365 days ahead at request time, at midnight UTC), `Preferred-Languages: en`, `Canonical` (this server's own URL) |
 | `GET /agents.md`, `GET /llms.txt` | The same guide for AI agents, as `text/markdown` and `text/plain`: what ShellMail is, connecting the MCP server, the flow, the rules the server enforces (with this server's caps and code window) and how to read `next_step` |
@@ -778,6 +794,7 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 422 | `optout_not_verified` | `POST /v2/optout`: the site's well-known file did not pass. Extra: `reason` | Publish the file as described, then send the request again |
 | 403 | `keep_not_allowed` | `keep: true` but the owner disallows it | Create a normal inbox, or ask the owner |
 | 403 | `probation_limit` | Agent added to an existing account under 24 hours ago, unconfirmed, already holds 3 inboxes | Delete an inbox, or ask your human to confirm you from the notice email |
+| 403 | `turnstile_failed` | `POST /v2/owners` or `/v2/owners/recover` without a passing Turnstile token | Use the `/signup` or `/recover` page in a browser; agents start with `POST /v2/start` |
 | 403 | `forbidden` | Endpoint not available (deny by default) | Check this reference |
 | 404 | `not_found` | Unknown path; an inbox this token cannot see (never existed, someone else's, or deleted); an `after` not in this inbox; no live demo inbox; an unknown token or email id for the owner | Check the id; list your inboxes or create one |
 | 409 | `ignored_other_domain` | wait_for_code saw a code or link from a sender not on the inbox's site (or no verified sender, without a site). Extra: `anchor_domain`, `anchor_site`, `ignored`, `ignored_total` | Do not act on those emails; call wait_for_code again. Each is reported once |
@@ -802,6 +819,7 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 503 | `start_busy` | Too many sessions started service-wide this hour | Wait up to 60 minutes, then start a new session |
 | 503 | `mailer_busy` | Daily cap of code and link emails reached. Extra: `retry_after_hours` | Try again after that many hours |
 | 503 | `mailer_unavailable` | Server cannot send email (operator config) | Try later; operators set `RESEND_API_KEY` |
+| 503 | `turnstile_unavailable` | Owner signup or recovery on a server with a real mailer and no Turnstile keys (operator config) | Operators set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET` |
 | 503 | `rate_limit_unavailable` | Server cannot key rate limits (operator config) | Try later; operators set `RATE_KEY_SECRET` |
 | 503 | `demo_unavailable` | Demo sender misconfigured (operator config) | Skip the demo |
 | 503 | `address_unavailable` | Could not allocate an inbox address | Try again |

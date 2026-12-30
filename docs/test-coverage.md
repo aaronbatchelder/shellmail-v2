@@ -90,6 +90,7 @@ Test files are under `test/` unless they start with `clients/` or `scripts/`.
 | Existing account: warning, typed code, notice email with a POST-only revoke | `review-regressions.test.ts` (I-5) | covered | covered |
 | Deny revokes the token at once | `go.test.ts` (deny revokes the token) | covered | covered |
 | Reserved and ShellMail domains are refused as owner emails | `signup-gate.test.ts` (reserved owner emails), `demo.test.ts` | covered | covered |
+| Turnstile on `POST /v2/owners` and `/v2/owners/recover` and their `/signup` and `/recover` pages, failing closed without keys on a real mailer; no limit or budget spent without a passing token | `owners-turnstile.test.ts` | not covered | covered |
 | Signup and recovery answer the same whether or not the account exists | `owners.test.ts`, `owners-security.test.ts`, `signup-gate.test.ts` | covered | covered |
 | HTML pages escape every value they show | `go.test.ts` (escapes what was typed), `trust-pages.test.ts` (escapes config), `doc-promises.test.ts` (HTML pages escape every value they show) | partly | covered |
 | HTML pages send no-store, no-referrer and a strict CSP | `go.test.ts` (sends safe headers) | covered | covered |
@@ -112,6 +113,7 @@ Test files are under `test/` unless they start with `clients/` or `scripts/`.
 | Promise | Tests | Before | Now |
 |---|---|---|---|
 | Inboxes expire (24 hours by default) and are purged with their mail; keep inboxes stay | `retention.test.ts`, `inboxes.test.ts` | covered | covered |
+| The owner's raw download works only while the inbox is live: expired (before the hourly purge) or deleted is the same 404 as an unknown id | `emails.test.ts` (owner raw email) | not covered | covered |
 | `discard_bodies` and demo inboxes store no raw mail | `inbound.test.ts` (never writes the body to R2 when the owner discards bodies), `emails.test.ts` (explains when the body was discarded), `demo.test.ts` | covered | covered |
 | Audit log: 90 days by default, 1 to 3,650; never email content | `retention.test.ts`, `owner-admin.test.ts`, `policy-matrix.test.ts` (writes no attacker-controlled string to the audit log), `inbound.test.ts` | covered | covered |
 | Rate-limit keys deleted after 25 hours, and keyed so no IP or email is stored | `retention.test.ts` (keeps rate events long enough), `signup-gate.test.ts`, `start.test.ts` | covered | covered |

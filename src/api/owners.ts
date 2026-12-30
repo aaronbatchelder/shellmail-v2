@@ -10,6 +10,7 @@ import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/cryp
 import { ApiError } from "../lib/errors";
 import { SPECIAL_USE_TLDS, hostMatches, isValidHost } from "../lib/domains";
 import { readBody } from "../lib/http";
+import { turnstile, turnstileMode, type TurnstileExpect } from "../turnstile";
 import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
 import { emailRateKey, ipBuckets, rateKeySecret } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
@@ -164,22 +165,54 @@ async function ownerFor(db: D1Database, email: string): Promise<{ id: string; ti
 // A blocked owner (scripts/block-owner.mjs) is never sent a code and can't verify one: it can't sign in again.
 const isBlocked = (o: { tier: string } | null) => o?.tier === "blocked";
 
-export async function createOwner(c: Context<AppEnv>) {
-  const body = await readBody(c);
-  const email = normEmail(body.email, c.env);
-  await rateLimitCodes(c, email);
-  // The answer is the same either way, so signup does not reveal which emails have accounts (or blocked ones).
-  const owner = await ownerFor(c.env.DB, email);
-  if (!isBlocked(owner)) await issueCode(c, email, owner ? "recover" : "signup");
-  return c.json(
-    { status: "code_sent", message: "We sent a 6-digit code to that email.", next_step: "POST /v2/owners/verify with the email and the code." },
-    202,
+// Both routes below send mail and spend the owner-mail budget, so they need Turnstile, as the /go pages do.
+// The token comes from the /signup or /recover page (src/api/owner-pages.ts), or, for a page of your own on
+// this hostname, in the JSON body as `turnstile_token` or the CF-Turnstile-Response header.
+export type OwnerAction = Extract<TurnstileExpect["action"], "owner-signup" | "owner-recover">;
+const PAGE_FOR: Record<OwnerAction, string> = { "owner-signup": "/signup", "owner-recover": "/recover" };
+
+// A real mailer without Turnstile keys sends no owner mail at all (src/turnstile.ts, docs/deploy.md).
+export const ownerMailUnavailable = () =>
+  new ApiError(
+    503,
+    "turnstile_unavailable",
+    "This ShellMail server has no Turnstile keys, so it cannot send sign-up or recovery codes.",
+    "Ask whoever runs it to set TURNSTILE_SITE_KEY and TURNSTILE_SECRET (docs/deploy.md).",
+  );
+
+export function refuseWithoutTurnstile(c: Context<AppEnv>): void {
+  if (turnstileMode(c.env) === "unavailable") throw ownerMailUnavailable();
+}
+
+// True when the check passed, or is not needed (memory mailer, no keys: tests and local dev).
+export async function passesTurnstile(c: Context<AppEnv>, token: string, action: OwnerAction): Promise<boolean> {
+  const mode = turnstileMode(c.env);
+  if (mode === "unavailable") throw ownerMailUnavailable();
+  if (mode === "dev") return true;
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  return turnstile.verify(c.env, token, ip, { hostname: new URL(c.req.url).hostname, action });
+}
+
+async function requireTurnstile(c: Context<AppEnv>, body: Record<string, unknown>, action: OwnerAction): Promise<void> {
+  const token = typeof body.turnstile_token === "string" ? body.turnstile_token : (c.req.header("CF-Turnstile-Response") ?? "");
+  if (await passesTurnstile(c, token, action)) return;
+  const page = `${new URL(c.req.url).origin}${PAGE_FOR[action]}`;
+  throw new ApiError(
+    403,
+    "turnstile_failed",
+    "The check that you are a person did not pass.",
+    `Open ${page} in a browser and ask for the code there. Agents: start with POST /v2/start instead.`,
   );
 }
 
-export async function recoverOwner(c: Context<AppEnv>) {
-  const body = await readBody(c);
-  const email = normEmail(body.email, c.env);
+// The answer is the same either way, so signup does not reveal which emails have accounts (or blocked ones).
+export async function sendSignupCode(c: Context<AppEnv>, email: string): Promise<void> {
+  await rateLimitCodes(c, email);
+  const owner = await ownerFor(c.env.DB, email);
+  if (!isBlocked(owner)) await issueCode(c, email, owner ? "recover" : "signup");
+}
+
+export async function sendRecoveryCode(c: Context<AppEnv>, email: string): Promise<void> {
   await rateLimitCodes(c, email);
   // Spent before answering and whether or not the account exists, so neither the answer nor the budget
   // left for the next request shows which emails have accounts.
@@ -191,6 +224,28 @@ export async function recoverOwner(c: Context<AppEnv>) {
       if (owner && !isBlocked(owner)) await issueCode(c, email, "recover", true);
     })().catch((err) => console.error("recover_code_failed", err)),
   );
+}
+
+// Checked in this order: Turnstile configured, a valid email, then the Turnstile token, and only then the
+// rate limits and the mail budget, so a request without a passing token spends neither.
+export async function createOwner(c: Context<AppEnv>) {
+  const body = await readBody(c);
+  refuseWithoutTurnstile(c);
+  const email = normEmail(body.email, c.env);
+  await requireTurnstile(c, body, "owner-signup");
+  await sendSignupCode(c, email);
+  return c.json(
+    { status: "code_sent", message: "We sent a 6-digit code to that email.", next_step: "POST /v2/owners/verify with the email and the code." },
+    202,
+  );
+}
+
+export async function recoverOwner(c: Context<AppEnv>) {
+  const body = await readBody(c);
+  refuseWithoutTurnstile(c);
+  const email = normEmail(body.email, c.env);
+  await requireTurnstile(c, body, "owner-recover");
+  await sendRecoveryCode(c, email);
   return c.json({ status: "code_sent_if_account_exists", next_step: "POST /v2/owners/verify with the email and the code." }, 202);
 }
 

@@ -7,6 +7,7 @@ import worker from "../src/index";
 import { getMailer, memoryOutbox } from "../src/mailer";
 import { runRetention } from "../src/retention";
 import { report, scrubEvent, scrubText, sentryOptions, sentryTest } from "../src/sentry";
+import { turnstile } from "../src/turnstile";
 import { VERSION } from "../src/version";
 import { call } from "./helpers";
 import { callWith } from "./metrics-helpers";
@@ -228,7 +229,9 @@ describe("reporting", () => {
     sentryTest.transport = capture(sent);
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 500 }));
-    const live = { ...env, SENTRY_DSN: DSN, MAILER_MODE: "resend", RESEND_API_KEY: "re_test" } as Env;
+    // A real mailer needs Turnstile on POST /v2/owners; the check itself is stubbed to pass.
+    vi.spyOn(turnstile, "verify").mockResolvedValue(true);
+    const live = { ...env, SENTRY_DSN: DSN, MAILER_MODE: "resend", RESEND_API_KEY: "re_test", TURNSTILE_SITE_KEY: "site", TURNSTILE_SECRET: "secret" } as Env;
     const post = (email: string) => callWith("POST", "/v2/owners", { body: { email }, env: live });
     expect((await Promise.all([post("first@example.com"), post("second@example.com")])).map((r) => r.status)).toEqual([502, 502]);
     expect(events(sent).filter((e) => e.includes("mail_send_failed"))).toHaveLength(2);

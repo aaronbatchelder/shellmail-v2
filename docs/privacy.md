@@ -30,8 +30,8 @@ authentication results and extracted codes and links are still kept for the inbo
 was turned on keeps its body.
 
 Deleting an inbox deletes its mail right away. An expired inbox's mail is deleted by the hourly retention run,
-usually within about an hour of expiring. Until then the owner can still download it with
-`GET /v2/emails/{id}/raw`. The inbox record is kept so an address is never handed out twice; what it keeps, and for how long, is below. Owner accounts are not deleted automatically. The audit log is kept 90 days by default.
+usually within about an hour of expiring. From the moment it expires, its mail can no longer be downloaded:
+`GET /v2/emails/{id}/raw` answers `404`, as for an unknown id. The inbox record is kept so an address is never handed out twice; what it keeps, and for how long, is below. Owner accounts are not deleted automatically. The audit log is kept 90 days by default.
 
 Every inbox address is random, and once given out it is never given to anyone else. To keep that promise we
 keep each address forever, even after its inbox is deleted or expires. We keep nothing else with it for long.

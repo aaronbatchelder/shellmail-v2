@@ -87,7 +87,7 @@ describe("GET /go/:token", () => {
     const r = await page("GET", s.go, {}, { env: { MAILER_MODE: "resend" } });
     expect(r.status).toBe(503);
     expect(r.text).not.toContain("<form");
-    expect(r.text).toContain("POST /v2/owners");
+    expect(r.text).toContain("TURNSTILE_SITE_KEY and TURNSTILE_SECRET");
   });
 });
 
