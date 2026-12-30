@@ -210,7 +210,7 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
     {
       title: "Send a demo code to the demo inbox",
       description:
-        "Only if your first-run result included a demo_inbox: puts a test code from ShellMail into it, once per setup, so " +
+        "Use this only if your first-run result included a demo_inbox: puts a test code from ShellMail into it, once per setup, so " +
         "you can try wait_for_code before your human approves. Many servers offer no demo inbox; then this says so and " +
         "you simply wait for approval. Never use a demo inbox to sign up for a site.",
       inputSchema: {},
