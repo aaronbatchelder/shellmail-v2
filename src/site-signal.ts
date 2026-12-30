@@ -44,7 +44,7 @@ export function countEndedInbox(env: Env, inboxId: string, now: string): D1Prepa
         "SELECT i.site_key, substr(?2, 1, 10), 1, " +
         "CASE WHEN EXISTS (SELECT 1 FROM messages m WHERE m.inbox_id = i.id AND m.sender_site = i.site_key) THEN 0 ELSE 1 END " +
         "FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
-        "WHERE i.id = ?1 AND i.site_outcome_at IS NULL AND i.site_key IS NOT NULL AND i.any_sender = 0 AND o.tier = 'verified' " +
+        "WHERE i.id = ?1 AND i.deleted_at IS NULL AND i.site_outcome_at IS NULL AND i.site_key IS NOT NULL AND i.any_sender = 0 AND o.tier = 'verified' " +
         "AND i.owner_id IS NOT ?3 AND substr(i.address, -length(?4)) = ?4 " +
         "ON CONFLICT (site, day) DO UPDATE SET ended = ended + excluded.ended, no_mail = no_mail + excluded.no_mail",
     ).bind(inboxId, now, env.CANARY_OWNER_ID || null, suffix),

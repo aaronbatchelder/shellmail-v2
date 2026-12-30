@@ -36,6 +36,18 @@ describe("counting inboxes that end", () => {
   it("counts an inbox that got mail from its site as ended only, verified or not", async () => {
     const { agent_token } = await signup();
     const a = (await create(agent_token, { for: "acme.com" })).json;
+  it("never counts an inbox purged before migration 0018 (deleted, uncounted) when it is purged again", async () => {
+    const { agent_token } = await signup();
+    const inbox = (await create(agent_token, { for: "acme.com" })).json;
+    await deliver({ from: "no-reply@acme.com", to: inbox.address, subject: "Your code", text: "Your code is 482913", auth: pass("acme.com") });
+    await call("DELETE", `/v2/inboxes/${inbox.inbox_id}`, { token: agent_token });
+    // As a row purged before 0018 reads: deleted, its mail gone, never counted.
+    await env.DB.prepare("DELETE FROM site_mail_outcomes").run();
+    await env.DB.prepare("UPDATE inboxes SET site_outcome_at = NULL").run();
+    await purgeInbox(env, inbox.inbox_id);
+    expect(await outcomes()).toEqual([]);
+  });
+
     const b = (await create(agent_token, { for: "acme.com" })).json;
     await deliver({ from: "no-reply@mail.acme.com", to: a.address, subject: "Your code", text: "Your code is 482913", auth: pass("mail.acme.com") });
     await deliver({ from: "no-reply@acme.com", to: b.address, subject: "Welcome", text: "Hi", auth: "mx.test; dkim=fail" });
