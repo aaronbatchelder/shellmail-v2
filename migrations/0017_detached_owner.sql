@@ -59,3 +59,7 @@ END;
 -- deleting sets expires_at first (src/purge.ts), so COALESCE(expires_at, deleted_at) is that time. Kept inboxes
 -- (no expiry) have no end and never match. Cut inboxes leave it, so the cleanup query stays small as they pile up forever.
 CREATE INDEX idx_inboxes_link_due ON inboxes(COALESCE(expires_at, deleted_at)) WHERE owner_id <> 'own_detached';
+
+-- Audit rows by target, so cutting an inbox blanks its owner's audit rows that name it by seeking them (src/retention.ts)
+-- instead of reading the owner's whole audit history. Blanked rows leave it.
+CREATE INDEX idx_audit_target ON audit_log(target) WHERE target IS NOT NULL;

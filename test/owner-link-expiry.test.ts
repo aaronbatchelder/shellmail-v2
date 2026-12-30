@@ -3,7 +3,7 @@
 // the row stays (its address is never handed out again) but points at the detached owner, which nobody is.
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DETACHED_OWNER, runRetention } from "../src/retention";
+import { DETACHED_OWNER, DETACH_AUDIT_SQL, runRetention } from "../src/retention";
 import { sendHeldDigests } from "../src/held-digest";
 import { buildReport } from "../src/telemetry";
 import { call, deliver, pass, signup } from "./helpers";
@@ -175,6 +175,13 @@ describe("cutting the link to the owner", () => {
       .bind(ago(90))
       .all<{ detail: string }>();
     expect(plan.results.map((r) => r.detail).join(" ")).toContain("idx_inboxes_link_due");
+  });
+
+  it("finds the audit rows to blank by target, not by scanning each owner's whole history", async () => {
+    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${DETACH_AUDIT_SQL}`).bind("[]", ago(90)).all<{ detail: string }>();
+    const detail = plan.results.map((r) => r.detail).join(" | ");
+    expect(detail).toMatch(/audit_log USING INDEX idx_audit_target \(target=\?\)/);
+    expect(detail).not.toMatch(/idx_audit_owner/);
   });
 
   it("reports the count with the retention run, and nothing else about the inboxes", async () => {

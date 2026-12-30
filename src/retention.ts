@@ -278,23 +278,23 @@ export function ownerLinkDays(env: Env): number {
 // inboxes have neither until their token is revoked. Read off idx_inboxes_link_due, which cut inboxes leave.
 const LINK_DUE = (n: number) => `owner_id <> '${DETACHED_OWNER}' AND COALESCE(expires_at, deleted_at) < ?${n}`;
 
+// The owner's own audit rows name the inbox by id, and the id still leads to the address: the rows stay (the owner
+// chose how long), without the id. Looked up by target on idx_audit_target (migration 0017), at most one seek per
+// due inbox, whatever the owner's audit history holds; EXISTS keeps it to the inbox's own owner. Binds: ids, cutoff.
+export const DETACH_AUDIT_SQL =
+  "UPDATE audit_log SET target = NULL WHERE target IS NOT NULL AND target IN (SELECT value FROM json_each(?1)) " +
+  `AND EXISTS (SELECT 1 FROM inboxes WHERE id = audit_log.target AND owner_id = audit_log.owner_id AND ${LINK_DUE(2)})`;
+
 async function detachOwners(env: Env, summary: RetentionSummary): Promise<void> {
   const db = env.DB;
   const before = cutoff(ownerLinkDays(env));
-  const due = await db.prepare(`SELECT id, owner_id FROM inboxes WHERE ${LINK_DUE(1)} LIMIT ${DETACH_BATCH}`).bind(before).all<{ id: string; owner_id: string }>();
+  const due = await db.prepare(`SELECT id FROM inboxes WHERE ${LINK_DUE(1)} LIMIT ${DETACH_BATCH}`).bind(before).all<{ id: string }>();
   if (!due.results.length) return;
   const ids = JSON.stringify(due.results.map((r) => r.id));
-  const owners = JSON.stringify([...new Set(due.results.map((r) => r.owner_id))]);
-  // One transaction, each statement checking again that the inbox is due and still linked.
+  // One transaction, each statement checking again that the inbox is due and still linked. The audit rows go
+  // first, while the inboxes still say whose they are.
   const [, cut] = await db.batch([
-    // The owner's own audit rows name the inbox by id, and the id still leads to the address: the rows stay (the
-    // owner chose how long), without the id. Read off idx_audit_owner. Before the inboxes, while they still say whose.
-    db
-      .prepare(
-        "UPDATE audit_log SET target = NULL WHERE owner_id IN (SELECT value FROM json_each(?1)) AND target IN (SELECT value FROM json_each(?2)) " +
-          `AND EXISTS (SELECT 1 FROM inboxes WHERE id = audit_log.target AND owner_id = audit_log.owner_id AND ${LINK_DUE(3)})`,
-      )
-      .bind(owners, ids, before),
+    db.prepare(DETACH_AUDIT_SQL).bind(ids, before),
     db
       .prepare(
         `UPDATE inboxes SET owner_id = '${DETACHED_OWNER}', for_domain = NULL, site_key = NULL, created_by_token = NULL, assigned_token = NULL ` +
