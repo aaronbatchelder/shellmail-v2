@@ -154,6 +154,18 @@ describe("held mail", () => {
     expect(raw.res.headers.get("ShellMail-Held")).toBe("new_sign_in");
   });
 
+  it("is not shown to the owner as held when it came from an unverified sender (rows stored before the sender rule)", async () => {
+    const { owner, inbox } = await setup();
+    await send(inbox.address, ...NEW_DEVICE);
+    await env.DB.prepare("UPDATE messages SET sender_verified = 0").run();
+    const listed = (await call("GET", "/v2/owner/inboxes", { token: owner })).json.inboxes[0];
+    expect([listed.held_count, listed.held]).toEqual([0, []]);
+    const id = (await env.DB.prepare("SELECT id FROM messages").first<{ id: string }>())!.id;
+    const raw = await call("GET", `/v2/emails/${id}/raw`, { token: owner });
+    expect(raw.status).toBe(200);
+    expect(raw.res.headers.get("ShellMail-Held")).toBeNull();
+  });
+
   it("is stored with its reason", async () => {
     const { inbox } = await setup();
     await send(inbox.address, "Reset your password", "<a href=\"https://acme.com/reset-password?t=1\">Reset</a>");

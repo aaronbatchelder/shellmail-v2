@@ -109,10 +109,11 @@ export async function listOwnerInboxes(c: Context<AppEnv>) {
     .prepare(
       "SELECT id AS inbox_id, address, created_at, expires_at, keep, created_by_token, assigned_token, " +
         `(SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.inbox_id = inboxes.id LIMIT ${MESSAGE_COUNT_CAP})) AS message_count, ` +
-        // Mail held for the owner (src/inbound/holds.ts): the agent never got its codes or links.
-        "(SELECT COUNT(*) FROM messages m WHERE m.inbox_id = inboxes.id AND m.held_reason IS NOT NULL) AS held_count, " +
+        // Mail held for the owner (src/inbound/holds.ts): the agent never got its codes or links. Verified only, so
+        // mail held before ingest checked the sender rule cannot show a forged site here.
+        "(SELECT COUNT(*) FROM messages m WHERE m.inbox_id = inboxes.id AND m.held_reason IS NOT NULL AND m.sender_verified = 1) AS held_count, " +
         "(SELECT json_group_array(json_object('email_id', h.id, 'received_at', h.received_at, 'sender_site', h.sender_site, 'reason', h.held_reason)) " +
-        `FROM (SELECT id, received_at, sender_site, held_reason FROM messages m WHERE m.inbox_id = inboxes.id AND m.held_reason IS NOT NULL ORDER BY m.rowid DESC LIMIT ${HELD_LISTED}) h) AS held ` +
+        `FROM (SELECT id, received_at, sender_site, held_reason FROM messages m WHERE m.inbox_id = inboxes.id AND m.held_reason IS NOT NULL AND m.sender_verified = 1 ORDER BY m.rowid DESC LIMIT ${HELD_LISTED}) h) AS held ` +
         "FROM inboxes WHERE owner_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
     )
     .bind(ownerId(c), nowIso(), OWNER_INBOX_LIMIT)
@@ -176,9 +177,9 @@ export async function rawEmail(c: Context<AppEnv>) {
   const id = c.req.param("id")!;
   const row = EMAIL_ID.test(id)
     ? await c.env.DB
-        .prepare("SELECT m.r2_key, m.body_retained, m.held_reason FROM messages m JOIN inboxes i ON i.id = m.inbox_id WHERE m.id = ? AND i.owner_id = ? AND i.deleted_at IS NULL")
+        .prepare("SELECT m.r2_key, m.body_retained, m.held_reason, m.sender_verified FROM messages m JOIN inboxes i ON i.id = m.inbox_id WHERE m.id = ? AND i.owner_id = ? AND i.deleted_at IS NULL")
         .bind(id, ownerId(c))
-        .first<{ r2_key: string | null; body_retained: number; held_reason: string | null }>()
+        .first<{ r2_key: string | null; body_retained: number; held_reason: string | null; sender_verified: number }>()
     : null;
   if (!row) throw new ApiError(404, "not_found", "No email with that id.", "Check the email_id.");
   const useExtracted = "Use the extracted code or links from wait_for_code or list_emails instead.";
@@ -194,7 +195,7 @@ export async function rawEmail(c: Context<AppEnv>) {
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
       // Why the agent was not given this email's codes or links, when it was held for the owner.
-      ...(row.held_reason && { "ShellMail-Held": row.held_reason }),
+      ...(row.held_reason && row.sender_verified === 1 && { "ShellMail-Held": row.held_reason }),
     },
   });
 }
