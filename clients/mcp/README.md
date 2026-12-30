@@ -136,7 +136,7 @@ the setup was never approved and expired), the MCP server deletes the file and t
 
 | Tool | Use it when | Calls |
 |---|---|---|
-| `create_inbox` | A site asks for an email address. Set `for` to the site's domain. | `POST /v2/inboxes` |
+| `create_inbox` | A site asks for an email address. `for` (the site's domain) is required; `any_sender: true` with `for: null` is a discouraged opt-out. | `POST /v2/inboxes` |
 | `wait_for_code` | You just gave a site the address and need its code or link. | `GET /v2/inboxes/{id}/code?wait=` |
 | `wait_for_email` | You expect an email that may have no code, or want to watch for more. | `GET /v2/inboxes/{id}/emails?wait=` |
 | `list_emails` | You want to see what has already arrived, without waiting. | `GET /v2/inboxes/{id}/emails` |
@@ -152,14 +152,20 @@ agent calls it again.
 Errors come back exactly as the API sends them, `{error, message, next_step}`, so the agent always gets a
 next step. The client never rewrites them.
 
+Each code or link is handed over once, and only if it arrived while the agent was waiting (or within 15
+minutes of creating the inbox or its last wait); otherwise `wait_for_code` answers `arrived_unrequested`
+and the agent asks the site to resend. Mail that asks to approve a new device or sign-in, an app's access,
+or an account change is held for you: the agent gets `held_for_owner` with the `email_id`, never its code or
+link, and is told to hand it to you.
+
 ## What the agent can and cannot see
 
 The server enforces all of this. The MCP server only passes on what the API returns.
 
 **It can see:**
 - Inbox addresses, ids, the site each inbox is for, and when they expire.
-- For mail from a verified sender (on the inbox's site, if it has one): the code or link, the sender's
-  address and domain, the subject, and safety flags.
+- For mail from a verified sender on the inbox's site: the code or link (once), the sender's address and
+  domain, the subject, and safety flags. Never the code or link of mail held for you.
 - For any other mail: that it arrived, the sender's site, and why it was withheld. Never what it says.
 
 **It cannot:**

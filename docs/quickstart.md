@@ -88,6 +88,15 @@ That is your agent's first code.
 
 - `"status": "waiting"`: nothing yet. Run it again.
 - `409 ignored_*`: ShellMail blocked a suspicious email. Run it again to keep waiting for the real one.
+- `409 arrived_unrequested`: the email came long after you created the inbox or last waited. Ask the site to
+  resend, then run it again.
+- `409 held_for_owner`: the email asks to approve a new device or sign-in, an app's access, or an account
+  change. Only you (the human) should act on it: review it in your ShellMail account (with your owner key,
+  `GET /v2/owner/inboxes` lists held mail and `GET /v2/emails/{email_id}/raw` downloads it). You also get a
+  daily email when mail is held.
+
+Each code is returned once: running it again after `found` waits for a new email. Mail counts if it arrives
+while you wait, or within 15 minutes of creating the inbox or your last wait.
 - Anything else: read `next_step`.
 
 When you are done, delete the inbox:
@@ -137,7 +146,7 @@ link and code to give you. The agent then calls `wait_for_approval` until you ap
 
 | Tool | Use it when |
 |---|---|
-| `create_inbox` | A site asks for an email address. Set `for` to the site's domain |
+| `create_inbox` | A site asks for an email address. `for` (the site's domain) is required |
 | `wait_for_code` | You just gave a site the address and need its code or link |
 | `wait_for_email` | You expect an email that may have no code, or want to watch for more |
 | `list_emails` | You want to see what has already arrived, without waiting |

@@ -284,6 +284,10 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
     const before = new Date(Date.now() - RATE_EVENT_MAX_AGE).toISOString();
     summary.rate_events_deleted = await deleted(env.DB.prepare("DELETE FROM rate_events WHERE ts < ?").bind(before));
   });
+  // wait_for_code retry keys live 10 seconds; an hour leaves room for clock skew.
+  await step("code_retries", async () => {
+    await env.DB.prepare("DELETE FROM code_retries WHERE created_at < ?").bind(new Date(Date.now() - HOUR).toISOString()).run();
+  });
   // Audit goes before the purges, which can use up the query allowance, but gets only a quarter of the time.
   await step("audit", () => pruneAudit(env.DB, auditQueries, start + budgetMs / 4, summary));
   await step("unclaimed", async () => {

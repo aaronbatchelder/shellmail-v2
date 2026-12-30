@@ -82,11 +82,33 @@ while it is still pending. If nobody approves it, it stops working 72 hours afte
 ### Sender checks
 
 ShellMail returns a code or link only from a **verified sender**: the receiving server's authentication
-results must show a DKIM signature aligned with the From domain. If the inbox was created with `for` (or the
-call passes `from_domain`), the sender must also be on that site. Sites are compared by registrable domain,
+results must show a DKIM signature aligned with the From domain. Every inbox is created `for` one site (unless
+the agent explicitly opted out with `any_sender`), and the sender must also be on that site. On an
+`any_sender` inbox, a call may pass `from_domain` to check a site anyway. Sites are compared by registrable domain,
 so an inbox `for: "app.acme.com"` accepts mail from `acme.com` and `mail.acme.com` but not from
 `acme-login.com`. Mail that fails the check is never shown to the agent beyond its id, its sender's
 registrable domain and the reason.
+
+### Mail held for the owner
+
+Some genuine mail from the right site must not be acted on by an agent: opening its link or typing its code
+could let someone else into an account. ShellMail **holds** it for the human. A held email's codes and links
+are never returned to the agent, by any call. It is held when it asks to:
+
+| `reason` | What the email is about |
+|---|---|
+| `new_sign_in` | Approving a new device, browser or sign-in; a sign-in attempt or security alert ("Was this you?") |
+| `access_grant` | Authorizing an app or OAuth consent, granting access, a device login code |
+| `account_change` | Confirming or resetting a password, changing the account's email, turning off two-factor |
+| `sign_in` | A magic sign-in link or login code, **unless it is the first verified email the inbox ever got from that site**. A fresh address has no account yet, so that first one is the agent's own signup. After any earlier email from the site (handed over or not), an account may exist, and the link may be someone else signing in |
+
+Ordinary signup mail ("verify your email", "confirm your account", "your code is 123456") is not held, nor is a
+mild account phrase in a signup email's footer ("you can change your password in settings"). Strong phrases
+("reset your password", "someone is trying to sign in", "new sign-in") hold mail whatever else it says. The rules are fixed
+English phrases and link paths, and lean towards holding: an unusual signup email may be held too.
+wait_for_code reports a held email once as `409 held_for_owner`: tell your human, who can review it in their
+ShellMail account. Owners also get one email a day listing new held mail by site (no codes or subjects), and
+see it with `GET /v2/owner/inboxes`.
 
 ---
 
@@ -311,8 +333,10 @@ The endpoints below return emails in one of two shapes. Neither ever contains a 
 | `sender_domain` | The From domain |
 | `sender_verified` | Whether a DKIM signature aligned with the From domain passed |
 | `subject` | First 120 characters; `null` unless `sender_verified` |
-| `codes` | Extracted verification codes, best first |
-| `links` | Extracted verification or sign-in links on the sender's own domain, best first |
+| `codes` | Extracted verification codes, best first. Empty when withheld (see `code_withheld`) |
+| `links` | Extracted verification or sign-in links on the sender's own domain, best first. Empty when withheld |
+| `code_withheld` | Only when the email had codes or links that this response leaves out: `held_for_owner`, `already_delivered`, `superseded` or `arrived_unrequested`. Always set on held mail. `subject` is then `null`, since subjects often repeat the code; it is also `null` on mail nobody asked for (outside the window) even with nothing extracted |
+| `held` | Only on [held mail](#mail-held-for-the-owner): the `reason` |
 | `flags` | Warnings, for example `sender_unverified`, `suspicious_content`, `hidden_text_removed` |
 
 **Withheld view** (the sender failed the check, or the mail could not be parsed): `email_id`, `received_at`,
@@ -328,7 +352,8 @@ Create an inbox. Approved tokens only (otherwise `403 claim_required`). Body opt
 
 | Field | Type | Notes |
 |---|---|---|
-| `for` | string, optional | The site you are signing up for: a domain (`github.com`) or URL. **Recommended**: codes then count only from that site |
+| `for` | string, **required** | The site you are signing up for: a domain (`github.com`) or URL. Codes and links then count only from that site. Without it the call answers `400 for_required` |
+| `any_sender` | boolean, optional | **Discouraged.** `true` creates an inbox bound to no site: a code from *any* verified sender then counts. Only when you cannot know the site; not together with `for` (`400 invalid_any_sender`) |
 | `ttl` | string, optional | Lifetime like `30m`, `2h`, `7d` (1 to 4 digits, then `m`, `h` or `d`). Default and maximum come from the owner's settings (24h and 30d unless changed) |
 | `keep` | boolean, optional | A persistent inbox with no expiry, if the owner allows it. `ttl` is ignored when `keep` is true |
 
@@ -341,13 +366,13 @@ curl -s -X POST https://api.shellmail.ai/v2/inboxes \
 `201`:
 
 ```json
-{ "inbox_id": "ibx_...", "address": "q2x7k3m5ab@<mail domain>", "for_domain": "github.com", "expires_at": "...", "created_at": "..." }
+{ "inbox_id": "ibx_...", "address": "q2x7k3m5ab@<mail domain>", "for_domain": "github.com", "any_sender": false, "expires_at": "...", "created_at": "..." }
 ```
 
 Create one inbox per signup. `for` is stored as the host you gave; a bare public suffix (`co.uk`,
 `github.io`) is refused with `400 invalid_domain`.
 
-Errors: `invalid_domain`, `invalid_ttl`, `ttl_too_long` (carries `max_ttl`), `invalid_keep`,
+Errors: `for_required`, `invalid_any_sender`, `invalid_domain`, `invalid_ttl`, `ttl_too_long` (carries `max_ttl`), `invalid_keep`,
 `keep_not_allowed`, `too_many_inboxes`, `probation_limit`, `rate_limited`, `claim_required`,
 `address_unavailable`.
 
@@ -359,17 +384,31 @@ List this token's live inboxes, newest first (up to 500). Expired inboxes are le
 curl -s https://api.shellmail.ai/v2/inboxes -H "Authorization: Bearer $SHELLMAIL_TOKEN"
 ```
 
-`200`: `{"inboxes": [{"inbox_id", "address", "for_domain", "expires_at", "created_at"}, ...]}`
+`200`: `{"inboxes": [{"inbox_id", "address", "for_domain", "any_sender", "expires_at", "created_at"}, ...]}`. Inboxes made
+before `for` was required have `for_domain: null` and count as `any_sender`.
 
 ### GET /v2/inboxes/{id}/code (wait_for_code)
 
 Wait for a verification code or link and return the best one from the newest email that passed the
 [sender check](#sender-checks). This is the main call.
 
+**Each code is returned once, and only to an agent that is waiting for it.**
+
+- The first call that returns a code or link marks its email delivered. Later calls skip it, and every
+  older email, and keep waiting for newer mail. Call again only if you asked the site to resend.
+- An email counts only if it arrived while a wait was pending, or within **15 minutes** (the server's
+  `CODE_GRACE_MINUTES`) after the inbox was created or after your latest wait on it. Creating the inbox,
+  signing up and then calling wait_for_code a few minutes later works. Mail that arrives outside that
+  window is not handed over: it is reported once as `409 arrived_unrequested`.
+- If a response is lost on the way (a network failure), the code is still marked delivered. To be able to
+  retry, pass a fresh random `retry_key` (below) and repeat the call with the same key within 10 seconds: it
+  returns the same `found` answer. Without one, ask the site to resend and call again.
+
 | Query | Notes |
 |---|---|
 | `wait` | Seconds to wait, 0 to 50. Default **30** |
-| `from_domain` | Site the sender must be on, for an inbox created without `for`. Ignored (and said so in `sender_check`) when the inbox has `for` |
+| `from_domain` | Site the sender must be on, for an `any_sender` inbox. Ignored (and said so in `sender_check`) when the inbox has `for` |
+| `retry_key` | Optional, 8 to 64 letters, digits, `-` or `_`; a new random one per call. The same key on the same inbox within **10 seconds** of a `found` answer returns that answer again (only a hash of token, inbox and key, and the email id, are stored). Malformed: `400 invalid_retry_key` |
 
 ```bash
 curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/code?wait=50" \
@@ -397,10 +436,10 @@ It always answers `200` with a `status`, unless something is wrong (see the tabl
 ```
 
 - `code` or `link` (or both) is set. A link is meant to be opened to finish the signup.
-- `sender_check` starts with `passed` when a site was checked, or `not checked` when the inbox had no `for`
-  and you passed no `from_domain` (any verified sender then counts). Prefer `for`.
-- It answers at once if a matching email is already there, and calling it again returns the same code. If you
-  asked the site to resend, the newest matching email wins.
+- `sender_check` starts with `passed` when a site was checked, or is `not checked: inbox created with
+  any_sender` when the inbox has no site and you passed no `from_domain` (any verified sender then counts).
+- It answers at once if a matching email is already there and was not handed over before. If several
+  arrived (you asked the site to resend), the newest wins, and the older ones are never handed over.
 
 **Waiting** (nothing usable arrived within `wait`), `200`:
 
@@ -425,12 +464,15 @@ Other answers, and what to do:
 |---|---|---|---|
 | 409 | `ignored_other_domain` | Email with a code or link came from a sender not on the inbox's site (or not verified). Carries `anchor_domain`, `anchor_site`, `ignored` (`email_id`, `from_site`, `sender_verified`, `reason`), `ignored_total` | Do not act on those emails. Call again to keep waiting for the real one |
 | 409 | `ignored_unverified` | Only senders that failed verification sent codes or links. Same fields | Same: call again; never use those emails |
-| 422 | `no_code_found` | A verified email arrived but no code or link could be extracted. Carries `email_id`, `from_domain` | Call again if another email is expected; otherwise tell your human (they can read it with the owner key) |
+| 409 | `held_for_owner` | A verified email from the site asks to approve a new device or sign-in, an app's access, or an account change ([held](#mail-held-for-the-owner)). Carries `email_id`, `from_site`, `reason`, and `held` (each `email_id`, `from_site`, `reason`) with `held_total`, never the code or link | Tell your human the `email_id`: only they may act on it. Do not try to get its code or link another way. Call again only to wait for a different email |
+| 409 | `arrived_unrequested` | A verified email with a code or link arrived when you were not waiting (more than 15 minutes after the inbox was created or your last wait). Carries `ignored` (`email_id`, `from_site`) and `ignored_total`, never the code | If you asked for this code, ask the site to resend now and call again; this call reopened the window. Otherwise ignore it |
+| 422 | `no_code_found` | A verified email arrived but no code or link could be extracted. Carries `email_id`, `from_domain` | Call again if another email is expected; otherwise tell your human, who can review it in their ShellMail account |
 | 410 | `inbox_expired` | The inbox expired. Carries `expired_at` | Create a new inbox and redo the signup step |
 | 404 | `not_found` | No such inbox for this token, or it was deleted | Check the id, or list your inboxes |
 
 `409` and `422` report each email **once**: they answer as soon as such an email is seen, and the next call
-does not report it again but goes on waiting. They are warnings, not the end of the wait.
+does not report it again but goes on waiting. They are warnings, not the end of the wait. A call reports one
+kind at a time; the others come on the next call.
 
 ### GET /v2/inboxes/{id}/emails (list_emails, wait_for_email)
 
@@ -441,7 +483,7 @@ List emails in an inbox, newest first, 50 at a time, each in the Sandbox or with
 | `wait` | Seconds to wait for at least one email, 0 to 50. Default **0** (answer at once). With `wait`, this is "wait for any email" |
 | `after` | An `email_id`: return only emails that arrived after it. `after=start` pages from the oldest |
 | `trusted_only` | `true` to leave out emails that fail the sender check |
-| `from_domain` | As for wait_for_code, when the inbox has no `for` |
+| `from_domain` | As for wait_for_code, for an `any_sender` inbox |
 
 ```bash
 curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/emails?trusted_only=true" -H "Authorization: Bearer $SHELLMAIL_TOKEN"
@@ -455,6 +497,13 @@ curl -s "https://api.shellmail.ai/v2/inboxes/$INBOX/emails?trusted_only=true" -H
 
 To follow an inbox, pass the last `latest_email_id` as `after` on the next call. A wait that finds nothing
 answers `200` with `emails: []` and `latest_email_id` unchanged.
+
+Codes and links follow the rules of [wait_for_code](#get-v2inboxesidcode-wait_for_code): each is shown
+**once**, by whichever call shows it first (this one or wait_for_code), and only if the email arrived when
+you were waiting. Otherwise the email is listed in the Sandbox view with `codes: []`, `links: []` and
+`code_withheld`, one of `already_delivered`, `superseded` (a newer email's code was handed over),
+`arrived_unrequested` or `held_for_owner` (with `held`, the reason; see
+[mail held for the owner](#mail-held-for-the-owner)). A call with `wait` above 0 counts as waiting; `wait=0` does not.
 
 Errors: `not_found` (also for an unknown `after`), `inbox_expired`, `invalid_domain`.
 
@@ -548,7 +597,9 @@ Body: any of these fields. Unknown fields are refused (`400 invalid_setting`, wi
 ### GET /v2/owner/inboxes
 
 Every live inbox of the owner, newest first (up to 500): `inbox_id`, `address`, `created_at`, `expires_at`,
-`keep`, `created_by_token`, `assigned_token`, `message_count` (capped at 2001, with `message_count_capped`).
+`keep`, `created_by_token`, `assigned_token`, `message_count` (capped at 2001, with `message_count_capped`),
+`held_count`, and `held`: the newest 20 [held emails](#mail-held-for-the-owner), each `email_id`,
+`received_at`, `sender_site`, `reason`. Read one with `GET /v2/emails/{id}/raw`.
 
 ### DELETE /v2/owner/inboxes/{id}
 
@@ -563,6 +614,8 @@ newest first. Every agent call and every refusal of a known token is logged. Ent
 
 The full raw message, as a `message/rfc822` download. This is the only way a body leaves ShellMail, and only
 to the owner. `410 body_discarded` if the body was not kept (the `discard_bodies` setting, or a demo inbox).
+A held email carries the header `ShellMail-Held: <reason>`. Read it yourself before acting on it: it may be
+someone else trying to sign in to, or take over, an account your agent created.
 
 ---
 
@@ -593,6 +646,8 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 400 | `invalid_json` | Body is not a JSON object (or is missing where required) | Send a JSON object with `Content-Type: application/json` |
 | 400 | `invalid_demo` | `demo` on `/v2/start` is not a boolean | Send `true`, `false` or leave it out |
 | 400 | `invalid_session_secret` | Poll without a well-formed `session_secret` | Send the `sms_...` value your session start returned |
+| 400 | `for_required` | `POST /v2/inboxes` without `for` (and without `any_sender: true`) | Pass the site you are signing up for, like `{"for": "github.com"}` |
+| 400 | `invalid_any_sender` | `any_sender` is not a boolean, or is `true` together with `for` | Leave `any_sender` out and pass `for` |
 | 400 | `invalid_domain` | `for` or `from_domain` is not a site, or is a bare public suffix | Pass the site's domain, like `acme.com` |
 | 400 | `invalid_ttl` | `ttl` is not like `30m`, `2h`, `7d` | Fix it or leave it out |
 | 400 | `ttl_too_long` | `ttl` exceeds the owner's maximum. Extra: `max_ttl` | Use a shorter `ttl` |
@@ -612,6 +667,9 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 404 | `not_found` | Unknown path; an inbox this token cannot see (never existed, someone else's, or deleted); an `after` not in this inbox; no live demo inbox; an unknown token or email id for the owner | Check the id; list your inboxes or create one |
 | 409 | `ignored_other_domain` | wait_for_code saw a code or link from a sender not on the inbox's site (or no verified sender, without a site). Extra: `anchor_domain`, `anchor_site`, `ignored`, `ignored_total` | Do not act on those emails; call wait_for_code again. Each is reported once |
 | 409 | `ignored_unverified` | wait_for_code saw codes or links only from unverified senders. Extra: as above | Same |
+| 409 | `held_for_owner` | wait_for_code saw a verified email that asks to approve a new device or sign-in, an app's access, or an account change. Extra: `email_id`, `from_site`, `reason`, `held`, `held_total` | Tell your human; they can review it in their ShellMail account. Reported once |
+| 400 | `invalid_retry_key` | `retry_key` on wait_for_code is not 8 to 64 letters, digits, `-` or `_` | Send a fresh random key, or leave it out |
+| 409 | `arrived_unrequested` | wait_for_code saw a verified email with a code or link that arrived when no wait was pending and more than `CODE_GRACE_MINUTES` (15) after the inbox's creation or the last wait. Extra: `ignored` (`email_id`, `from_site`), `ignored_total` | Ask the site to resend, then call wait_for_code again. Each is reported once |
 | 409 | `demo_inbox_full` | Demo inbox already holds 3 messages | Call wait_for_code on the demo inbox |
 | 409 | `settings_conflict` | Settings changed concurrently too often | Send the request again |
 | 410 | `inbox_expired` | Inbox past its expiry. Extra: `expired_at` | Create a new inbox |
@@ -632,8 +690,8 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 503 | `demo_unavailable` | Demo sender misconfigured (operator config) | Skip the demo |
 | 503 | `address_unavailable` | Could not allocate an inbox address | Try again |
 
-Reserved for later releases and never returned today: `held`, `safety_unavailable` (Reader), `gone` (v1
-signup after cutover), `site_busy`, `sandbox_busy`, `for_required` (anonymous real-site inboxes).
+Reserved for later releases and never returned today: `held` (Reader's monitor; not `held_for_owner`), `safety_unavailable` (Reader), `gone` (v1
+signup after cutover), `site_busy`, `sandbox_busy` (anonymous real-site inboxes).
 
 ---
 

@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { CLIENT_HEADER, clientOf } from "../client";
-import { newId, randomString } from "../lib/crypto";
+import { newId, randomString, sha256Hex } from "../lib/crypto";
 import { baseDomain, normalizeDomain, registrableHost, senderSite } from "../lib/domains";
 import { ApiError } from "../lib/errors";
 import { MAX_WAIT_S, clampWait, clock, readBody } from "../lib/http";
@@ -18,13 +18,16 @@ export interface InboxRow {
   owner_id: string;
   address: string;
   for_domain: string | null;
+  // 1 when the agent opted out of `for` (codes from any verified sender count). Inboxes from before `for` was
+  // required have it set by migration 0012.
+  any_sender: number;
   keep: number;
   expires_at: string | null;
   created_at: string;
 }
 
 export const INBOX_ID = /^ibx_[a-z2-7]{16}$/;
-const INBOX_COLUMNS = "id, owner_id, address, for_domain, keep, expires_at, created_at";
+const INBOX_COLUMNS = "id, owner_id, address, for_domain, any_sender, keep, expires_at, created_at";
 // The inboxes a token may see: its owner's, and created by or assigned to it. Binds: owner, token, token.
 const IN_SCOPE = "owner_id = ? AND (created_by_token = ? OR assigned_token = ?) AND deleted_at IS NULL";
 
@@ -55,7 +58,17 @@ export const MAX_ACTIVE_INBOXES_PER_OWNER = 500;
 export const INBOXES_PER_HOUR = 60; // per token
 const ADDRESS_ATTEMPTS = 4; // the first draw and three retries
 
-const view = (i: InboxRow) => ({ inbox_id: i.id, address: i.address, for_domain: i.for_domain, expires_at: i.expires_at, created_at: i.created_at });
+const view = (i: InboxRow) => ({
+  inbox_id: i.id,
+  address: i.address,
+  for_domain: i.for_domain,
+  any_sender: isAnySender(i),
+  expires_at: i.expires_at,
+  created_at: i.created_at,
+});
+
+// Opted out of `for`. An inbox from before migration 0012 without a site counts as one too.
+const isAnySender = (i: Pick<InboxRow, "any_sender" | "for_domain">) => i.any_sender === 1 || i.for_domain === null;
 
 // A bare public suffix (co.uk, vercel.app) is not a site: anchoring on it would trust every tenant.
 function toSite(value: unknown): string | null {
@@ -82,12 +95,12 @@ async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<Inbo
     try {
       const res = await c.env.DB
         .prepare(
-          "INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, keep, expires_at, created_at) " +
-            "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?9 " +
+          "INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, any_sender, keep, expires_at, created_at) " +
+            "SELECT ?1, ?2, ?3, ?4, ?5, ?11, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?9 " +
             "AND (NOT EXISTS (SELECT 1 FROM tokens WHERE id = ?3 AND probation_until > ?8) " +
             "OR (SELECT COUNT(*) FROM inboxes WHERE (created_by_token = ?3 OR assigned_token = ?3) AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?10)",
         )
-        .bind(row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at, MAX_ACTIVE_INBOXES_PER_OWNER, PROBATION_INBOXES)
+        .bind(row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at, MAX_ACTIVE_INBOXES_PER_OWNER, PROBATION_INBOXES, row.any_sender)
         .run();
       if (!res.meta.changes) {
         await checkProbation(c, tokenId); // which cap it was
@@ -129,6 +142,22 @@ export async function createInbox(c: Context<AppEnv>) {
   const settings = readSettings(owner?.settings_json);
 
   const forDomain = body.for === undefined || body.for === null ? null : parseSite(body.for);
+  if (body.any_sender !== undefined && body.any_sender !== null && typeof body.any_sender !== "boolean") {
+    throw new ApiError(400, "invalid_any_sender", "`any_sender` must be true or false.", 'Leave any_sender out and pass the site you are signing up for, like {"for": "github.com"}.');
+  }
+  const anySender = body.any_sender === true;
+  if (anySender && forDomain) {
+    throw new ApiError(400, "invalid_any_sender", "Pass `for` or `any_sender`, not both.", "Keep `for` and leave any_sender out: codes then count only from that site.");
+  }
+  // Binding to a site is the default: an unbound inbox would hand over a code from any verified sender.
+  if (!forDomain && !anySender) {
+    throw new ApiError(
+      400,
+      "for_required",
+      "Say which site this inbox is for with `for`: only that site's verified mail will count.",
+      'Pass the site you are signing up for, like {"for": "github.com"}. Only if you truly cannot know the site, pass {"any_sender": true} (discouraged: then a code from any verified sender counts).',
+    );
+  }
 
   if (body.keep !== undefined && body.keep !== null && typeof body.keep !== "boolean") {
     throw new ApiError(400, "invalid_keep", "`keep` must be true or false.", "Send keep as a JSON boolean, or leave it out.");
@@ -154,6 +183,7 @@ export async function createInbox(c: Context<AppEnv>) {
     id: newId("ibx"),
     owner_id: p.ownerId,
     for_domain: forDomain,
+    any_sender: anySender ? 1 : 0,
     keep: keep ? 1 : 0,
     expires_at: expiresAt,
     created_at: nowIso(),
@@ -199,16 +229,20 @@ const TRUSTED = "(m.sender_verified = 1 AND (?5 IS NULL OR m.sender_site IS ?5))
 // No rows: the inbox is gone or out of scope. An inbox with no mail is one row with a null id.
 // Codes and links are loaded only for trusted mail. has_extraction (whether to report an ignored message) also
 // counts verification-like links set aside as another domain's (rank above 0); their URLs are never loaded. Binds: inbox, owner, token, limit, site, after (a rowid or
-// null), trustedOnly (0 or 1). Without an anchor (no site) any verified sender counts as trusted.
+// null), trustedOnly (0 or 1), freshOnly (0 or 1: only mail that arrived after the latest delivered message).
+// Without an anchor (no site) any verified sender counts as trusted. last_delivered is the rowid of the inbox's
+// latest message whose codes or links were handed over (0 if none): nothing before it is handed over again.
 const pollSql = (order: string) =>
-  "SELECT i.expires_at, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
+  "WITH ld AS (SELECT COALESCE(MAX(rowid), 0) AS n FROM messages WHERE inbox_id = ?1 AND delivered_at IS NOT NULL) " +
+  "SELECT i.expires_at, ld.n AS last_delivered, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
   "m.id, m.rowid AS arrival, m.received_at, m.from_address, m.sender_domain, m.sender_site, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
+  "m.requested, m.delivered_at, m.held_reason, " +
   "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND (e.ignored_reason IS NULL OR (e.ignored_reason = 'other_domain' AND e.rank > 0))) AS has_extraction, " +
   `CASE WHEN ${TRUSTED} THEN (SELECT json_group_array(json_object('kind', e.kind, 'value', e.value, 'rank', e.rank, 'seq', e.rowid)) ` +
   "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
   // Rowids follow arrival order, which received_at (stamped before the message is stored) may not.
   // Filters on messages sit in the join, ahead of the LIMIT, so that matching none still returns the inbox row.
-  "FROM inboxes i LEFT JOIN messages m ON m.inbox_id = i.id AND (?6 IS NULL OR m.rowid > ?6) " +
+  "FROM inboxes i CROSS JOIN ld LEFT JOIN messages m ON m.inbox_id = i.id AND (?6 IS NULL OR m.rowid > ?6) AND (?8 = 0 OR m.rowid > ld.n) " +
   // 'unparsed' also matches the html_unparsed flag.
   `AND (?7 = 0 OR (${TRUSTED} AND instr(m.flags_json, 'unparsed') = 0)) ` +
   "WHERE i.id = ?1 AND i.owner_id = ?2 AND (i.created_by_token = ?3 OR i.assigned_token = ?3) AND i.deleted_at IS NULL " +
@@ -223,17 +257,28 @@ const POLL_NEWEST = pollSql(NEWEST);
 // For list_emails with `after`: the oldest arrivals past the cursor, so that paging forward skips nothing.
 const POLL_NEXT = pollSql("m.rowid ASC");
 
-type PolledMessage = MessageRow & { arrival: number; has_extraction: number; extractions: string | null };
+type PolledMessage = MessageRow & {
+  arrival: number;
+  has_extraction: number;
+  extractions: string | null;
+  requested: number | null;
+  delivered_at: string | null;
+  held_reason: string | null;
+  last_delivered: number;
+};
 type PollRow = { expires_at: string | null; token_ok: number } & (PolledMessage | (Omit<PolledMessage, "id"> & { id: null }));
 
 async function poll(
   c: Context<AppEnv>,
   inboxId: string,
   site: string | null,
-  { sql = POLL_TRUSTED_FIRST, limit = MESSAGE_LIMIT, afterRow = null as number | null, trustedOnly = false } = {},
+  { sql = POLL_TRUSTED_FIRST, limit = MESSAGE_LIMIT, afterRow = null as number | null, trustedOnly = false, freshOnly = false } = {},
 ): Promise<PolledMessage[]> {
   const p = agentOf(c);
-  const { results } = await c.env.DB.prepare(sql).bind(inboxId, p.ownerId, p.tokenId, limit, site, afterRow, trustedOnly ? 1 : 0).all<PollRow>();
+  const { results } = await c.env.DB
+    .prepare(sql)
+    .bind(inboxId, p.ownerId, p.tokenId, limit, site, afterRow, trustedOnly ? 1 : 0, freshOnly ? 1 : 0)
+    .all<PollRow>();
   const inbox = results[0];
   if (!inbox) throw inboxNotFound();
   if (!inbox.token_ok) throw new ApiError(401, "unauthorized", "Missing or invalid credentials.", UNAUTHORIZED_NEXT_STEP);
@@ -256,6 +301,42 @@ async function claimReports(db: D1Database, ids: string[]): Promise<Set<string>>
   return new Set(results.map((r) => r.id));
 }
 
+// Marks messages as delivered and returns the ids this call marked: concurrent calls hand each one over once.
+// The mark is made before the response is sent, so a response lost on the way is not repeated: the agent asks
+// the site to resend instead.
+// Never one older than the inbox's latest delivered message: a call racing another cannot hand over an older
+// code after a newer one.
+export async function claimDelivery(db: D1Database, inboxId: string, ids: string[]): Promise<Set<string>> {
+  const { results } = await db
+    .prepare(
+      "UPDATE messages SET delivered_at = ?1 WHERE delivered_at IS NULL AND inbox_id = ?3 AND id IN (SELECT value FROM json_each(?2)) " +
+        "AND rowid > (SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE inbox_id = ?3 AND delivered_at IS NOT NULL) RETURNING id",
+    )
+    .bind(nowIso(), JSON.stringify(ids), inboxId)
+    .all<{ id: string }>();
+  return new Set(results.map((r) => r.id));
+}
+
+// The start of a wait opens the window in which arriving mail counts as asked for (CODE_GRACE_MINUTES).
+async function markWaiting(db: D1Database, inboxId: string, at: string): Promise<void> {
+  await db.prepare("UPDATE inboxes SET last_wait_at = ?2 WHERE id = ?1").bind(inboxId, at).run();
+}
+
+// Mail counts as asked for if it arrived within the window after the inbox was created or the agent last waited
+// (decided at arrival; mail stored before migration 0013 reads as 0, never asked for), or while this call was
+// waiting.
+const requested = (m: PolledMessage, callStart: string) => m.requested === 1 || m.received_at >= callStart;
+
+// Why a trusted message's codes and links are not in this response, if they are not. Held mail (approving a
+// device, a sign-in, an app's access or an account change; src/inbound/holds.ts) is for the owner only.
+type CodeWithheld = "held_for_owner" | "already_delivered" | "superseded" | "arrived_unrequested";
+function codeWithheld(m: PolledMessage, callStart: string): CodeWithheld | null {
+  if (m.held_reason) return "held_for_owner";
+  if (m.delivered_at) return "already_delivered";
+  if (m.arrival <= m.last_delivered) return "superseded";
+  return requested(m, callStart) ? null : "arrived_unrequested";
+}
+
 // Poll every second at first, then less often: a 50s wait is 28 polls.
 const pollDelay = (elapsedMs: number) => (elapsedMs < 10_000 ? 1000 : elapsedMs < 30_000 ? 2000 : 3000);
 
@@ -267,7 +348,7 @@ function anchorOf(c: Context<AppEnv>, inbox: InboxRow) {
   if (param !== undefined && !fromDomain) {
     throw new ApiError(400, "invalid_domain", "`from_domain` must be a site domain, like acme.com.", "Fix from_domain or leave it out.");
   }
-  const anchor = inbox.for_domain ?? fromDomain;
+  const anchor = isAnySender(inbox) ? fromDomain : inbox.for_domain;
   return { anchor, fromDomain, site: anchor && baseDomain(anchor) };
 }
 
@@ -286,37 +367,99 @@ function isUnreadable(m: PolledMessage): boolean {
 }
 
 // Responses about mail that fails the rule carry ids, registrable domains and reasons, never content.
+// retry_key: a client that lost a found answer (a network failure) may ask again with the same key within
+// RETRY_WINDOW_MS and get the same answer. Only a hash of token, inbox and key and the email's id are stored.
+const RETRY_KEY = /^[A-Za-z0-9_-]{8,64}$/;
+export const RETRY_WINDOW_MS = 10_000;
+
+async function retryKeyHash(c: Context<AppEnv>, inboxId: string): Promise<string | null> {
+  const key = c.req.query("retry_key");
+  if (key === undefined) return null;
+  if (!RETRY_KEY.test(key)) {
+    throw new ApiError(400, "invalid_retry_key", "`retry_key` must be 8 to 64 letters, digits, '-' or '_'.", "Send a fresh random retry_key, or leave it out.");
+  }
+  return sha256Hex(`${agentOf(c).tokenId}:${inboxId}:${key}`);
+}
+
+// The found answer for a message the same retry_key was already given, if it is still within the window.
+async function retried(c: Context<AppEnv>, inbox: InboxRow, site: string | null, keyHash: string) {
+  const row = await c.env.DB
+    .prepare(
+      "SELECT m.id, m.rowid AS n FROM code_retries r JOIN messages m ON m.id = r.email_id AND m.inbox_id = r.inbox_id " +
+        "WHERE r.key_hash = ? AND r.inbox_id = ? AND r.created_at > ?",
+    )
+    .bind(keyHash, inbox.id, new Date(Date.now() - RETRY_WINDOW_MS).toISOString())
+    .first<{ id: string; n: number }>();
+  if (!row) return null;
+  // The poll statement reads that one row (rowid n), and the id is checked again: never a neighbour.
+  const [m] = await poll(c, inbox.id, site, { sql: POLL_NEXT, limit: 1, afterRow: row.n - 1 });
+  return m && m.id === row.id && !senderProblem(m, site) && !isUnreadable(m) && !m.held_reason ? m : null;
+}
+
 export async function waitForCode(c: Context<AppEnv>) {
   const inbox = await loadInbox(c, c.req.param("id")!);
   const { anchor, fromDomain, site } = anchorOf(c, inbox);
-  const overridden = inbox.for_domain && fromDomain && fromDomain !== inbox.for_domain;
+  const overridden = !isAnySender(inbox) && fromDomain && fromDomain !== inbox.for_domain;
+  const keyHash = await retryKeyHash(c, inbox.id);
+  const found = (m: PolledMessage) => {
+    const { codes, links, ...message } = sandboxView(m, extractionsOf(m));
+    c.set("auditDetail", { email_id: m.id });
+    return c.json({
+      status: "found",
+      ...message,
+      code: codes[0] ?? null,
+      link: links[0] ?? null,
+      sender_check: !site
+        ? "not checked: inbox created with any_sender"
+        : `passed: verified sender on ${site}` + (overridden ? ` (from_domain ignored: this inbox was created for ${inbox.for_domain})` : ""),
+    });
+  };
+  if (keyHash) {
+    const again = await retried(c, inbox, site, keyHash);
+    if (again) return found(again);
+  }
   // At most MAX_WAIT_S. This also bounds the loop when the client has gone away.
   const waitS = clampWait(c.req.query("wait"));
   const started = clock.now();
   const deadline = started + waitS * 1000;
+  const callStart = nowIso();
+  await markWaiting(c.env.DB, inbox.id, callStart);
 
   for (;;) {
-    const messages = await poll(c, inbox.id, site);
+    // Only mail that arrived after the latest delivered message: each code is handed over once, and an older
+    // code is never handed over after a newer one.
+    const messages = await poll(c, inbox.id, site, { freshOnly: true });
     const ignored: { email_id: string; from_site: string | null; sender_verified: boolean; reason: string }[] = [];
+    const unrequested: { email_id: string; from_site: string | null }[] = [];
+    const held: { email_id: string; from_site: string | null; reason: string }[] = [];
     let noCode: MessageRow | null = null;
+    let raced = false;
     for (const m of messages) {
       const reason = senderProblem(m, site);
       const unreadable = isUnreadable(m);
+      if (!reason && !unreadable && m.held_reason) {
+        // Never handed over, whatever it holds: reported once, for the human to handle.
+        if (!m.ignored_reported_at) held.push({ email_id: m.id, from_site: senderSite(m.sender_domain), reason: m.held_reason });
+        continue;
+      }
       if (!reason && !unreadable) {
-        const { codes, links, ...message } = sandboxView(m, extractionsOf(m));
-        const code = codes[0] ?? null;
-        const link = links[0] ?? null;
-        if (code || link) {
-          c.set("auditDetail", { email_id: m.id });
-          return c.json({
-            status: "found",
-            ...message,
-            code,
-            link,
-            sender_check: !site
-              ? "not checked: the sender is verified, but its domain was not compared; create the inbox with `for` (or pass from_domain) to block lookalike domains"
-              : `passed: verified sender on ${site}` + (overridden ? ` (from_domain ignored: this inbox was created for ${inbox.for_domain})` : ""),
-          });
+        if (extractionsOf(m).length) {
+          if (!requested(m, callStart)) {
+            if (!m.ignored_reported_at) unrequested.push({ email_id: m.id, from_site: senderSite(m.sender_domain) });
+            continue;
+          }
+          // Another call handed it over first: poll again, since older mail is now superseded.
+          if (!(await claimDelivery(c.env.DB, inbox.id, [m.id])).size) {
+            raced = true;
+            break;
+          }
+          if (keyHash) {
+            await c.env.DB
+              .prepare("INSERT OR REPLACE INTO code_retries (key_hash, inbox_id, email_id, created_at) VALUES (?, ?, ?, ?)")
+              .bind(keyHash, inbox.id, m.id, nowIso())
+              .run();
+          }
+          return found(m);
         }
       }
       if (m.ignored_reported_at) continue;
@@ -326,6 +469,36 @@ export async function waitForCode(c: Context<AppEnv>) {
       }
     }
 
+    if (raced) continue;
+    if (held.length) {
+      const claimed = await claimReports(c.env.DB, held.map((i) => i.email_id));
+      const report = held.filter((i) => claimed.has(i.email_id));
+      if (report.length) {
+        const first = report[0]!;
+        throw new ApiError(
+          409,
+          "held_for_owner",
+          `An email from ${first.from_site} asks to approve a new device or sign-in, an app's access, or an account change, so ShellMail holds it for your human.`,
+          "Do not act on this email or try to get its code or link another way. Tell your human; they can review it in their ShellMail account " +
+            "(give them the email_id). Call wait_for_code again only to wait for a different email.",
+          { email_id: first.email_id, from_site: first.from_site, reason: first.reason, held: report.slice(0, MAX_IGNORED_LISTED), held_total: report.length },
+        );
+      }
+    }
+    if (unrequested.length) {
+      const claimed = await claimReports(c.env.DB, unrequested.map((i) => i.email_id));
+      const report = unrequested.filter((i) => claimed.has(i.email_id));
+      if (report.length) {
+        throw new ApiError(
+          409,
+          "arrived_unrequested",
+          `${report.length} email(s) with a code or link arrived when you were not waiting for one, so ShellMail did not hand them over.`,
+          "If you asked the site for this code, ask it to resend now and call wait_for_code again: mail that arrives while you wait " +
+            "(or soon after) counts. If you did not ask for it, ignore it.",
+          { ignored: report.slice(0, MAX_IGNORED_LISTED), ignored_total: report.length },
+        );
+      }
+    }
     if (ignored.length) {
       const claimed = await claimReports(c.env.DB, ignored.map((i) => i.email_id));
       const report = ignored.filter((i) => claimed.has(i.email_id));
@@ -346,7 +519,7 @@ export async function waitForCode(c: Context<AppEnv>) {
         422,
         "no_code_found",
         `An email from ${noCode.sender_domain} arrived, but no code or link could be extracted from it.`,
-        "Ask your human to inspect it with the owner key (GET /v2/emails/{id}/raw), or call wait_for_code again if another email is expected.",
+        "Call wait_for_code again if another email is expected; otherwise tell your human, who can review it in their ShellMail account.",
         { email_id: noCode.id, from_domain: noCode.sender_domain },
       );
     }
@@ -389,7 +562,10 @@ export async function listEmails(c: Context<AppEnv>) {
     afterRow = row.n;
   }
   const started = clock.now();
-  const deadline = started + clampWait(c.req.query("wait"), 0) * 1000;
+  const waitS = clampWait(c.req.query("wait"), 0);
+  const deadline = started + waitS * 1000;
+  const callStart = nowIso();
+  if (waitS > 0) await markWaiting(c.env.DB, inbox.id, callStart);
 
   for (;;) {
     // One more than is returned, to know whether there is more.
@@ -405,8 +581,28 @@ export async function listEmails(c: Context<AppEnv>) {
     const now = clock.now();
     const hasMore = found.length > LIST_LIMIT;
     if (listed.length || now >= deadline) {
+      // Codes and links follow the same rules as wait_for_code: each is shown once, by whichever call shows it
+      // first, and only if it arrived when the agent was waiting for it.
+      // One call hands over at most one: the latest arrival. Older ones are then superseded.
+      const newest = listed
+        .filter(({ m, reason }) => !reason && extractionsOf(m).length && !codeWithheld(m, callStart))
+        .reduce<PolledMessage | null>((best, { m }) => (best && best.arrival > m.arrival ? best : m), null);
+      const delivered = newest ? await claimDelivery(c.env.DB, inbox.id, [newest.id]) : new Set<string>();
+      const lastDelivered = delivered.size ? newest!.arrival : 0;
+      const view = (m: PolledMessage) => {
+        const ex = extractionsOf(m);
+        // The subject goes too: it often repeats the code ("482913 is your code").
+        if (m.held_reason) return { ...sandboxView(m, []), subject: null, code_withheld: "held_for_owner", held: m.held_reason };
+        // Mail nobody asked for shows no subject even with nothing extracted: it may hold a code in a form the
+        // extractor missed.
+        if (!ex.length) return requested(m, callStart) ? sandboxView(m, ex) : { ...sandboxView(m, ex), subject: null };
+        if (delivered.has(m.id)) return sandboxView(m, ex);
+        // A concurrent call that showed it first counts as delivered.
+        const withheld = codeWithheld(m, callStart) ?? (m.arrival < lastDelivered ? "superseded" : "already_delivered");
+        return { ...sandboxView(m, []), subject: null, code_withheld: withheld };
+      };
       return c.json({
-        emails: listed.map(({ m, reason }) => (reason ? withheldView(m, reason) : sandboxView(m, extractionsOf(m)))),
+        emails: listed.map(({ m, reason }) => (reason ? withheldView(m, reason) : view(m))),
         has_more: hasMore,
         // With nothing new the cursor stays where it was.
         latest_email_id: latest?.id ?? after ?? null,

@@ -1,5 +1,6 @@
 // The MCP tools. They mirror the Sandbox agent endpoints (spec sections 4 and 9) plus two first-run helpers.
 // Descriptions are part of the product: short, plain, saying when to use each tool and what it shows.
+import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -47,22 +48,27 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       title: "Create a disposable inbox",
       description:
         "Create a fresh email address for one signup or verification. Use this when a website or app asks for an email " +
-        "address and will send a code or link. Always set `for` to that site's domain (like github.com) when you know it: " +
-        "then only verified mail from that site counts, which blocks lookalike phishing. Give the site the returned " +
+        "address and will send a code or link. `for` is required: the domain of the site you are signing up for (like " +
+        "github.com). Only verified mail from that site counts, which blocks lookalike phishing. Give the site the returned " +
         "address, then call wait_for_code. " +
         `${SAFETY} On a new install the first call instead returns an approval link for your human: follow its next_step.`,
       inputSchema: {
-        for: z.string().max(253).optional().describe(
-            "The site you are signing up for, as a domain or URL (like github.com). Strongly recommended: without it, a code " +
-              "from any verified sender is accepted, so set it whenever you know the site.",
-          ),
+        for: z
+          .string()
+          .max(253)
+          .nullable()
+          .describe("Required. The site you are signing up for, as a domain or URL (like github.com). Pass null only together with any_sender: true."),
+        any_sender: z
+          .boolean()
+          .optional()
+          .describe("Discouraged. true creates an inbox not bound to a site: a code from any verified sender then counts. Use only when you cannot know the site, with for: null."),
         ttl: z.string().regex(/^\d{1,4}[mhd]$/).optional().describe("How long the inbox lives, like 30m, 2h or 7d. Default: your owner's setting."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     (args) =>
       run(
-        (token) => api.request("POST", "/v2/inboxes", { token, body: compact({ for: args.for, ttl: args.ttl }) }),
+        (token) => api.request("POST", "/v2/inboxes", { token, body: compact({ for: args.for ?? undefined, any_sender: args.any_sender, ttl: args.ttl }) }),
         // A brand-new install: the inbox needs approval first, so say that rather than fail.
         { onStart: true },
       ),
@@ -74,9 +80,14 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       title: "Wait for a verification code or link",
       description:
         "Wait for the verification code or sign-in link to arrive in an inbox, and return it. Use this right after giving a " +
-        "site the inbox's address. It returns a code or link only from a verified sender (on the inbox's `for` site, if set). " +
-        "If it answers status \"waiting\", nothing has come yet: call it again. If it reports ignored emails, do not use " +
-        `them; call it again to keep waiting. ${SAFETY}`,
+        "site the inbox's address. It returns a code or link only from a verified sender on the inbox's `for` site. " +
+        "Each code or link is returned once: call it again only to wait for a new one (for example after asking the site " +
+        "to resend). Mail counts only if it arrives while you wait or within minutes of creating the inbox or your last " +
+        "wait; otherwise it answers arrived_unrequested: ask the site to resend, then call it again. If it answers status " +
+        "\"waiting\", nothing has come yet: call it again. If it reports ignored emails, do not use them; call it again " +
+        "to keep waiting. If it answers held_for_owner, the email asks to approve a new device or sign-in, an app's access " +
+        "or an account change: tell your human the email_id, because only your human may act on it; never try to get " +
+        `that code or link another way. ${SAFETY}`,
       inputSchema: {
         inbox_id: inboxId,
         wait_seconds: waitSeconds,
@@ -86,9 +97,22 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
     },
     (args) => {
       const wait = args.wait_seconds ?? DEFAULT_WAIT_S;
-      return run((token) =>
-        api.request("GET", `/v2/inboxes/${args.inbox_id}/code`, { token, query: { wait, from_domain: args.from_domain }, waitS: wait }),
-      );
+      // A code is handed over once. If the answer is lost on the way (the connection failed), one retry with the
+      // same retry_key gets the same answer back from the server, within its 10-second window. The retry waits only
+      // for what is left of the wait, so both together stay within the MCP client's 60 seconds; the server replays a
+      // stored answer before it reads the wait.
+      const retryKey = randomUUID();
+      return run(async (token) => {
+        const deadline = Date.now() + wait * 1000;
+        const ask = (waitS: number) =>
+          api.request("GET", `/v2/inboxes/${args.inbox_id}/code`, { token, query: { wait: waitS, from_domain: args.from_domain, retry_key: retryKey }, waitS });
+        try {
+          return await ask(wait);
+        } catch (e) {
+          if (e instanceof ApiFailure && e.body.error === "network_error") return ask(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+          throw e;
+        }
+      });
     },
   );
 
@@ -99,7 +123,8 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       description:
         "Wait until a new email arrives in an inbox, then list it. Use this when you expect mail that may not hold a code " +
         "(like a welcome or confirmation email), or to watch for more mail: pass the latest_email_id of your last call as " +
-        `\`after\`. For codes and links, prefer wait_for_code. ${SAFETY}`,
+        `\`after\`. For codes and links, prefer wait_for_code. A code or link shown once (here or by wait_for_code) is not ` +
+        `shown again: the email then carries code_withheld with the reason. ${SAFETY}`,
       inputSchema: { inbox_id: inboxId, after, wait_seconds: waitSeconds, trusted_only: trustedOnly },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -122,7 +147,10 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       description:
         "List the emails already in an inbox, newest first, without waiting. Use this to see what arrived, for example after " +
         "wait_for_code keeps waiting. Mail from an unverified or other-domain sender is left out, or with trusted_only false, " +
-        `listed with only the reason it was withheld. ${SAFETY}`,
+        "listed with only the reason it was withheld. Each code or link is shown once, by whichever call shows it first; " +
+        "after that, for mail that arrived when you were not waiting, and for mail held for your human (held_for_owner), " +
+        "the email carries code_withheld instead. " +
+        `${SAFETY}`,
       inputSchema: { inbox_id: inboxId, after, trusted_only: trustedOnly },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

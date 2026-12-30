@@ -1,10 +1,10 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { call, deliver, pass, signup } from "./helpers";
+import { call, deliver, pass, signup, inboxBody } from "./helpers";
 
 async function setup(body: object) {
   const { agent_token } = await signup();
-  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body })).json;
+  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: inboxBody(body) })).json;
   return { token: agent_token, inbox };
 }
 
@@ -32,11 +32,12 @@ describe("sender_site", () => {
     expect([code.status, code.json.code]).toEqual([200, "555555"]);
 
     const list = (await get(token, inbox, "emails?trusted_only=true")).json;
-    expect(list.emails.map((e: any) => e.subject)).toEqual(["Real"]);
+    // Listed by id: once its code is handed over, a listing withholds the subject too.
+    expect(list.emails.map((e: any) => e.email_id)).toEqual([code.json.email_id]);
     expect(list.has_more).toBe(false);
 
     const forward = (await get(token, inbox, "emails?trusted_only=true&after=start")).json;
-    expect(forward.emails.map((e: any) => e.subject)).toEqual(["Real"]);
+    expect(forward.emails.map((e: any) => e.email_id)).toEqual([code.json.email_id]);
     expect(forward.has_more).toBe(false);
     const next = (await get(token, inbox, `emails?trusted_only=true&after=${forward.latest_email_id}`)).json;
     expect(next).toEqual({ emails: [], has_more: false, latest_email_id: forward.latest_email_id });

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/lib/crypto";
 import { memoryOutbox } from "../src/mailer";
 import { DEFAULT_SETTINGS, mergeSettings } from "../src/settings";
-import { call, deliver, pass, signup } from "./helpers";
+import { call, deliver, pass, signup, inboxBody } from "./helpers";
 
 describe("tokens", () => {
   it("creates, lists and revokes sandbox tokens", async () => {
@@ -194,7 +194,7 @@ it("answers 404 for a settings update when the owner row is gone", async () => {
   expect([r.status, r.json.error]).toEqual([404, "not_found"]);
 });
 
-const newInbox = async (token: string, body: object = {}) => (await call("POST", "/v2/inboxes", { token, body })).json;
+const newInbox = async (token: string, body: object = {}) => (await call("POST", "/v2/inboxes", { token, body: inboxBody(body) })).json;
 const expiry = async (id: string) =>
   (await env.DB.prepare("SELECT expires_at FROM inboxes WHERE id = ?").bind(id).first<{ expires_at: string | null }>())!.expires_at;
 const WEEK = 7 * 24 * 3_600_000;
@@ -217,8 +217,8 @@ describe("owner inboxes", () => {
     expect(r.status).toBe(200);
     const tokenId = (await call("GET", "/v2/tokens", { token: a.owner_key })).json.tokens[0].id;
     expect(r.json.inboxes).toEqual([
-      { inbox_id: second.inbox_id, address: second.address, created_at: second.created_at, expires_at: null, keep: true, created_by_token: tokenId, assigned_token: null, message_count: 0, message_count_capped: false },
-      { inbox_id: first.inbox_id, address: first.address, created_at: "2026-01-01", expires_at: first.expires_at, keep: false, created_by_token: tokenId, assigned_token: null, message_count: 2, message_count_capped: false },
+      { inbox_id: second.inbox_id, address: second.address, created_at: second.created_at, expires_at: null, keep: true, created_by_token: tokenId, assigned_token: null, message_count: 0, message_count_capped: false, held_count: 0, held: [] },
+      { inbox_id: first.inbox_id, address: first.address, created_at: "2026-01-01", expires_at: first.expires_at, keep: false, created_by_token: tokenId, assigned_token: null, message_count: 2, message_count_capped: false, held_count: 0, held: [] },
     ]);
     expect(r.text).not.toContain("secret subject");
   });

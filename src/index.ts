@@ -2,6 +2,7 @@
 import * as Sentry from "@sentry/cloudflare";
 import type { Env } from "./env";
 import { app } from "./api/router";
+import { sendHeldDigests } from "./held-digest";
 import { handleEmail } from "./inbound/handler";
 import { runRetention } from "./retention";
 import { sentryOptions } from "./sentry";
@@ -15,7 +16,7 @@ const handler = {
   // Awaited as well as passed to waitUntil, so the Sentry wrapper sees the work finish (and flushes its
   // report) before the invocation ends.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    const work = controller.cron === TELEMETRY_CRON ? sendTelemetry(env) : runRetention(env);
+    const work = controller.cron === TELEMETRY_CRON ? sendTelemetry(env) : runRetention(env).then(() => sendHeldDigests(env));
     ctx.waitUntil(work);
     await work;
   },

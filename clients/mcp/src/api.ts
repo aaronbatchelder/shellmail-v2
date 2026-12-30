@@ -38,6 +38,8 @@ export class Api {
     if (opts.body) headers["Content-Type"] = "application/json";
 
     let res: Response;
+    let text: string;
+    // The body is read inside the try too: a connection that drops after the headers is a network error as well.
     try {
       res = await this.fetchImpl(url, {
         method,
@@ -45,6 +47,7 @@ export class Api {
         body: opts.body ? JSON.stringify(opts.body) : undefined,
         signal: AbortSignal.timeout((opts.waitS ?? 0) * 1000 + MARGIN_MS),
       });
+      text = await res.text();
     } catch (e) {
       const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
       throw new ApiFailure(0, {
@@ -54,7 +57,6 @@ export class Api {
       });
     }
 
-    const text = await res.text();
     let parsed: unknown = null;
     try {
       parsed = text ? JSON.parse(text) : {};

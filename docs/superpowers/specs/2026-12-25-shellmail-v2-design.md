@@ -75,9 +75,9 @@ A Full token calling v2 Reader endpoints gets the labelled view regardless of `r
 
 ## 5. Inboxes
 
-- `create_inbox` takes no required arguments and returns `{inbox_id, address, expires_at}`.
-- `--for <domain>` anchors the inbox to a site. Codes and links count only from a verified sender on that domain's registrable domain (the domain itself, its parent site or any subdomain of that site; section 9); anything else returns an immediate "ignored" result naming both domains.
-- Without `--for`, `wait_for_code` accepts `--from-domain`. If neither is given, results carry `sender_check: "not checked"`.
+- `create_inbox` requires `for` and returns `{inbox_id, address, for_domain, any_sender, expires_at}`. Without `for` it answers `400 for_required`, unless the agent explicitly opts out with `any_sender: true` (discouraged; stored on the inbox).
+- `for <domain>` anchors the inbox to a site. Codes and links count only from a verified sender on that domain's registrable domain (the domain itself, its parent site or any subdomain of that site; section 9); anything else returns an immediate "ignored" result naming both domains.
+- On an `any_sender` inbox, `wait_for_code` accepts `from_domain`. If neither is given, results carry `sender_check: "not checked: inbox created with any_sender"`. Inboxes created before `for` was required (migration 0012) count as `any_sender`.
 - Lifetime: owner default (initially 24 hours), per-inbox `--ttl` capped by an owner maximum, and `--keep` for a named persistent inbox when the owner allows it.
 - Addresses: random local part on the service domain.
 - Webhooks are configured by the owner key (per owner, optionally per token) and by Full tokens through v1's webhook paths. Each delivery carries only the fields the receiving token's profile allows.
@@ -146,6 +146,8 @@ Limits (message size, inboxes per owner, request rates, and the send quota for n
 - `POST /v2/inboxes` · `GET /v2/inboxes` · `DELETE /v2/inboxes/{id}`. `for` is kept as the host given (`https://app.acme.com/x` is stored as `app.acme.com`), but matching uses its *registrable domain* (`acme.com`): a verified sender passes when its registrable domain is the same, so mail from the parent or a sibling subdomain counts, and another tenant of a shared suffix does not. A bare public suffix (`co.uk`, `github.io`) is refused as `400 invalid_domain`. `from_domain` on the wait routes works the same way, and is ignored when the inbox has `for`.
 - `wait_for_code` is `GET /v2/inboxes/{id}/code?wait=`; `wait_for_email` and `list_emails` are both `GET /v2/inboxes/{id}/emails` (with `?wait=` it holds the request until the page has an email; pass `after`, the last `latest_email_id`, to wait for new arrivals only).
 - Waits are whole seconds, 0 to 50 (larger values are treated as 50), so a call always answers before the 60 s many MCP clients allow a tool call. `wait_for_code` defaults to 30, `wait_for_email` and `POST /v2/start/poll` to 0.
+- **Each code or link is handed over once, only to a waiting agent.** The first response that includes a message's codes or links (`wait_for_code`, `wait_for_email` or `list_emails`) marks it `delivered_at`; `wait_for_code` then considers only mail that arrived after the latest delivered message, so an older code is never handed over after a newer one. A message counts only if it arrived while a wait was pending, or within `CODE_GRACE_MINUTES` (default 15) after the inbox's creation or the agent's latest wait (`inboxes.last_wait_at`, set at the start of `wait_for_code` and of `wait_for_email` with a wait); this is decided at arrival (`messages.requested`). Other mail is reported once as `409 arrived_unrequested`; listings show it with `code_withheld` (`already_delivered`, `superseded`, `arrived_unrequested`). A response lost in transit is not repeated, except to an optional `retry_key` repeated within 10 seconds (`code_retries`: a hash of token, inbox and key, and the email id). Listings show withheld mail with `subject: null`. Mail stored before migration 0013 reads `requested = 0` and is never handed over.
+- **Held for the owner.** At ingest, `src/inbound/holds.ts` classifies mail by fixed phrases in the subject and visible body and by kept link paths. Mail about approving a new device or sign-in (`new_sign_in`), authorizing an app, OAuth consent or a device login (`access_grant`), or a password or email change (`account_change`) is stored with `messages.held_reason`, but only when it passes the inbox's sender rule (verified, and from the inbox's `for` site unless it takes any sender): other mail is never handed over anyway, and holding it would let any domain raise held alerts and digests. A magic sign-in link or login code (`sign_in`) is released only as the first verified email the inbox ever got from that site, since a fresh address has no account yet. A weak phrase in a signup sentence (a footer) does not hold mail; strong phrases always do. Held codes and links are never returned to the agent: `wait_for_code` reports the email once as `409 held_for_owner`, listings show `code_withheld: "held_for_owner"` and `held`, and the owner sees it in `GET /v2/owner/inboxes` (`held_count`, `held`) and downloads it with `GET /v2/emails/{id}/raw` (header `ShellMail-Held`). Owners with new held mail get one digest email a day (counts per site, no content), within `HELD_DIGEST_DAILY_CAP` (default 20, at most a quarter of the owner mail budget).
 - When nothing matched before the wait ended, `wait_for_code` answers `200 {"status": "waiting", "code": null, "link": null, "waited_s": N, "emails_received": M, "next_step": "..."}`, not an error; a found code is `200` with `"status": "found"` beside the Sandbox view, `code`, `link` and `sender_check`. `wait_for_email` that finds nothing answers `200` with `emails: []` and the cursor unchanged.
 - `GET /v2/me`: for an approved token `{status: "approved", claimed: true, profile, owner, probation_until, limits, next_step}`, where `owner` is the owner's email masked like `approved_by` and `limits` is `{max_wait_s, inbox_default_ttl, inbox_max_ttl, keep_allowed, max_live_inboxes, inboxes_per_hour}`; for an unclaimed one only `{status: "waiting_for_approval", claimed: false, verify_url, next_step}`. No ids and never an unmasked email.
 - `POST /v2/demo/send`: writes a code from the demo sender straight into the session's demo inbox (no mail is sent, so it spends no mail budget), once per session (unclaimed tokens allowed)
@@ -179,6 +181,9 @@ Every error returns `{error, message, next_step}`, sometimes with extra fields n
 |---|---|---|
 | `ignored_other_domain` (HTTP 409) | A code or link came from a sender not on the anchored site's registrable domain (or no verified sender, when there is no anchor). Extra: `anchor_domain`, `anchor_site`, `ignored` (`email_id`, `from_site`, `sender_verified`, `reason`), `ignored_total` | Call `wait_for_code` again; do not act on the ignored emails. Each email is reported once |
 | `ignored_unverified` (HTTP 409) | Only unverified senders sent codes or links. Same extra fields | Same |
+| `held_for_owner` (HTTP 409) | A trusted email asks to approve a new device or sign-in, an app's access, or an account change (section 9). Extra: `email_id`, `from_site`, `reason`, `held`, `held_total` | Tell the human; they can review it in their ShellMail account. Reported once |
+| `invalid_retry_key` (HTTP 400) | `retry_key` on `wait_for_code` is not 8 to 64 letters, digits, `-` or `_` | Send a fresh random key or leave it out |
+| `arrived_unrequested` (HTTP 409) | A trusted code or link arrived when no wait was pending and more than `CODE_GRACE_MINUTES` after the inbox's creation or the agent's last wait. Extra: `ignored` (`email_id`, `from_site`), `ignored_total` | Ask the site to resend, then call `wait_for_code` again. Each email is reported once |
 | `no_code_found` (HTTP 422) | A trusted email arrived but no code or link could be extracted. Extra: `email_id`, `from_domain` (no subject) | Call again if another email is expected; the owner can inspect the raw email. Reported once |
 | `inbox_expired` (HTTP 410) | The inbox is past its expiry. Extra: `expired_at` | Create a new inbox |
 | `not_found` (HTTP 404) | No such inbox for this token: never existed, another owner's or token's, or deleted (a deleted inbox is a 404, not `inbox_expired`). Also: `after` not in this inbox, a token with no live demo inbox, an unknown token or email id for the owner, an unknown path | List inboxes or create one |
@@ -190,6 +195,8 @@ Every error returns `{error, message, next_step}`, sometimes with extra fields n
 | `keep_not_allowed` (HTTP 403) | `keep: true` but the owner's settings forbid it | Create a normal inbox, or ask the owner |
 | `forbidden` (HTTP 403) | A route rule of an unknown kind (deny by default) | Check the documentation |
 | `invalid_json` (HTTP 400) | The body is not a JSON object | Send one |
+| `for_required` (HTTP 400) | `POST /v2/inboxes` without `for` and without `any_sender: true` | Pass the site you are signing up for, like `{"for": "github.com"}` |
+| `invalid_any_sender` (HTTP 400) | `any_sender` is not a boolean, or is `true` together with `for` | Leave `any_sender` out and pass `for` |
 | `invalid_domain` (HTTP 400) | `for` or `from_domain` is not a site (or is a bare public suffix) | Pass the site's domain |
 | `invalid_ttl`, `ttl_too_long` (HTTP 400) | `ttl` malformed, or over the owner's `max_ttl` (extra: `max_ttl`) | Fix `ttl` |
 | `invalid_keep`, `invalid_demo` (HTTP 400) | `keep` or `demo` is not a boolean | Send a boolean or leave it out |
@@ -216,10 +223,10 @@ Every error returns `{error, message, next_step}`, sometimes with extra fields n
 | `start_busy` (HTTP 503) | `START_HOURLY_CAP` sessions were started in the last hour, across all callers | Wait up to 60 minutes, then start a new session |
 | `demo_unavailable` (HTTP 503) | `DEMO_FROM` equals `MAIL_FROM` (misconfigured) | Skip the demo |
 | `address_unavailable` (HTTP 503) | No free random address after several draws | Try again |
-| `held` | Reader only; not built. The monitor held a high-risk request | Risk category only; tell the human in the final reply, do not email anyone |
+| `held` | Reader only; not built. The monitor held a high-risk request (not the Sandbox `held_for_owner`) | Risk category only; tell the human in the final reply, do not email anyone |
 | `safety_unavailable` | Reader only; not built. Reader safety model unreachable | Fails closed: bodies withheld |
 | `gone` | v1 signup path after cutover; not built | Upgrade command |
-| `site_busy`, `sandbox_busy`, `for_required` | Stage B only; not built | |
+| `site_busy`, `sandbox_busy` | Stage B only; not built | |
 
 There is no `timeout` error code any more: until the launch polish, `wait_for_code` answered `504 timeout` when nothing arrived, which many HTTP clients read as a gateway failure.
 
@@ -231,10 +238,12 @@ Flags (not errors) ride on results: `sender_unverified` (failed signature checks
 |---|---|---|
 | Inbox per task | Inboxes | Developer practice |
 | Codes only by default | Policy (Sandbox view) | 0 successful attacks |
-| Sender-domain anchoring | Inbound + Policy | Lookalike phishing 0/84 vs 20/21 |
+| Sender-domain anchoring, required by default (`for`; `any_sender` is an explicit opt-out) | Inbound + Policy | Lookalike phishing 0/84 vs 20/21 |
 | Labels and hidden-text stripping | Inbound + Policy (Reader view) | Leaks 12/42 → 0/42 |
 | Quarantined reader | Safety | Leaks 11/21 → 1/21; accuracy cost ~20 points |
 | Restrict-only monitor | Safety | 0/63 leaks, including monitor-targeted attacks |
+| Each code once, only to a waiting agent (`delivered_at`, `CODE_GRACE_MINUTES` window) | Inbound + Policy | Design response to a page making a real site mail a code to the agent and asking for it; tests only, no benchmark yet |
+| Held for the owner: device, sign-in, app-access and account-change mail (`held_reason`) | Inbound + Policy | Fixture table in `test/holds.test.ts`; deterministic phrases, limits in `docs/follow-ups.md` |
 | Receive-only plus append-only log | Policy + Audit | Removes the main exit path |
 | Benchmark in CI | Tests | Regression gate |
 

@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { queuePurge } from "../src/purge";
 import { runRetention } from "../src/retention";
-import { call, deliver, pass, signup } from "./helpers";
+import { call, deliver, pass, signup, inboxBody } from "./helpers";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -14,7 +14,7 @@ const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-const createInbox = async (token: string, body?: unknown) => (await call("POST", "/v2/inboxes", { token, body })).json;
+const createInbox = async (token: string, body?: unknown) => (await call("POST", "/v2/inboxes", { token, body: inboxBody(body) })).json;
 const mail = (to: string) => deliver({ from: "a@acme.com", to, subject: "Code", text: "Your code is 482913", auth: pass("acme.com") });
 const keyOf = async (inboxId: string) =>
   (await env.DB.prepare("SELECT r2_key FROM messages WHERE inbox_id = ?").bind(inboxId).first<{ r2_key: string }>())!.r2_key;

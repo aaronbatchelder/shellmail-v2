@@ -87,6 +87,40 @@ async function mailerBusy(db: D1Database, cap: number): Promise<ApiError> {
   });
 }
 
+// Held-mail digests (src/held-digest.ts) have their own daily cap, HELD_DIGEST_DAILY_CAP (default 20), and never
+// more than a quarter of OWNER_MAIL_DAILY_CAP, so signup, sign-in and recovery mail always keeps three quarters.
+const DIGEST_KEY = "held-digest";
+const DEFAULT_HELD_DIGEST_DAILY_CAP = 20;
+
+export function heldDigestCap(env: Env): number {
+  const raw = env.HELD_DIGEST_DAILY_CAP?.trim();
+  const n = raw ? Number(raw) : NaN;
+  const own = Number.isInteger(n) && n >= 0 ? n : DEFAULT_HELD_DIGEST_DAILY_CAP;
+  return Math.min(own, Math.floor(ownerMailCap(env) / 4));
+}
+
+// One digest email: spends from the digest cap, then from the owner mail budget. False when either is spent.
+// The digest slot is taken only while owner mail has room, and given back if owner mail was spent in between:
+// a saturated owner mail budget must not use up the digest cap on digests that were never sent.
+export async function spendDigestMail(env: Env): Promise<boolean> {
+  const digestCap = heldDigestCap(env);
+  const mailCap = ownerMailCap(env);
+  if (digestCap < 1 || mailCap < 1) return false;
+  const since = new Date(Date.now() - DAY).toISOString();
+  const res = await env.DB
+    .prepare(
+      "INSERT INTO rate_events (key, ts) SELECT ?1, ?2 " +
+        "WHERE (SELECT COUNT(*) FROM rate_events WHERE key = ?1 AND ts >= ?3) < ?4 " +
+        "AND (SELECT COUNT(*) FROM rate_events WHERE key = ?5 AND ts >= ?3) < ?6",
+    )
+    .bind(DIGEST_KEY, nowIso(), since, digestCap, OWNER_MAIL_KEY, mailCap)
+    .run();
+  if (!res.meta.changes) return false;
+  if (await takeRate(env.DB, OWNER_MAIL_KEY, mailCap, DAY)) return true;
+  await env.DB.prepare("DELETE FROM rate_events WHERE rowid = ?").bind(res.meta.last_row_id).run();
+  return false;
+}
+
 // Spent in one statement, so parallel requests cannot pass the cap.
 export async function takeMailBudget(c: Context<AppEnv>): Promise<void> {
   const cap = ownerMailCap(c.env);

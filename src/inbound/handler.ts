@@ -3,7 +3,7 @@
 import { audit } from "../audit";
 import type { Env } from "../env";
 import { newId } from "../lib/crypto";
-import { domainOf, senderSite } from "../lib/domains";
+import { baseDomain, domainOf, senderSite } from "../lib/domains";
 import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
 import { isSynthetic, track } from "../metrics";
@@ -14,6 +14,7 @@ import { readAuthResults, verifySender } from "./auth-results";
 import { extractCodes, extractLinks, type LinkResult } from "./extract";
 import { scanFlags } from "./flags";
 import { forgeryReason } from "./forgery";
+import { holdReason } from "./holds";
 import { cleanHtml, cleanText } from "./hidden-text";
 import { parseEmail, type ParsedEmail } from "./parse";
 
@@ -50,8 +51,27 @@ interface InboxRow {
   owner_id: string;
   tier: string;
   for_domain: string | null;
+  any_sender: number;
   expires_at: string | null;
   settings_json: string | null;
+  // The agent's latest wait on the inbox, or its creation when it never waited.
+  window_from: string;
+}
+
+// The sender rule wait_for_code applies: verified, and from the inbox's site unless it takes any sender.
+function trustedForInbox(s: Summary, inbox: InboxRow): boolean {
+  if (!s.verified) return false;
+  if (inbox.any_sender === 1 || inbox.for_domain === null) return true;
+  return senderSite(s.senderDomain) === baseDomain(inbox.for_domain);
+}
+
+export const DEFAULT_GRACE_MINUTES = 15;
+
+// How long after the agent creates an inbox or waits on it arriving mail may still hand it a code.
+export function graceMs(env: Pick<Env, "CODE_GRACE_MINUTES">): number {
+  const n = Number(env.CODE_GRACE_MINUTES);
+  const minutes = Number.isInteger(n) && n >= 1 && n <= 1440 ? n : DEFAULT_GRACE_MINUTES;
+  return minutes * 60_000;
 }
 
 interface InboxCounts {
@@ -73,6 +93,8 @@ interface Summary {
   flags: string[];
   codes: string[];
   links: { kept: LinkResult["kept"]; ignored: ReturnType<typeof rankIgnored> };
+  // Why the mail is held for the owner (src/inbound/holds.ts), or null.
+  held: string | null;
 }
 
 // Cuts without splitting a surrogate pair.
@@ -99,9 +121,11 @@ const unparsed = (): Summary => ({
   flags: ["unparsed", "sender_unverified"],
   codes: [],
   links: { kept: [], ignored: [] },
+  held: null,
 });
 
-async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, forDomain: string | null, env: Env): Promise<Summary> {
+async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Date, inbox: Pick<InboxRow, "for_domain">, env: Env): Promise<Summary> {
+  const forDomain = inbox.for_domain;
   const auth = readAuthResults(parsed.headers, env.TRUSTED_AUTHSERV_ID);
   const senderDomain = domainOf(parsed.fromAddress);
   const { verified, reason, subjectUnsigned } = verifySender(auth, { fromDomain: senderDomain, headers: parsed.headers, headerMalformed: parsed.headerMalformed, recipient, receivedAt });
@@ -112,6 +136,9 @@ async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Dat
   const failed = clean.status === "parse_failed";
   if (failed) flags.push("html_unparsed");
   const links = extractLinks(clean.links, clean.text, forDomain ?? senderDomain, clean.actionLinks);
+  const kept = storable(links.kept);
+  // Read from the whole subject, signed or not: a hold only ever keeps content back.
+  const hold = failed ? null : holdReason({ subject: parsed.subject, text: clean.text, links: kept.map((l) => l.url) });
   return {
     fromAddress: truncate(parsed.fromAddress, MAX_HEADER_CHARS),
     fromName: truncate(parsed.fromName, MAX_FROM_NAME_CHARS),
@@ -125,25 +152,29 @@ async function summarize(parsed: ParsedEmail, recipient: string, receivedAt: Dat
     auth: { ...auth, ...(reason && { unverified_reason: reason }), ...(clean.styleRulesHide && { style_rules_hide: true }) },
     flags,
     codes: failed ? [] : extractCodes(subjectUnsigned ? "" : parsed.subject, clean.text),
-    links: failed ? { kept: [], ignored: [] } : { kept: storable(links.kept), ignored: storable(rankIgnored(links.ignored)) },
+    links: failed ? { kept: [], ignored: [] } : { kept, ignored: storable(rankIgnored(links.ignored)) },
+    // "sign_in" is settled in handleEmail, which knows what the site sent before.
+    held: hold,
   };
 }
 
 // One batch, so the message and its extractions are written together or not at all.
 async function store(
   db: D1Database,
-  m: { id: string; inboxId: string; receivedAt: string; size: number; r2Key: string | null },
+  m: { id: string; inboxId: string; receivedAt: string; size: number; r2Key: string | null; requested: boolean },
   s: Summary,
 ): Promise<void> {
   const stmts = [
     db
       .prepare(
         "INSERT INTO messages (id, inbox_id, received_at, from_address, from_name, subject, message_id_header, in_reply_to, thread_id, " +
-          "sender_domain, sender_site, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sender_domain, sender_site, sender_verified, auth_json, size_bytes, r2_key, flags_json, body_retained, requested, held_reason) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .bind(
         m.id, m.inboxId, m.receivedAt, s.fromAddress, s.fromName, s.subject, s.messageId, s.inReplyTo, s.inReplyTo ?? s.messageId,
         s.senderDomain, senderSite(s.senderDomain), s.verified ? 1 : 0, s.auth && JSON.stringify(s.auth), m.size, m.r2Key, JSON.stringify(s.flags), m.r2Key ? 1 : 0,
+        m.requested ? 1 : 0, s.held,
       ),
     ...s.codes.map((value, i) =>
       db.prepare("INSERT INTO extractions (id, message_id, kind, value, rank) VALUES (?, ?, 'code', ?, ?)").bind(newId("ex"), m.id, value, s.codes.length - i),
@@ -188,16 +219,25 @@ export async function writeDemoMessage(env: Env, inbox: { id: string; ownerId: s
     flags: [],
     codes: extractCodes(subject, text),
     links: { kept: [], ignored: [] },
+    held: null,
   };
   const messageId = newId("em");
-  await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: nowIso(), size: text.length, r2Key: null }, summary);
+  // The agent asked for this one (POST /v2/demo/send), whenever it last waited.
+  await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: nowIso(), size: text.length, r2Key: null, requested: true }, summary);
   await audit(env.DB, { ownerId: inbox.ownerId, action: "email.received", target: messageId, result: "ok", detail: { sender_site: senderSite(summary.senderDomain), sender_verified: true, flags: [], demo: true } });
   track(env, "email_received", { outcome: "stored", verified: true, unparsed: false, flagged: false, synthetic: false });
   return true;
 }
 
 // Parses and summarizes, failing closed: mail we can't process is kept as unparsed with nothing extracted.
-async function summarizeOrFailClosed(raw: ArrayBuffer, recipient: string, receivedAt: Date, forDomain: string | null, env: Env, ids: { message_id: string; inbox_id: string }): Promise<Summary> {
+async function summarizeOrFailClosed(
+  raw: ArrayBuffer,
+  recipient: string,
+  receivedAt: Date,
+  inbox: Pick<InboxRow, "for_domain">,
+  env: Env,
+  ids: { message_id: string; inbox_id: string },
+): Promise<Summary> {
   const failClosed = (event: string, error: unknown) => {
     console.warn(event, JSON.stringify({ ...ids, error: errorName(error) }));
     return unparsed();
@@ -209,7 +249,7 @@ async function summarizeOrFailClosed(raw: ArrayBuffer, recipient: string, receiv
     return failClosed("email_parse_failed", error);
   }
   try {
-    return await summarize(parsed, recipient, receivedAt, forDomain, env);
+    return await summarize(parsed, recipient, receivedAt, inbox, env);
   } catch (error) {
     return failClosed("email_summarize_failed", error);
   }
@@ -254,7 +294,8 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     const now = nowIso();
     const inbox = await env.DB
       .prepare(
-        "SELECT i.id, i.owner_id, i.for_domain, i.expires_at, o.settings_json, o.tier FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
+        "SELECT i.id, i.owner_id, i.for_domain, i.any_sender, i.expires_at, COALESCE(i.last_wait_at, i.created_at) AS window_from, o.settings_json, o.tier " +
+          "FROM inboxes i JOIN owners o ON o.id = i.owner_id " +
           "WHERE i.address = ? AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)",
       )
       .bind(address, now)
@@ -269,7 +310,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     if (held.total >= MAX_INBOX_MESSAGES || held.verified_recent >= MAX_VERIFIED_PER_HOUR) throw new InboxBusy();
 
     const raw = await new Response(message.raw).arrayBuffer();
-    const summary = await summarizeOrFailClosed(raw, address, new Date(now), inbox.for_domain, env, { message_id: messageId, inbox_id: inbox.id });
+    const summary = await summarizeOrFailClosed(raw, address, new Date(now), inbox, env, { message_id: messageId, inbox_id: inbox.id });
     // These need the summary to know the sender, so they come after it and before anything is written.
     // A demo inbox takes only verified mail from our demo sender, so it is worth nothing to anyone else.
     if (demo && !(summary.verified && demoSenderAccepted(env, summary.fromAddress))) return reject("sender");
@@ -282,7 +323,23 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
       r2Key = `${inbox.id}/${messageId}.eml`;
       await env.MAIL.put(r2Key, raw);
     }
-    await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key }, summary);
+    // Only mail that passes the inbox's sender rule is held: wait_for_code ignores the rest anyway, and a hold would
+    // let any sender with a domain of its own raise held-mail alerts and digests (src/held-digest.ts) for the owner.
+    if (summary.held && !trustedForInbox(summary, inbox)) summary.held = null;
+    // A sign-in link or login code is released only as the first verified mail the inbox ever got from the
+    // sender's site: a fresh address has no account there yet, so it is the agent's own signup. After any earlier
+    // mail from the site (delivered or not), an account may exist, and the link may be someone else signing in.
+    if (summary.held === "sign_in" && summary.verified) {
+      const earlier = await env.DB
+        .prepare("SELECT 1 FROM messages WHERE inbox_id = ? AND sender_verified = 1 AND sender_site = ? LIMIT 1")
+        .bind(inbox.id, senderSite(summary.senderDomain))
+        .first();
+      if (!earlier) summary.held = null;
+    }
+    // Decided now, from the inbox as it stands: mail that arrives long after the agent last created or waited on
+    // the inbox was not asked for by it, and wait_for_code will not hand its code over.
+    const requested = Date.parse(now) - Date.parse(inbox.window_from) <= graceMs(env);
+    await store(env.DB, { id: messageId, inboxId: inbox.id, receivedAt: now, size: raw.byteLength, r2Key, requested }, summary);
     storedIn = inbox.id;
     await audit(env.DB, {
       ownerId: inbox.owner_id,

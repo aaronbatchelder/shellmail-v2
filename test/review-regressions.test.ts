@@ -177,7 +177,7 @@ describe("I-5: consent phishing into an existing account", () => {
     const { s, link } = await phish();
     expect((await approve(link, {}, { confirm_code: s.user_code })).status).toBe(200);
     const tok = (await poll(s.session_secret)).json.agent_token;
-    const made = await Promise.all(Array.from({ length: 6 }, () => call("POST", "/v2/inboxes", { token: tok, body: {} })));
+    const made = await Promise.all(Array.from({ length: 6 }, () => call("POST", "/v2/inboxes", { token: tok, body: { any_sender: true } })));
     expect(made.filter((r) => r.status === 201)).toHaveLength(2); // the demo inbox is the third
     expect(new Set(made.filter((r) => r.status !== 201).map((r) => `${r.status} ${r.json.error}`))).toEqual(new Set(["403 probation_limit"]));
   });
@@ -194,15 +194,15 @@ describe("I-5: consent phishing into an existing account", () => {
 
     // Probation: at most 3 live inboxes (the demo counts) for 24 hours.
     const tok = (await poll(s.session_secret)).json.agent_token;
-    for (let i = 0; i < 2; i++) expect((await call("POST", "/v2/inboxes", { token: tok, body: {} })).status).toBe(201);
-    const fourth = await call("POST", "/v2/inboxes", { token: tok, body: {} });
+    for (let i = 0; i < 2; i++) expect((await call("POST", "/v2/inboxes", { token: tok, body: { any_sender: true } })).status).toBe(201);
+    const fourth = await call("POST", "/v2/inboxes", { token: tok, body: { any_sender: true } });
     expect([fourth.status, fourth.json.error]).toEqual([403, "probation_limit"]);
 
     // The notice page shows, and GET changes nothing.
     const shown = await page("GET", noticePath);
     expect(shown.status).toBe(200);
     expect(shown.text).toContain('value="revoke"');
-    expect((await call("POST", "/v2/inboxes", { token: tok, body: {} })).status).toBe(403);
+    expect((await call("POST", "/v2/inboxes", { token: tok, body: { any_sender: true } })).status).toBe(403);
     // Revoke, by POST.
     expect((await page("POST", noticePath, { action: "revoke" })).status).toBe(200);
     expect((await call("GET", "/v2/inboxes", { token: tok })).status).toBe(401);
@@ -218,7 +218,7 @@ describe("I-5: consent phishing into an existing account", () => {
     const noticePath = /(\/go\/notice\/[a-z2-7]{32})/.exec(memoryOutbox.at(-1)!.text)![1]!;
     expect((await page("POST", noticePath, { action: "keep" })).status).toBe(200);
     const tok = (await poll(s.session_secret)).json.agent_token;
-    for (let i = 0; i < 4; i++) expect((await call("POST", "/v2/inboxes", { token: tok, body: {} })).status).toBe(201);
+    for (let i = 0; i < 4; i++) expect((await call("POST", "/v2/inboxes", { token: tok, body: { any_sender: true } })).status).toBe(201);
   });
 
   it("keeping fails closed without Turnstile keys off memory mode; revoking still works", async () => {
@@ -228,8 +228,8 @@ describe("I-5: consent phishing into an existing account", () => {
     const off = { env: { MAILER_MODE: "resend" as const, RESEND_API_KEY: "re_x" } };
     expect((await page("POST", noticePath, { action: "keep" }, off)).status).toBe(503);
     const tok = (await poll(s.session_secret)).json.agent_token;
-    for (let i = 0; i < 2; i++) await call("POST", "/v2/inboxes", { token: tok, body: {} });
-    expect((await call("POST", "/v2/inboxes", { token: tok, body: {} })).json.error).toBe("probation_limit");
+    for (let i = 0; i < 2; i++) await call("POST", "/v2/inboxes", { token: tok, body: { any_sender: true } });
+    expect((await call("POST", "/v2/inboxes", { token: tok, body: { any_sender: true } })).json.error).toBe("probation_limit");
     expect((await page("POST", noticePath, { action: "revoke" }, off)).status).toBe(200);
   });
 

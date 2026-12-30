@@ -253,7 +253,7 @@ describe("/go/link/:token approves or denies", () => {
     expect(p.json).toMatchObject({ status: "approved", agent_token: s.json.demo.agent_token, profile: "sandbox", approved_by: "n•••@example.com" });
     for (const text of [s.text, p.text]) expect(text).not.toMatch(/smo_/);
     // The token now has full Sandbox use: it may create inboxes on DOMAIN.
-    const inbox = await call("POST", "/v2/inboxes", { token: p.json.agent_token, body: {} });
+    const inbox = await call("POST", "/v2/inboxes", { token: p.json.agent_token, body: { any_sender: true } });
     expect(inbox.status).toBe(201);
     expect(inbox.json.address).toMatch(/@shellmail\.test$/);
   });

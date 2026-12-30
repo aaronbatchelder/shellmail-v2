@@ -44,7 +44,7 @@ export const EVENTS = {
   },
   forgery_caught: { reason: ["spoofed_anchor", "other_site_code", "unverified_code"] },
   wait_for_code: {
-    outcome: ["code", "link", "ignored_other_domain", "ignored_unverified", "no_code_found", "timeout", "unreadable"],
+    outcome: ["code", "link", "ignored_other_domain", "ignored_unverified", "no_code_found", "held_for_owner", "arrived_unrequested", "timeout", "unreadable"],
     waited_s: WAIT_BUCKETS,
     latency_s: [...LATENCY_BUCKETS, "na"],
     synthetic: BOOL,

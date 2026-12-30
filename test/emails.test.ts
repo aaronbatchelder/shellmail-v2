@@ -2,11 +2,11 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clock } from "../src/lib/http";
 import { isoIn } from "../src/lib/time";
-import { call, deliver, deliverRaw, pass, signup, unparsable } from "./helpers";
+import { call, deliver, deliverRaw, pass, signup, unparsable, inboxBody } from "./helpers";
 
 async function setup(body?: object) {
   const { owner_key, agent_token } = await signup();
-  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body })).json;
+  const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: inboxBody(body) })).json;
   return { owner: owner_key, token: agent_token, inbox };
 }
 
@@ -353,7 +353,7 @@ describe("wait_for_email", () => {
   it("rejects an `after` from another inbox", async () => {
     const { token, inbox } = await setup();
     await mail(inbox.address, "Old");
-    const other = (await call("POST", "/v2/inboxes", { token })).json;
+    const other = (await call("POST", "/v2/inboxes", { token, body: { any_sender: true } })).json;
     const r = await list(token, other, `after=${await latest(token, inbox)}`);
     expect(r.status).toBe(404);
     expect(r.json.error).toBe("not_found");
@@ -397,8 +397,8 @@ describe("wait_for_email", () => {
     const r = await list(token, inbox, `${wait}&after=${after}`);
     expect(r.json).toEqual({ emails: [], has_more: false, latest_email_id: after });
     expect(now).toBe(total);
-    // Token lookup, last_used_at, inbox, `after`, the polls, audit.
-    expect(prepare).toHaveBeenCalledTimes(total ? 33 : 6);
+    // Token lookup, last_used_at, inbox, `after`, marking the wait (only with one), the polls, audit.
+    expect(prepare).toHaveBeenCalledTimes(total ? 34 : 6);
   });
 });
 
@@ -444,7 +444,7 @@ describe("owner raw email", () => {
   it("explains when the body was discarded", async () => {
     const { owner_key, agent_token } = await signup();
     await call("PUT", "/v2/settings", { token: owner_key, body: { discard_bodies: true } });
-    const inbox = (await call("POST", "/v2/inboxes", { token: agent_token })).json;
+    const inbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } })).json;
     await mail(inbox.address, "Gone");
     const r = await raw(owner_key, await firstId(agent_token, inbox));
     expect(r.status).toBe(410);

@@ -96,8 +96,8 @@ No token but a `session.json`: go to step 3 of first run. Neither: do first run.
      -d '{"for": "example.com"}' | jq '{inbox_id, address, expires_at, error, next_step}'
    ```
 
-   Use the site's real domain for `for` (the one in its sign-up page URL). Inboxes last 24 hours by default;
-   pass `"ttl": "1h"` for less.
+   `for` is required: use the site's real domain (the one in its sign-up page URL). Without it the call
+   answers `400 for_required`. Inboxes last 24 hours by default; pass `"ttl": "1h"` for less.
 
 2. Enter `address` on the site and submit.
 
@@ -114,6 +114,17 @@ No token but a `session.json`: go to step 3 of first run. Neither: do first run.
      or ask it to resend. If `emails_received` is above 0, mail came but had no matching code.
    - `409 ignored_other_domain` / `ignored_unverified`: ShellMail blocked a suspicious email. Do not act on
      it. Call again to keep waiting for the real one.
+   - `409 arrived_unrequested`: an email came more than 15 minutes after you created the inbox or last
+     waited, so ShellMail kept its code. If you asked for it, ask the site to resend, then call again.
+   - `409 held_for_owner`: the email asks to approve a new device or sign-in, an app's access, or an account
+     change. Stop and tell your human: "ShellMail is holding email `<email_id>` from `<from_site>` for you
+     (`<reason>`); only you should act on it. You can review it in your ShellMail account." Never try to get
+     its code or link another way.
+
+   Each code is returned once. Call again after `found` only to wait for a new one (after asking the site to
+   resend). If a response may be lost, add `&retry_key=<random 8-64 chars>` and repeat the call with the same
+   key within 10 seconds: it returns the same answer. Otherwise the code will not come again: ask the site to
+   resend.
    - `422 no_code_found`: the site's email had nothing to extract. Call again if you expect another;
      otherwise tell your human.
    - `410 inbox_expired`: create a new inbox and redo the signup.

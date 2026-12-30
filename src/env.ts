@@ -8,6 +8,8 @@ export interface Env {
   RESERVED_EMAIL_DOMAINS?: string;
   // Most owner code emails sent in any 24 hours, across all owners (default 80, for Resend Free's 100 a day).
   OWNER_MAIL_DAILY_CAP?: string;
+  // Held-mail digest emails in any 24 hours (default 20), never more than a quarter of OWNER_MAIL_DAILY_CAP.
+  HELD_DIGEST_DAILY_CAP?: string;
   TRUSTED_AUTHSERV_ID: string;
   // Optional separate registrable domain for demo inboxes (POST /v2/start). Unset: no demo inbox is issued.
   TRY_DOMAIN?: string;
@@ -24,6 +26,9 @@ export interface Env {
   RATE_KEY_SECRET?: string;
   MAILER_MODE: "resend" | "memory";
   RESEND_API_KEY?: string;
+  // Minutes after an inbox is created, or after the agent's latest wait on it, during which arriving mail may
+  // hand its code or link to the agent (1-1440, default 15). Later mail is reported as arrived_unrequested.
+  CODE_GRACE_MINUTES?: string;
   // Most inboxes one retention run purges (1-200, default 200).
   RETENTION_MAX_INBOXES?: string;
   // Workers Analytics Engine dataset for product counters (src/metrics.ts). Optional.

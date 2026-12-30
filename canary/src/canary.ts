@@ -36,7 +36,7 @@ export interface Deps {
 
 const RESEND_URL = "https://api.resend.com/emails";
 const WAIT_S = 50; // the API caps waits at 50 s
-const FIXED_WAITS = 2; // list_emails waits per attempt in fixed mode
+const FIXED_WAITS = 2; // wait_for_email waits per attempt in fixed mode
 const ATTEMPTS = 2; // a failure is reported only after two failed checks in a row
 const RETRY_DELAY_MS = 60_000;
 // Every request is bounded: a wait by its own length plus this margin, anything else by this alone.
@@ -119,7 +119,8 @@ async function check(env: CanaryEnv, mode: "fresh" | "fixed", deps: Deps): Promi
     let address: string;
     let cursor = "start";
     if (mode === "fresh") {
-      const { json } = await api("create", "POST", "/v2/inboxes", { body: { ttl: TTL }, ok: [201] });
+      // Bound to the canary's sending site, as every inbox must be (`for` is required).
+      const { json } = await api("create", "POST", "/v2/inboxes", { body: { for: env.FROM_DOMAIN, ttl: TTL }, ok: [201] });
       if (!json?.inbox_id || !json?.address) throw new Failed("create");
       id = created = json.inbox_id;
       address = json.address;
@@ -129,7 +130,8 @@ async function check(env: CanaryEnv, mode: "fresh" | "fixed", deps: Deps): Promi
       const found = (json?.inboxes ?? []).find((i: { inbox_id: string }) => i.inbox_id === id);
       if (!found) throw new Failed("cursor");
       address = found.address;
-      const page = await api("cursor", "GET", `/v2/inboxes/${id}/emails?wait=0`);
+      // A wait (even of 1 s) opens the window in which arriving mail may hand over its code; listing alone does not.
+      const page = await api("cursor", "GET", `/v2/inboxes/${id}/emails?wait=1`);
       cursor = page.json?.latest_email_id ?? "start";
     }
 
@@ -147,8 +149,8 @@ async function check(env: CanaryEnv, mode: "fresh" | "fixed", deps: Deps): Promi
     if (mode === "fresh") {
       got = await codeOf(id, WAIT_S);
     } else {
-      // Earlier runs' codes are still in the inbox: wait past the cursor for this run's email,
-      // then check wait_for_code returns it as the newest trusted code.
+      // Earlier runs' codes are still in the inbox: wait past the cursor for this run's email. wait_for_email
+      // hands its code over (each code is handed over once), so that is the code this run got.
       let arrived = false;
       let withheld = false;
       for (let i = 0; i < FIXED_WAITS && !arrived; i++) {
@@ -159,7 +161,7 @@ async function check(env: CanaryEnv, mode: "fresh" | "fixed", deps: Deps): Promi
         cursor = r.json?.latest_email_id ?? cursor;
       }
       if (!arrived) throw new Failed(withheld ? "untrusted" : "wait");
-      got = await codeOf(id, 0);
+      got = code;
     }
     latency = deps.now() - sentAt;
     if (got !== code) throw new Failed("match");
