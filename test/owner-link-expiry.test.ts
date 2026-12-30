@@ -67,8 +67,9 @@ describe("cutting the link to the owner", () => {
       created_by_token: null,
       assigned_token: null,
     });
-    // When it existed stays: it says nothing about who, and the end time is how a cut is decided.
-    expect(cut).toMatchObject({ created_at: oldBefore.created_at, expires_at: oldBefore.expires_at, deleted_at: oldBefore.deleted_at });
+    // Only the day it was created and ended stays.
+    const day = (t: string | null) => t && `${t.slice(0, 10)}T00:00:00.000Z`;
+    expect(cut).toMatchObject({ created_at: day(oldBefore.created_at), expires_at: day(oldBefore.expires_at), deleted_at: day(oldBefore.deleted_at) });
   });
 
   it("cuts an inbox that expired more than 90 days ago, whether or not its purge finished", async () => {
@@ -222,6 +223,100 @@ describe("audit rows after the cut", () => {
     expect(after.some((r) => r.target === old.inbox_id)).toBe(false);
     expect(after.filter((r) => r.target === young.inbox_id).length).toBe(before.filter((r) => r.target === young.inbox_id).length);
     expect(JSON.stringify((await call("GET", "/v2/audit", { token: owner_key })).json)).not.toContain(old.inbox_id);
+  });
+});
+
+describe("the times a cut inbox keeps", () => {
+  const MIDNIGHT = /T00:00:00\.000Z$/;
+  // Moves every time an owner's activity left behind back by `days`, keeping how far apart they are.
+  const shiftBack = async (days: number) => {
+    const back = (col: string) => `${col} = strftime('%Y-%m-%dT%H:%M:%fZ', ${col}, '-${days} days')`;
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE inboxes SET ${["created_at", "expires_at", "deleted_at", "last_wait_at"].map(back).join(", ")}`),
+      env.DB.prepare(`UPDATE audit_log SET ${back("ts")}`),
+      env.DB.prepare(`UPDATE owners SET ${back("first_inbox_at")}, ${back("first_code_at")} WHERE id <> '${DETACHED_OWNER}'`),
+    ]);
+  };
+
+  it("keeps only the day it was created and ended, with nothing else to the second", async () => {
+    const { owner_key, agent_token } = await signup();
+    // The owner chose a long audit log, so its rows about the inbox outlive the link.
+    await call("PUT", "/v2/settings", { token: owner_key, body: { audit_retention_days: 3650 } });
+    const inbox = await create(agent_token);
+    await call("GET", `/v2/inboxes/${inbox.inbox_id}/code?wait=0`, { token: agent_token });
+    expect((await call("DELETE", `/v2/inboxes/${inbox.inbox_id}`, { token: agent_token })).status).toBe(200);
+    await shiftBack(100);
+
+    expect((await runRetention(env)).owner_links_cut).toBe(1);
+
+    const cut = await env.DB.prepare("SELECT * FROM inboxes WHERE id = ?").bind(inbox.inbox_id).first<Record<string, string | null>>();
+    expect(cut!.owner_id).toBe(DETACHED_OWNER);
+    const kept = [cut!.created_at, cut!.expires_at, cut!.deleted_at];
+    expect(kept.every((t) => t !== null && MIDNIGHT.test(t))).toBe(true);
+    // (a) No audit row, the owner's or anyone's, falls in the same second as a kept time, unless it is itself midnight.
+    for (const t of kept) {
+      const n = await env.DB
+        .prepare("SELECT COUNT(*) AS n FROM audit_log WHERE substr(ts, 1, 19) = substr(?, 1, 19) AND ts NOT LIKE '%T00:00:00.000Z'")
+        .bind(t)
+        .first<number>("n");
+      expect(n).toBe(0);
+    }
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log").first<number>("n")).toBeGreaterThan(2);
+    // (b) The owner's first-inbox and first-code marks are days too, so they match no kept time below a day.
+    const firsts = (await env.DB.prepare(`SELECT first_inbox_at, first_code_at FROM owners WHERE id <> '${DETACHED_OWNER}'`).all<Record<string, string | null>>()).results;
+    expect(firsts).toHaveLength(1);
+    expect(firsts[0]!.first_inbox_at).toMatch(MIDNIGHT);
+    for (const t of Object.values(firsts[0]!)) if (t !== null) expect(t).toMatch(MIDNIGHT);
+    // (c) When the agent last waited on it, and when the site was last told an outcome (where that column exists), go.
+    expect(cut!.last_wait_at).toBeNull();
+    if ("site_outcome_at" in cut!) expect(cut!.site_outcome_at).toBeNull();
+    // (d) The address is still never handed out again.
+    await expect(
+      env.DB.prepare("INSERT INTO inboxes (id, owner_id, address, keep, created_at) SELECT 'ibx_z', owner_id, ?, 0, '2026-01-01' FROM tokens LIMIT 1").bind(inbox.address).run(),
+    ).rejects.toThrow(/UNIQUE/);
+  });
+
+  it("keeps a missing time missing", async () => {
+    const { agent_token } = await signup();
+    const a = await create(agent_token);
+    // Deleted, with no expiry recorded (rows from before the purge set expires_at first).
+    await env.DB.prepare("UPDATE inboxes SET created_at = ?, expires_at = NULL, deleted_at = ? WHERE id = ?").bind(ago(92), ago(91), a.inbox_id).run();
+    expect((await runRetention(env)).owner_links_cut).toBe(1);
+    const cut = await row(a.inbox_id);
+    expect(cut.owner_id).toBe(DETACHED_OWNER);
+    expect(cut.expires_at).toBeNull();
+    expect(cut.deleted_at).toMatch(MIDNIGHT);
+    expect(cut.created_at).toMatch(MIDNIGHT);
+  });
+
+  it("still finishes the purge of an expired inbox cut before its purge ran", async () => {
+    const { agent_token } = await signup();
+    const a = await create(agent_token);
+    await endedAgo(a.inbox_id, 91, { deleted: false });
+    expect((await runRetention(env)).owner_links_cut).toBe(1);
+    const cut = await row(a.inbox_id);
+    expect(cut.owner_id).toBe(DETACHED_OWNER);
+    expect(cut.expires_at).toMatch(MIDNIGHT);
+    expect(cut.deleted_at).not.toBeNull();
+  });
+});
+
+describe("the owner's first-inbox mark", () => {
+  it("is stored as a day", async () => {
+    const { agent_token } = await signup();
+    await create(agent_token);
+    const at = await env.DB.prepare(`SELECT first_inbox_at FROM owners WHERE id <> '${DETACHED_OWNER}'`).first<string | null>("first_inbox_at");
+    expect(at).toMatch(/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/);
+  });
+
+  it("is cut to the day for owners marked before, by migration 0020", async () => {
+    const { agent_token } = await signup();
+    await create(agent_token);
+    await env.DB.prepare(`UPDATE owners SET first_inbox_at = '2026-11-02T13:14:15.678Z', first_code_at = '2026-11-03T01:02:03.004Z' WHERE id <> '${DETACHED_OWNER}'`).run();
+    const migration = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0020_"))!;
+    for (const q of migration.queries) await env.DB.prepare(q).run();
+    const o = await env.DB.prepare(`SELECT first_inbox_at, first_code_at FROM owners WHERE id <> '${DETACHED_OWNER}'`).first<Record<string, string>>();
+    expect(o).toEqual({ first_inbox_at: "2026-11-02T00:00:00.000Z", first_code_at: "2026-11-03T00:00:00.000Z" });
   });
 });
 

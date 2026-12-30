@@ -259,8 +259,10 @@ async function deleteSessions(env: Env, summary: RetentionSummary): Promise<void
 // Which owner made an inbox is kept for OWNER_LINK_RETENTION_DAYS after the inbox ends, so an abuse report about
 // the address can be traced, then cut: the row stays, so the address is never handed out again (src/api/inboxes.ts),
 // but owner_id moves to DETACHED_OWNER (migration 0017), which nobody is and nothing lists, and the fields that name
-// the owner's tokens or the site it was for are cleared. Never sooner than the per-site cap looks back: that cap
-// counts the owner's inboxes by site_key, deleted and expired ones included.
+// the owner's tokens or the site it was for are cleared. Of its times only the day it was created and ended stay
+// (created_at, expires_at and deleted_at at the start of their UTC day); when the agent last waited on it goes.
+// The owner's own audit log still records that they created an inbox that day. Never sooner than the per-site cap
+// looks back: that cap counts the owner's inboxes by site_key, deleted and expired ones included.
 export const DETACHED_OWNER = "own_detached";
 const DEFAULT_OWNER_LINK_DAYS = 90;
 const MAX_OWNER_LINK_DAYS = 3650;
@@ -285,6 +287,9 @@ export const DETACH_AUDIT_SQL =
   "UPDATE audit_log SET target = NULL WHERE target IS NOT NULL AND target IN (SELECT value FROM json_each(?1)) " +
   `AND EXISTS (SELECT 1 FROM inboxes WHERE id = audit_log.target AND owner_id = audit_log.owner_id AND ${LINK_DUE(2)})`;
 
+// The start of the UTC day of an ISO time in the column, in the same format; NULL stays NULL.
+const toDay = (col: string) => `substr(${col}, 1, 10) || 'T00:00:00.000Z'`;
+
 async function detachOwners(env: Env, summary: RetentionSummary): Promise<void> {
   const db = env.DB;
   const before = cutoff(ownerLinkDays(env));
@@ -297,7 +302,8 @@ async function detachOwners(env: Env, summary: RetentionSummary): Promise<void> 
     db.prepare(DETACH_AUDIT_SQL).bind(ids, before),
     db
       .prepare(
-        `UPDATE inboxes SET owner_id = '${DETACHED_OWNER}', for_domain = NULL, site_key = NULL, created_by_token = NULL, assigned_token = NULL ` +
+        `UPDATE inboxes SET owner_id = '${DETACHED_OWNER}', for_domain = NULL, site_key = NULL, created_by_token = NULL, assigned_token = NULL, ` +
+          `created_at = ${toDay("created_at")}, expires_at = ${toDay("expires_at")}, deleted_at = ${toDay("deleted_at")}, last_wait_at = NULL ` +
           `WHERE id IN (SELECT value FROM json_each(?1)) AND ${LINK_DUE(2)}`,
       )
       .bind(ids, before),

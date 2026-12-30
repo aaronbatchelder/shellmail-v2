@@ -22,7 +22,7 @@ const ERROR_OUTCOMES: Partial<Record<string, Outcome>> = {
 
 // Mail wait_for_code skips because it could not be read ('unparsed' also matches html_unparsed).
 const HAS_UNREADABLE = "SELECT 1 FROM messages WHERE inbox_id = ? AND instr(flags_json, 'unparsed') > 0 LIMIT 1";
-// Marks the owner's first successful wait_for_code. Only the request that sets it counts first_code.
+// Marks the owner's first successful wait_for_code, by day (migration 0020). Only the request that sets it counts first_code.
 const MARK_FIRST_CODE = "UPDATE owners SET first_code_at = ? WHERE id = ? AND first_code_at IS NULL";
 
 export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Response>): Handler<AppEnv> {
@@ -65,7 +65,7 @@ export function withCodeMetrics(handler: (c: Context<AppEnv>) => Promise<Respons
           if (ownerId === null || synthetic) return;
           // A demo code is the first run working, not a first real code: that is counted once the owner is verified.
           if (p.kind === "agent" && p.tier !== "verified") return funnel(c.env, "demo_code_returned", c.req.header(CLIENT_HEADER) ?? null);
-          const marked = await c.env.DB.prepare(MARK_FIRST_CODE).bind(new Date(fetchedAt).toISOString(), ownerId).run();
+          const marked = await c.env.DB.prepare(MARK_FIRST_CODE).bind(`${new Date(fetchedAt).toISOString().slice(0, 10)}T00:00:00.000Z`, ownerId).run();
           if (marked.meta.changes === 1) track(c.env, "first_code", { client });
         })().catch(() => undefined),
       );

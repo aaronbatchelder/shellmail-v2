@@ -25,10 +25,15 @@ keep each address forever, even after its inbox is deleted or expires. We keep n
 
 While an inbox is live, and for 90 days after it ends (it is deleted or expires), we keep which owner made
 it, so that if someone reports abuse from that address we can find who was responsible. After those 90
-days we remove that link. The address stays, but nothing we keep says whose it was: not the owner, not the
-agent token that made it, and not the site it was for. The owner's own audit log stops naming that inbox
-too, even if the owner chose to keep their log for longer. An inbox kept with `keep: true` has no end while
-it is live, so it stays linked to its owner until it ends.
+days we remove that link. The address stays, with only the day it was created and the day it ended (no
+time of day), and nothing we keep says whose it was: not the owner, not the agent token that made it, and
+not the site it was for. The owner's own audit log stops naming that inbox too, even if the owner chose to
+keep their log for longer. That log is the owner's: they can read it, it expires on the schedule they chose,
+and until then it still records that they created an inbox at that time, just not which one. An inbox kept
+with `keep: true` has no end while it is live, so it stays linked to its owner until it ends.
+
+For our signup counts we note the day an owner first created an inbox and first got a code back. Only the
+day is kept.
 
 The mail itself goes much sooner: an inbox's messages are deleted by the next hourly cleanup after it ends, or a few runs later when many inboxes end at once.
 
