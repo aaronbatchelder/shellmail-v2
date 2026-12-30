@@ -15,6 +15,12 @@ export type RouteRule = { auth: "none" } | { auth: "owner" } | { auth: "agent"; 
 // Deny by default: a route can only be registered if it has a rule here (see src/api/app.ts).
 export const ROUTES: Record<string, RouteRule> = {
   "GET /health": { auth: "none" },
+  // Public trust pages and agent guides (src/api/trust.ts).
+  "GET /abuse": { auth: "none" },
+  "GET /.well-known/security.txt": { auth: "none" },
+  "GET /domains": { auth: "none" },
+  "GET /agents.md": { auth: "none" },
+  "GET /llms.txt": { auth: "none" },
   "POST /v2/owners": { auth: "none" },
   "POST /v2/owners/verify": { auth: "none" },
   "POST /v2/owners/recover": { auth: "none" },

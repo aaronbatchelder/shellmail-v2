@@ -656,8 +656,16 @@ someone else trying to sign in to, or take over, an account your agent created.
 | Endpoint | Notes |
 |---|---|
 | `GET /health` | `200 {"ok": true}` |
+| `GET /domains` | The mail domains this server hands out addresses on: `200 {"domains": ["<mail domain>", ...]}`. `DOMAIN` first, then the demo `TRY_DOMAIN` if in use, then `EXTRA_MAIL_DOMAINS`. A small HTML page instead when the `Accept` header prefers `text/html` to `application/json` (a browser); JSON otherwise, including for `*/*` |
+| `GET /abuse` | HTML page for sites: what ShellMail is, that inboxes are receive-only, how to report abuse to `abuse@<contact domain>`, what happens to a report, and the planned (not built) `/.well-known/shellmail-optout` opt-out |
+| `GET /.well-known/security.txt` | [RFC 9116](https://www.rfc-editor.org/rfc/rfc9116) `text/plain`: `Contact` (`mailto:security@<contact domain>` and the repository's GitHub private vulnerability reporting), `Expires` (365 days ahead at request time, at midnight UTC), `Preferred-Languages: en`, `Canonical` (this server's own URL) |
+| `GET /agents.md`, `GET /llms.txt` | The same guide for AI agents, as `text/markdown` and `text/plain`: what ShellMail is, connecting the MCP server, the flow, the rules the server enforces (with this server's caps and code window) and how to read `next_step` |
 | `GET` / `POST /go/...` | The HTML approval pages for humans. Not an API; agents should not call them |
 | `POST /v2/telemetry` | Receives opt-in weekly counts from self-hosted servers (see [Privacy and telemetry](privacy.md)). Only on servers that enable it |
+
+The `<contact domain>` is the server's `CONTACT_DOMAIN`, or its mail `DOMAIN` when that is unset. These five
+pages take no credential, are built from the server's own settings and the URL it is reached on, and may be
+cached for an hour.
 
 ---
 
