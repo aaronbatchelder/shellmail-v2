@@ -75,6 +75,21 @@ describe("held mail digest", () => {
     expect(memoryOutbox).toHaveLength(1);
   });
 
+  it("spends no digest budget while the owner mail budget is spent", async () => {
+    const { inbox } = await setup();
+    await held(inbox.address);
+    // Signup and recovery mail filled owner-mail to its cap of 4. Three runs then must burn no held-digest slot.
+    await env.DB.prepare("DELETE FROM rate_events").run();
+    for (let i = 0; i < 4; i++) await env.DB.prepare("INSERT INTO rate_events (key, ts) VALUES ('owner-mail', ?)").bind(new Date().toISOString()).run();
+    for (let i = 0; i < 3; i++) await sendHeldDigests({ ...env, OWNER_MAIL_DAILY_CAP: "4", HELD_DIGEST_DAILY_CAP: "1" });
+    expect(memoryOutbox).toEqual([]);
+    expect(await rateCount("held-digest")).toBe(0);
+    // Once owner-mail frees up, the digest goes out.
+    await env.DB.prepare("DELETE FROM rate_events WHERE key = 'owner-mail'").run();
+    await sendHeldDigests({ ...env, OWNER_MAIL_DAILY_CAP: "4", HELD_DIGEST_DAILY_CAP: "1" });
+    expect(memoryOutbox).toHaveLength(1);
+  });
+
   it("ignores held-looking mail that fails the inbox's sender rule: another site, or unverified", async () => {
     const { inbox } = await setup();
     // Verified, but from a site the inbox is not for.
