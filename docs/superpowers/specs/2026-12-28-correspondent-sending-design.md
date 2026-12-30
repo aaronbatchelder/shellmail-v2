@@ -21,8 +21,7 @@ once. After that the server enforces the rules, not human clicks.** The human he
 
 **P1. Approve once, set rules once.** The human approves each agent once (the existing `/go/<code>` flow) and
 picks its sending rules at the same moment, from a preset. There is no click per message and no click per
-new recipient by default. Users running agents at volume told us per-action approval is the point where they
-stop using a tool.
+new recipient by default. Per-action approval does not scale to agents that send at machine speed.
 
 **P2. The server enforces the policy.** Every send passes through Policy, the same deny-by-default unit that
 decides Sandbox and Reader views. The agent can read a summary of its own policy but can never change it,
@@ -68,9 +67,20 @@ no sending at launch. Correspondent is the only way a v2 token will ever send.
 - The local part is owner-chosen plus a short random suffix (`research-bot-k3m5`), so nobody can squat or
   impersonate a role address. Role names (`postmaster`, `abuse`, `admin`, `support`, `billing`, `security`,
   `noreply` and similar) are refused.
-- Agent mail goes out from a **dedicated sending domain or subdomain**, separate from the domain that sends
-  owner sign-in codes, so agent mail reputation can never break human sign-in. SPF, DKIM and DMARC are set up
-  for it, and every message is DKIM-signed.
+- Agent mail goes out from a **dedicated sending domain** (`SEND_DOMAIN`) that is its own registrable domain.
+  Blocklists and mailbox providers record reputation by registrable domain, so a subdomain of the sign-in
+  domain would not keep agent mail from hurting human sign-in. Config validation refuses a `SEND_DOMAIN` whose
+  registrable domain equals that of `DOMAIN`, of the `MAIL_FROM` address, or of `TRY_DOMAIN`, the same way
+  `tryDomain()` in `src/start.ts` refuses a demo domain that shares `DOMAIN`'s registrable domain. Without a
+  valid `SEND_DOMAIN`, sending is off. SPF, DKIM and DMARC are set up for it, and every message is
+  DKIM-signed.
+- **Replies come in on the sending domain.** Email Routing for `SEND_DOMAIN` delivers to the same Worker. Today
+  `isDemoInbox()` in `src/start.ts` treats any inbox not on `DOMAIN` as a demo inbox, and the inbound handler
+  rejects all demo mail not from `DEMO_FROM`, so replies to agent addresses would be refused. Before sending
+  ships, inbound must tell the three domains apart: `DOMAIN` (normal inboxes), `TRY_DOMAIN` (demo inboxes
+  only) and `SEND_DOMAIN` (agent addresses, handled as normal `keep` inboxes of a verified owner, with the
+  usual sender checks and limits). A demo inbox is then one on `TRY_DOMAIN`, not one that is merely off
+  `DOMAIN`.
 - Disposable Sandbox inboxes never send.
 
 ### Marking mail as sent by an agent
@@ -101,9 +111,14 @@ The server builds every header; the agent supplies only recipients (within rules
 
 - **Reports** from the footer page, the `abuse@` mailbox of the sending domain and provider complaint
   feedback all land in one place. Each adds the reporter to the owner's **suppression list** (no agent of
-  that owner mails them again), notifies the owner at once, and counts toward suspension.
+  that owner mails them again), notifies the owner at once, and counts toward suspension. One-click
+  unsubscribes from the footer or `List-Unsubscribe-Post` are suppressions too.
 - **Hard bounces** add the address to the suppression list. Soft bounces are retried by the provider and
   count only if they persist.
+- **The owner cannot lift a complaint, report or unsubscribe.** Those suppressions are permanent for that
+  owner: lifting them would break the promise made to the recipient and put the shared sending domain at
+  risk for every owner. Only an operator can remove one, and that is audited. An owner may lift a hard bounce
+  (for example after a recipient's mailbox is fixed), rate-limited and audited.
 - **Auto-suspend**: a token's sending is paused automatically when, over a rolling window with a minimum
   sample, its hard-bounce rate or complaint rate passes a threshold, or on any abuse report confirmed by the
   operator. Owner-wide sending pauses if several of the owner's tokens are suspended. The owner is told at
@@ -143,9 +158,9 @@ A recipient is allowed if any `allow` rule matches and no `deny` rule or suppres
   and anyone who replied from those exact addresses. Thread membership is what the server recorded when it
   sent, never what an incoming `In-Reply-To`, `References` or `Reply-To` header claims.
 - `mailed_first`: a reply to a **verified** sender (DKIM or DMARC pass, as in section 8 of the spec) who
-  mailed the agent's address first, only in that thread, only to the verified From address. A `Reply-To`
-  pointing anywhere else is ignored. Off by default, because anyone with a verified domain can mail the
-  agent first.
+  mailed the agent's address first, only in that thread, only to the verified From address. `Reply-To` is
+  always ignored (section 9). Off by default, because anyone with a verified domain can mail the agent
+  first.
 - `anyone`: any address not denied or suppressed. Only in the Outreach preset, and always bounded by
   `new_recipients_per_day`.
 - `deny_addresses`, `deny_domains`: always win.
@@ -168,18 +183,21 @@ Two limits apply to every rule except `owner`:
 
 ### Content rules
 
-Checked by deterministic code on the subject and body before the message is queued. All are on by default.
-They never apply to mail to the owner, except `secrets`.
+Checked by deterministic code on the subject and body before the message is queued, and again when a held
+message is approved (section 6). All are on by default. They never apply to mail to the owner, except
+`secrets`.
 
 - `secrets`: blocks text that looks like a credential: ShellMail's own `sma_`, `smo_` and `sms_` secrets,
   common API key and token formats, private key blocks, JWTs, long high-entropy strings. Applies to every
   recipient, the owner included (a key mailed to the owner's inbox is still a leak).
-- `received_codes`: blocks any verification code or link this owner's inboxes received in the last 7 days,
-  after normalising spaces, dashes and digit words. This stops a hijacked agent from handing an attacker the
-  code that takes over an account.
+- `received_codes`: blocks any verification code or link any of this owner's inboxes received in the last
+  7 days (not only this token's), after normalising spaces, dashes and digit words. This stops a hijacked
+  agent from handing an attacker the code that takes over an account.
 - `reader_text`: blocks a message to anyone other than the owner, or the original sender of that mail, when
-  it contains a long verbatim run of Reader text or `ask_email` answers the agent was shown in the last
-  7 days (matched by keyed hashes of word shingles). Paraphrase defeats it; it catches copy and paste.
+  it contains a long verbatim run of Reader text or `ask_email` answers shown to any of this owner's agents
+  in the last 7 days (matched by keyed hashes of word shingles). Each fingerprint records a keyed hash of the
+  verified sender of the mail it came from, so a reply to that sender is allowed and a copy to anyone else
+  is not. Paraphrase defeats it; it catches copy and paste.
 - `links`: to non-owner recipients, links only to domains in `link_domains` (empty by default, so no links).
   Options: `none`, `allowlisted`, `any`.
 - `attachments`: `none` by default. When allowed later: a type allowlist and a size cap. Attachments received
@@ -196,7 +214,8 @@ They never apply to mail to the owner, except `secrets`.
 ### Quiet hours (optional)
 
 `quiet_hours {tz, from, to, action}`: outside working hours, sends to non-owner recipients are either
-blocked or held until the window opens. Off by default.
+blocked (`action: "block"`) or deferred until the window opens (`action: "defer"`). Off by default. A
+deferral is not a review hold: nobody approves it, and it is checked again before it is queued (section 6).
 
 ### Policy object
 
@@ -253,6 +272,27 @@ Numbers above are illustrative starting values, to be tuned, not measured result
 
 ## 6. Exceptions
 
+### Evaluation order
+
+Every send is checked in this order. Step 1 stops at its first failure. Steps 2 and 3 always run in full,
+so a holdable rule can never hide a rule that must block.
+
+1. **Sender state.** Token revoked, paused or suspended; owner paused or suspended; unclaimed or probation
+   token; service-wide cap. Any of these refuses the send with its own error (section 10).
+2. **Hard blocks.** These can never be set to hold: `recipient_denied` (`deny_addresses`, `deny_domains`),
+   `recipient_suppressed`, `too_many_recipients`, `content_secret`, `content_code`, `content_attachment`,
+   `thread_held` and `auto_reply_blocked`. An address that is not valid, or is a role or ShellMail address,
+   is refused before this as `invalid_recipient`.
+3. **Holdable rules.** `recipient_not_allowed`, `new_recipient_cap`, `recipient_from_untrusted_mail`,
+   `content_link` and `content_reader_text`. Each is `block` unless the owner set it to `hold_for_review`.
+4. **Quiet hours**, if on: a send that passed every rule is blocked or deferred (section 5). A deferred send
+   (status `deferred`) is released when the window opens, with the same re-checks as an approved held send.
+5. **Caps.** Checked and spent only for a send that will be queued now.
+
+If any rule in step 2 fails, or any rule in step 3 fails and is set to `block`, the send is blocked and the
+error names the first failing rule in this order. Only when every failing rule is in step 3 and set to
+`hold_for_review` is the send held.
+
 ### When a rule blocks
 
 The send is refused before anything is queued. The agent gets a clear error:
@@ -274,7 +314,7 @@ The send is refused before anything is queued. The agent gets a clear error:
 
 ### Hold for review (opt-in, per rule)
 
-An owner may set chosen rules to `hold_for_review` instead of `block`. The send then answers
+An owner may set chosen rules from step 3 to `hold_for_review` instead of `block`. The send then answers
 `202 {"status": "held_for_review", "send_id", "expires_at", "next_step"}`. The owner gets a notice with a link
 to the review page (sign-in required, POST to decide), or uses `GET /v2/review` with the owner key, and can:
 
@@ -283,9 +323,22 @@ to the review page (sign-in required, POST to decide), or uses `GET /v2/review` 
   same question is not asked again;
 - **Reject**.
 
-A held send that nobody decides expires (default 24 hours) and is dropped. The agent can check with
-`GET /v2/sent/{id}` (`held`, `sent`, `rejected`, `expired`). Content rules `secrets` and `received_codes`
-can never be set to hold: those sends are always blocked.
+A held send that nobody decides expires (default 24 hours) and is never sent. The agent can check with
+`GET /v2/sent/{id}` (`held`, `sent`, `rejected`, `expired`, `cancelled`). Only the rules in step 3 above
+can be set to hold.
+
+**Approval re-checks everything else.** Up to 24 hours can pass between the hold and the decision: the
+recipient may unsubscribe or bounce, a new code may arrive, the thread may be held, or the token may be
+paused or revoked. On approve, the server runs steps 1, 2, 4 and 5 again, and step 3 for every rule except
+the ones the owner is approving. If any fails, the send becomes `blocked` with that rule and the owner is told
+on the review page. The move from `held` to `queued` is one conditional update, so a double approval
+cannot send twice.
+
+**The queue re-checks before sending.** Cloudflare Queues cannot remove a message once it is enqueued, so
+pause and revoke cannot pull a send back out of the queue. Instead, just before calling the provider, the
+consumer reads the send's row again and sends only if it is still `queued`, the token is not revoked, paused
+or suspended, the owner is not paused or suspended, and the recipient is not suppressed. Otherwise it marks
+the send `cancelled` (or `blocked` with `recipient_suppressed`) and does not send.
 
 ### Notifications
 
@@ -299,7 +352,7 @@ can never be set to hold: those sends are always blocked.
 ### Kill switch and revoke
 
 - Pause one token's sending: `POST /v2/tokens/{id}/sending/pause` (and `resume`). Queued and held sends are
-  dropped.
+  marked `cancelled`; the queue consumer skips them (section 6).
 - Pause all of an owner's sending: `POST /v2/owner/sending/pause`.
 - Revoke the token: `DELETE /v2/tokens/{id}` as today, which also stops sending.
 - Operators can suspend an owner's sending service-wide.
@@ -334,14 +387,23 @@ work at human-email rates, but it must stop a new or compromised account from be
 
 - `send_policies(token_id, version, policy_json, updated_at, updated_by)`: current policy; old versions kept
   for the audit trail.
-- `sent_messages` gains `status` (`queued`, `sent`, `blocked`, `held`, `rejected`, `expired`, `bounced`,
-  `complained`), `rule`, `thread_id`, `recipients_json`, `provider_id`, `decided_at`.
+- `sent_messages` gains `status` (`queued`, `sent`, `blocked`, `held`, `deferred`, `rejected`, `expired`,
+  `cancelled`, `bounced`, `complained`), `rule`, `thread_id`, `recipients_json`, `provider_id`, `decided_at`.
 - `send_recipients(owner_id, token_id, address, origin, first_sent_at, last_sent_at)`: who an agent has mailed
   and why it was allowed (`owner`, `list`, `started_thread`, `mailed_first`, `anyone`, `review`).
-- `suppressions(owner_id, address, reason, created_at)`: bounces, complaints, unsubscribes, reports.
+- `suppressions(owner_id, address, reason, created_at)`: `reason` is `hard_bounce`, `complaint`, `report`
+  or `unsubscribe`. Only `hard_bounce` rows can be deleted by the owner.
 - `review_items(send_id, owner_id, rule, expires_at, decision, decided_at)`.
-- `content_fingerprints(token_id, hash, source, expires_at)`: keyed hashes of Reader text shingles and of
-  received codes, kept 7 days, never readable as text.
+- `content_fingerprints(owner_id, token_id, source, hash, sender_hash, expires_at)`: keyed hashes, kept
+  7 days, never readable as text. `owner_id` is always set and is what the rules match on; `token_id` is set
+  when one token was shown the text and null for owner-wide entries. `source` is one of:
+  - `received_code`: a code or link received by any of the owner's inboxes (`token_id` null);
+  - `reader_text`: a shingle of Reader text or an `ask_email` answer shown to a token, with `sender_hash`, a
+    keyed hash of the verified From of the mail it came from, for the original-sender exception;
+  - `untrusted_recipient`: an address or registrable domain that appeared in untrusted inbound mail to the
+    owner (`token_id` null), for `recipient_from_untrusted_mail`.
+
+  `sender_hash` is null except for `reader_text`. Indexed on `(owner_id, source, hash)`.
 - `owners` gains `send_tier`, `send_suspended_at`; `tokens` gains `send_paused_at`, `send_paused_reason`.
 
 Observability follows spec section 16: counters only, closed value lists, no addresses, domains, subjects
@@ -359,13 +421,24 @@ sites' addresses removed, high-risk mail held, optional quarantine). Corresponde
    domain that appeared in untrusted inbound mail to this owner in the last 7 days (recorded as a keyed
    hash) is blocked as `recipient_from_untrusted_mail` unless a rule names it.
 2. **Replies go where the server says.** Replies use `reply_email {email_id, text}`; the server picks the
-   recipient (verified From, or the recorded thread members) and the threading headers. `Reply-To` is
-   honoured only when it is on the verified sender's registrable domain.
-3. **Held mail closes the thread.** If the monitor held a message for `send_data`, `credentials` or
-   `instructions_to_ai`, the agent cannot reply to that sender or thread (`thread_held`) until the owner
-   releases the message.
-4. **Copying out is checked.** `reader_text` and `received_codes` (section 5) block verbatim copies of what
-   the agent read to anyone but the owner or the original sender.
+   recipient (the verified From, or the recorded thread members) and the threading headers. `Reply-To` is
+   ignored. On shared mail providers, anyone can pass DKIM for the provider's domain and point `Reply-To`
+   at another user there, and today's sender checks do not require `Reply-To` to be signed or single. If
+   `Reply-To` is ever supported, it will need to be one header, covered by the passing DKIM signature, and
+   allowed by a rule of its own.
+3. **Held mail closes the thread.** If the monitor held a message in any high-risk category (`credentials`,
+   `payment`, `run_command`, `send_data`, `instructions_to_ai`), the agent cannot reply in that thread or
+   send to that sender (`thread_held`) until the owner releases the message. Reader classifies lazily, on
+   the first `read_email` or `ask_email`, so a message the agent saw only through `list_emails`, or a token
+   with no Reader tools at all, may have no verdict yet. So before queuing a `reply_email`, the server
+   classifies the target message and every unclassified inbound message in its thread. Before a
+   `send_email` to an address that has mailed this owner's inboxes in the last 7 days, it classifies that
+   sender's unclassified messages from that window. This uses the same monitor (or rules-only mode),
+   caches and budgets as Reader. If classification cannot run (no provider, error, budget spent), the send
+   fails closed with `503 safety_unavailable`.
+4. **Copying out is checked.** `reader_text` (section 5) blocks verbatim copies of what the agent read to
+   anyone but the owner or the original sender. `received_codes` blocks codes and links to anyone but the
+   owner.
 5. **No reply to machines by default.** Mail carrying `Auto-Submitted` (other than `no`), `Precedence: bulk`
    or list headers cannot be replied to unless a rule names that sender, which avoids loops and
    backscatter.
@@ -380,7 +453,7 @@ sites' addresses removed, high-risk mail held, optional quarantine). Corresponde
 | `POST /v2/send` `{to, subject, text}` | `send_email` | New message from the agent address. `to` is one address by default |
 | `POST /v2/emails/{id}/reply` `{text}` | `reply_email` | Reply in thread; the server chooses recipients and headers |
 | `GET /v2/sent` | `list_sent` | The agent's recent sends and their status |
-| `GET /v2/sent/{id}` | | One send's status (`queued`, `sent`, `held`, `blocked`, `rejected`, `expired`, `bounced`) |
+| `GET /v2/sent/{id}` | | One send's status (`queued`, `sent`, `held`, `deferred`, `blocked`, `rejected`, `expired`, `cancelled`, `bounced`) |
 | `GET /v2/me` | | Gains `send`: enabled, preset, rule kinds on, caps left today, paused or not |
 
 Answers: `202 {send_id, status: "queued"}`, or `202 {status: "held_for_review", ...}`. MCP `tools/list`
@@ -394,8 +467,12 @@ shows the send tools only when sending is on.
 | `PUT /v2/settings` | Gains `send_defaults` (the policy new tokens start from) and `operator_label` |
 | `GET /v2/review` · `POST /v2/review/{send_id}` `{decision: "approve" \| "approve_and_allow" \| "reject", allow: "recipient" \| "domain"}` | The review queue |
 | `POST /v2/tokens/{id}/sending/pause` · `.../resume` · `POST /v2/owner/sending/pause` · `.../resume` | Kill switch |
-| `GET /v2/sent?token_id=` · `GET /v2/sent/{id}` | Full sent log, bodies included while retained |
-| `GET /v2/suppressions` · `DELETE /v2/suppressions/{address}` | See and lift suppressions (a lift of a complaint is audited) |
+| `GET /v2/owner/sent?token_id=` · `GET /v2/owner/sent/{id}` | Full sent log, bodies included while retained |
+| `GET /v2/suppressions` · `DELETE /v2/suppressions/{address}` | See suppressions; lift a `hard_bounce` one (rate-limited, audited). Complaint, report and unsubscribe entries answer `403 suppression_permanent` |
+
+As in `src/policy.ts`, every route takes exactly one credential kind, and the other kind gets
+`403 wrong_credential`. That is why the owner's sent log lives under `/v2/owner/`, like
+`GET /v2/owner/inboxes`, apart from the agent's `GET /v2/sent`, which returns status and metadata only.
 
 ### Public
 
@@ -408,13 +485,15 @@ shows the send tools only when sending is on.
 | HTTP | `error` | When | Next step |
 |---|---|---|---|
 | 403 | `not_in_profile` | Send tools on a token with sending off | Ask the owner to turn sending on |
-| 403 | `send_blocked` | A rule refused the send. Extra: `rule` (one of `recipient_not_allowed`, `recipient_suppressed`, `recipient_from_untrusted_mail`, `too_many_recipients`, `new_recipient_cap`, `content_secret`, `content_code`, `content_reader_text`, `content_link`, `content_attachment`, `thread_held`, `auto_reply_blocked`, `quiet_hours`) | Do not retry or work around it; tell your human |
+| 403 | `send_blocked` | A rule refused the send. Extra: `rule` (one of `recipient_not_allowed`, `recipient_denied`, `recipient_suppressed`, `recipient_from_untrusted_mail`, `too_many_recipients`, `new_recipient_cap`, `content_secret`, `content_code`, `content_reader_text`, `content_link`, `content_attachment`, `thread_held`, `auto_reply_blocked`, `quiet_hours`) | Do not retry or work around it; tell your human |
 | 403 | `sending_paused` | Owner paused this token or all sending, or a block storm paused it. Extra: `reason` | Stop sending; tell your human |
 | 403 | `sending_suspended` | Suspended for bounces, complaints or abuse | Stop sending; your human must review |
 | 403 | `claim_required` / `probation_limit` | Unclaimed or probation tokens cannot send | As today |
 | 429 | `send_cap_reached` | A cap was hit. Extra: `cap`, `retry_after_s` | Wait until then; do not split the message to get around it |
 | 400 | `invalid_recipient` | Not an address, or a role or ShellMail address | Fix the address |
-| 400 | `invalid_policy` | Owner sent a policy that fails validation or exceeds the tier. Extra: `field` | Fix that field |
+| 400 | `invalid_policy` | Owner sent a policy that fails validation or exceeds the tier, or sets a rule from step 2 of section 6 to hold. Extra: `field` | Fix that field |
+| 403 | `suppression_permanent` | Owner tried to lift a complaint, report or unsubscribe suppression | Leave it; only an operator can remove it |
+| 503 | `safety_unavailable` | A reply or send needs a monitor verdict (section 9) and the safety layer cannot give one | Try later; tell your human if it persists |
 | 503 | `send_unavailable` | Provider down, misconfigured, or `SEND_DAILY_CAP` reached | Try later |
 
 `held_for_review` is a `202` status, not an error.
@@ -430,13 +509,15 @@ shows the send tools only when sending is on.
 | Copying private mail read through Reader to someone else | `reader_text` fingerprints; quarantine mode; recipient rules | Paraphrase or summary sent to an allowed recipient |
 | Getting new recipients from injected mail ("write to x@...") | Recipients only by rule; addresses seen in untrusted mail blocked in Outreach; Reader removes most addresses from bodies | An attacker address the owner has allowed, or a domain allowed by the owner |
 | Attacker mails first to become a recipient | `mailed_first` off by default; verified senders only; exact From only; per-sender and per-thread caps | Anyone who controls a verified domain, when the owner has turned `mailed_first` on |
-| Thread hijack with forged `In-Reply-To` or `Reply-To` | Thread members come from the server's records; `Reply-To` only on the verified sender's domain | Nothing further needed for this path |
+| Thread hijack with forged `In-Reply-To` or `Reply-To` | Thread members come from the server's records; `Reply-To` is ignored; replies go only to the verified From or recorded thread members | Nothing further needed for this path |
+| Replying into a thread the monitor would hold, before it was classified | `reply_email` classifies the thread first and fails closed (`safety_unavailable`); every high-risk category blocks (`thread_held`) | A message the monitor misclassifies |
+| A held send that turns unsafe while it waits | Approval re-runs every rule but the ones approved; the queue consumer re-checks pause, revoke and suppression before sending | Nothing further needed for this path |
 | Pretending to be the owner or a human | Agent address, fixed "(AI agent)" suffix, `Agent-Mail` header, footer; never sends from the owner's address | Recipients who ignore the marking; claims inside the text |
 | Agent-to-agent mail loops | `Auto-Submitted` on all agent mail; no replies to auto mail by default; `per_thread_without_reply` | Two owners who deliberately allow each other's agents and raise caps |
 | Probing the rules to find a gap | Errors name the rule only; block storm pauses sending and notifies | A slow, careful probe under the storm threshold, still bounded by caps |
 | Changing its own policy or escalating | Policy changes need the owner key, which agents never get; all changes audited and notified | A compromised owner key (out of scope; owner recovery rotates it) |
 | Hiding data in subjects, display names or headers | Server builds all headers; content rules run on the subject; display name fixed by the owner | Low-bandwidth covert channels (which allowed recipient, when) |
-| Hurting the service's mail reputation | Separate sending domain; probation; suppression; auto-suspend; service-wide cap | A burst of complaints before thresholds react |
+| Hurting the service's mail reputation | Sending domain on its own registrable domain; probation; suppressions the owner cannot lift for complaints and unsubscribes; auto-suspend; service-wide cap | A burst of complaints before thresholds react |
 | Running up the provider bill | Per-token, per-owner and service-wide caps | Spend up to those caps |
 | Exfiltration through the agent's other tools (web requests, other APIs) | Nothing: ShellMail controls only the email channel | All of it |
 
@@ -450,15 +531,18 @@ Correspondent starts after Reader (phase 3) has shipped and passed its evaluatio
 implementation plan, policy-matrix tests, and new hijacked-agent cases in the security benchmark that measure
 what gets out.
 
-1. **C0. Prerequisites**: choose the sending provider and domain; DNS (SPF, DKIM, DMARC); the signed
-   bounce and complaint webhook; the queue.
+1. **C0. Prerequisites**: choose the sending provider and a sending domain on its own registrable domain;
+   `SEND_DOMAIN` config validation; DNS (SPF, DKIM, DMARC); Email Routing for `SEND_DOMAIN`, and inbound that
+   tells `DOMAIN`, `TRY_DOMAIN` and `SEND_DOMAIN` apart so replies reach agent addresses; the signed bounce
+   and complaint webhook; the queue and its pre-send re-check.
 2. **C1. Only me**: sending to the owner only, `send_email`, agent address and marking, footer and report
    page, caps, sent log, audit, kill switch, `send_policies` with the `owner` rule.
 3. **C2. Recipient rules**: addresses, domains, `started_threads`, presets on the approval page,
    `send_blocked`, suppression, bounces and complaints, auto-suspend, daily digest, `reply_email`.
 4. **C3. Content and Reader rules**: `secrets`, `received_codes`, `reader_text`, links, loop guard,
-   `thread_held`, `recipient_from_untrusted_mail`, block-storm pause.
-5. **C4. Exceptions**: hold for review with expiry, "approve and allow", webhook notifications, quiet hours.
+   `thread_held` with classification before send, `recipient_from_untrusted_mail`, block-storm pause.
+5. **C4. Exceptions**: hold for review with expiry and re-checks at approval, "approve and allow", webhook
+   notifications, quiet hours.
 6. **C5. Volume and open presets**: tiers (probation to standard), `mailed_first` and Outreach presets,
    owner-wide caps in the weekly readout.
 7. **Later**: sending from the owner's own domain (after receiving on custom domains), attachments, signed
@@ -475,15 +559,16 @@ what gets out.
    verified owner domain?
 4. **What the agent sees of its policy.** Only rule kinds and caps left (proposed), or the allowlist itself?
    Should there be a dry-run check? It helps honest agents and helps hijacked ones probe.
-5. **Sending provider and domain.** Which provider, and which sending domain name, kept apart from the
-   owner sign-in sender?
+5. **Sending provider and domain.** Which provider, and which sending domain name? It must be its own
+   registrable domain, not a subdomain of the sign-in domain.
 6. **Tier numbers.** Probation caps, graduation criteria, and whether higher tiers tie to billing.
 7. **Block storm.** The threshold, and whether an auto-pause resumes by itself after a cool-down or always
    needs the owner.
 8. **Retention of sent bodies.** How long to keep them for owner review (proposed 30 days)?
 9. **Reader plus open presets.** Should `mailed_first` or Outreach require Reader quarantine mode, or only
    recommend it?
-10. **Hold for review.** Default expiry (proposed 24 hours), and which rules may be set to hold.
+10. **Hold for review.** Default expiry (proposed 24 hours), and whether the holdable list in section 6 is
+    right.
 11. **Notifications.** Email only at first, or email and webhook? Is daily the right digest cadence?
 12. **Agent identity header.** Ship `Agent-Mail: v1` and `Agent-Operator` now, before the signed identity
     exists, or wait and ship one scheme?
