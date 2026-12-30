@@ -265,7 +265,7 @@ function runner({ auth, store }: { auth: Auth; store: Store }) {
         return fail(new ApiFailure(403, {
           error: "approval_pending",
           message: "Your human has not approved ShellMail yet, so no inbox is available.",
-          next_step: `Ask your human to open ${session.verify_url} and check it shows ${session.user_code}, then call wait_for_approval.`,
+          next_step: `Ask your own human to open ${session.verify_url} and type the code ${session.user_code} there, then call wait_for_approval.`,
           verify_url: session.verify_url,
           user_code: session.user_code,
         }));

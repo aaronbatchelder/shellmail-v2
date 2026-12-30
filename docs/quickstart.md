@@ -26,19 +26,20 @@ jq '{user_code, verify_url}' $S/session.json
 ```
 
 ```json
-{ "user_code": "WXYZ-BCDF", "verify_url": "https://api.shellmail.ai/go/WXYZ-BCDF" }
+{ "user_code": "WXYZ-BCDF", "verify_url": "https://api.shellmail.ai/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e" }
 ```
 
 `session.json` holds the session secret, which collects your token. Keep it private; print only what you need.
 
 ## 2. Approve the agent (human, about a minute)
 
-Open the `verify_url` in a browser and check it shows the same `user_code`. Enter your email, open the
-sign-in link ShellMail sends you, and press **Approve**.
+Open the `verify_url` in a browser and type the `user_code` your agent shows, with your email. The page never
+shows the code itself. Open the sign-in link ShellMail sends you, type the code again, and press **Approve**.
+Keep the link and the code to yourself: together they approve the agent.
 
 - New to ShellMail? Approving creates your account and shows your **owner key** once. Save it in a password
   manager. It manages your agents; never give it to an agent.
-- Already have an account? You will be asked to type the user code, and the agent joins your account.
+- Already have an account? The agent joins your account; your owner key is unchanged.
 
 ## 3. Collect the token (agent)
 

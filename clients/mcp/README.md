@@ -70,8 +70,8 @@ for example `"env": { "SHELLMAIL_API_URL": "https://mail.example.com" }`. With C
 With no token, the first tool call starts setup (`POST /v2/start`):
 
 1. The tool result gives the agent an approval link and a short code, and tells it to pass both to you.
-2. You open the link, check the code matches, type your own email (the agent cannot fill it in), and
-   approve from the sign-in email ShellMail sends you.
+2. You open the link, type the code your agent shows (the page never shows it) and your own email (the agent
+   cannot fill it in), then approve from the sign-in email ShellMail sends you, typing the code again.
 3. The agent calls `wait_for_approval` until you approve. It then tells you which account it joined
    (shown masked, like `a•••@example.com`).
 4. The MCP server saves the agent token to `~/.config/shellmail/token`, readable only by you (folder `0700`,

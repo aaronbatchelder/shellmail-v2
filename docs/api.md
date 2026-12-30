@@ -123,10 +123,10 @@ browser, and the agent polls until it receives its token.
 agent                         ShellMail                          human
   | POST /v2/start  ------------> |                                  |
   | <-- session_secret, user_code, verify_url                        |
-  | "Open verify_url, check it shows user_code" -------------------> |
-  |                               | <---- opens verify_url, types email
+  | "Open verify_url, type user_code" -----------------------------> |
+  |                               | <---- opens verify_url, types code + email
   |                               | ----> emails a sign-in link ---> |
-  |                               | <---- opens link, presses Approve
+  |                               | <---- opens link, types code, presses Approve
   | POST /v2/start/poll ---------> |                                  |
   | <-- status: approved, agent_token, approved_by                   |
   | "Approved by a•••@example.com" --------------------------------> |
@@ -156,18 +156,21 @@ curl -s -X POST https://api.shellmail.ai/v2/start \
 {
   "session_secret": "sms_...",
   "user_code": "WXYZ-BCDF",
-  "verify_url": "https://api.shellmail.ai/go/WXYZ-BCDF",
+  "verify_url": "https://api.shellmail.ai/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e",
   "expires_at": "2026-12-30T10:00:00.000Z",
   "poll_interval_s": 2,
   "demo": null,
-  "message": "Ask your human to open verify_url and approve, and show them user_code: ..."
+  "message": "Give verify_url and user_code only to your own human: the page asks them to type user_code. ..."
 }
 ```
 
 - `session_secret` is how you collect your token. Store it somewhere private (a file with mode 600, a secret
   store) and keep it out of logs and, where you can, out of the model's context.
-- `user_code` is safe to show. It is 8 consonants (no vowels, no digits), shown as `XXXX-XXXX`.
-- `verify_url` is valid for 72 hours (`expires_at`).
+- `user_code` is 8 consonants (no vowels, no digits), shown as `XXXX-XXXX`. No page shows it: your human
+  types it on the approval page, so it shows that whoever approves can see your output. Give it, and
+  `verify_url`, only to your own human.
+- `verify_url` is `/go/<token>`, a random-looking 32-character token that does not contain the user code. It
+  is valid for 72 hours (`expires_at`).
 - `demo` is `null` on the hosted service. Servers that offer demo inboxes put an object here; see
   [the demo inbox](#optional-the-demo-inbox-self-hosted-servers).
 
@@ -179,20 +182,22 @@ service-wide hourly cap gives `503 start_busy`. If you already have a session or
 
 Tell the human, in plain words:
 
-> To let me receive verification codes, please open **&lt;verify_url&gt;** and check that it shows the code
-> **&lt;user_code&gt;**. Enter your email, then open the sign-in link it sends you and press **Approve**.
+> To let me receive verification codes, please open **&lt;verify_url&gt;** and type the code
+> **&lt;user_code&gt;** with your email. Then open the sign-in link it sends you, type the code again and press
+> **Approve**.
 
 What the human sees:
 
-1. `GET /go/<user_code>`: the client name, the requester's country, the user code to check, and an email field
-   (never prefilled) with a human check (Cloudflare Turnstile).
+1. `GET /go/<token>` (the `verify_url`): the client name, the requester's country, a field for the code your
+   agent shows (the page never shows it), and an email field (never prefilled) with a human check (Cloudflare
+   Turnstile). A wrong code sends nothing and uses one of the session's attempts.
 2. A sign-in link by email (valid 24 hours). Once a link has gone to one email, the session refuses links
    to any other.
 3. The link opens a page with **Approve** and **Deny**. Opening a page decides nothing; only pressing a
    button (a POST) does. Opened in a different browser from step 1, the page asks for the human check again.
-4. **New email:** Approve creates their account and shows their owner key once, on that page.
-   **Email that already has an account:** the page warns them, asks them to type the user code your agent
-   shows, adds your token to their account without changing their owner key, and emails them a notice that
+4. Every approval asks for the user code your agent shows, typed again.
+   **New email:** Approve creates their account and shows their owner key once, on that page.
+   **Email that already has an account:** the page warns them, adds your token to their account without changing their owner key, and emails them a notice that
    can revoke you. For 24 hours, or until they confirm you from that notice, you may hold at most 3 live
    inboxes (`403 probation_limit`).
 5. **Deny** revokes the token at once.
@@ -218,7 +223,7 @@ curl -s -X POST https://api.shellmail.ai/v2/start/poll \
 While pending, `200`:
 
 ```json
-{ "status": "pending", "expires_at": "...", "verify_url": "https://api.shellmail.ai/go/WXYZ-BCDF", "poll_interval_s": 2 }
+{ "status": "pending", "expires_at": "...", "verify_url": "https://api.shellmail.ai/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e", "poll_interval_s": 2 }
 ```
 
 Once approved, `200`:
@@ -317,7 +322,7 @@ added to an existing account is on probation. `max_inboxes_per_site` and `site_w
 Not yet approved (only possible with a demo token), `200`:
 
 ```json
-{ "status": "waiting_for_approval", "claimed": false, "verify_url": "https://api.shellmail.ai/go/WXYZ-BCDF", "next_step": "Ask your human to open ... and approve this agent. ..." }
+{ "status": "waiting_for_approval", "claimed": false, "verify_url": "https://api.shellmail.ai/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e", "next_step": "Give your human, and no one else, ... and your user_code: ..." }
 ```
 
 `verify_url` is `null` once the session can no longer be approved; then start a new session. A revoked,
@@ -765,7 +770,7 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 400 | `invalid_telemetry` | `POST /v2/telemetry` body is not a telemetry report | Send the documented shape |
 | 401 | `unauthorized` | No credential, an unknown or revoked one, or an unapproved token past its expiry | Use a valid agent token; if you have none, start a new session (`POST /v2/start`) |
 | 403 | `wrong_credential` | Owner key on an agent endpoint, or agent token on an owner endpoint | Use the other credential; an agent asks its human |
-| 403 | `claim_required` | Unapproved token on an endpoint that needs approval. Extra: `verify_url` while the session is pending | Ask your human to open `verify_url` and approve. The same token then works; no new token is issued |
+| 403 | `claim_required` | Unapproved token on an endpoint that needs approval. Extra: `verify_url` while the session is pending | Give your human `verify_url` and your `user_code`; they type the code to approve. The same token then works; no new token is issued |
 | 403 | `not_in_profile` | Endpoint outside this token's profile. Extra: `required_profile` | Ask the owner for a token with that profile |
 | 403 | `site_opted_out` | `POST /v2/inboxes` for a site that opted out of ShellMail (its registrable domain) | Do not use ShellMail for it; ask your human to sign up with their own email |
 | 422 | `optout_not_verified` | `POST /v2/optout`: the site's well-known file did not pass. Extra: `reason` | Publish the file as described, then send the request again |

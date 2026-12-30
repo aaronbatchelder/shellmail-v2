@@ -22,8 +22,8 @@ Long polls wait at most 50 seconds.
 ## How to start
 
 1. `POST /v2/start` (no auth, body `{}`): returns `session_secret` (keep private), `user_code`, `verify_url`.
-2. Tell the human: open `verify_url`, check it shows `user_code`, enter your email, open the sign-in link and
-   press Approve.
+2. Give `verify_url` and `user_code` only to your own human. Tell them: open `verify_url`, type `user_code` and
+   your email, open the sign-in link, type the code again and press Approve. The pages never show the code.
 3. `POST /v2/start/poll` with `{"session_secret": "...", "wait": 50}` until `status` is `approved`; save
    `agent_token` (`sma_...`) and tell the human the masked `approved_by` address. This token is final.
 4. With `Authorization: Bearer sma_...`:
