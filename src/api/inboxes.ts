@@ -126,11 +126,14 @@ const SITE_COUNT = "(SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND site_k
 // this site in the window, and a probated token's live inboxes) is a condition of the INSERT itself: SQLite runs
 // one statement at a time, so parallel requests cannot all slip under a cap. When nothing was inserted, a second
 // read says which cap it was.
-async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<InboxRow, "address">, siteKey: string | null): Promise<InboxRow> {
+// The clock is read again on every attempt: a retry after whichCap found no cap reached (an inbox expired, left
+// the window or a probation ended in between) must see the time that made room.
+async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<InboxRow, "address" | "created_at">, siteKey: string | null): Promise<InboxRow> {
   const caps = inboxCaps(c.env);
-  const since = new Date(Date.parse(inbox.created_at) - caps.windowDays * DAY_MS).toISOString();
   for (let attempt = 0; attempt < ADDRESS_ATTEMPTS; attempt++) {
-    const row: InboxRow = { ...inbox, address: newAddress(c.env.DOMAIN) };
+    const nowMs = Date.now();
+    const since = new Date(nowMs - caps.windowDays * DAY_MS).toISOString();
+    const row: InboxRow = { ...inbox, created_at: new Date(nowMs).toISOString(), address: newAddress(c.env.DOMAIN) };
     try {
       const res = await c.env.DB
         .prepare(
@@ -306,7 +309,6 @@ export async function createInbox(c: Context<AppEnv>) {
     any_sender: anySender ? 1 : 0,
     keep: keep ? 1 : 0,
     expires_at: expiresAt,
-    created_at: nowIso(),
   }, siteKey);
   const client = clientOf(c.req.header(CLIENT_HEADER));
   const synthetic = isSynthetic(c.env, p.ownerId);

@@ -97,8 +97,25 @@ export function heldDigestCap(env: Env): number {
 }
 
 // One digest email: spends from the digest cap, then from the owner mail budget. False when either is spent.
+// The digest slot is taken only while owner mail has room, and given back if owner mail was spent in between:
+// a saturated owner mail budget must not use up the digest cap on digests that were never sent.
 export async function spendDigestMail(env: Env): Promise<boolean> {
-  return (await takeRate(env.DB, DIGEST_KEY, heldDigestCap(env), DAY)) && takeRate(env.DB, OWNER_MAIL_KEY, ownerMailCap(env), DAY);
+  const digestCap = heldDigestCap(env);
+  const mailCap = ownerMailCap(env);
+  if (digestCap < 1 || mailCap < 1) return false;
+  const since = new Date(Date.now() - DAY).toISOString();
+  const res = await env.DB
+    .prepare(
+      "INSERT INTO rate_events (key, ts) SELECT ?1, ?2 " +
+        "WHERE (SELECT COUNT(*) FROM rate_events WHERE key = ?1 AND ts >= ?3) < ?4 " +
+        "AND (SELECT COUNT(*) FROM rate_events WHERE key = ?5 AND ts >= ?3) < ?6",
+    )
+    .bind(DIGEST_KEY, nowIso(), since, digestCap, OWNER_MAIL_KEY, mailCap)
+    .run();
+  if (!res.meta.changes) return false;
+  if (await takeRate(env.DB, OWNER_MAIL_KEY, mailCap, DAY)) return true;
+  await env.DB.prepare("DELETE FROM rate_events WHERE rowid = ?").bind(res.meta.last_row_id).run();
+  return false;
 }
 
 // Spent in one statement, so parallel requests cannot pass the cap.
