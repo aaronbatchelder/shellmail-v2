@@ -10,6 +10,13 @@ export interface Env {
   OWNER_MAIL_DAILY_CAP?: string;
   // Held-mail digest emails in any 24 hours (default 20), never more than a quarter of OWNER_MAIL_DAILY_CAP.
   HELD_DIGEST_DAILY_CAP?: string;
+  // Most inboxes one owner may create for the same site (the registrable domain of `for`) in a rolling window of
+  // SITE_INBOX_WINDOW_DAYS days, deleted and expired ones included; any_sender inboxes share one bucket of their
+  // own. Defaults 2 and 30. Past it, 429 site_cap_reached.
+  SITE_INBOX_CAP?: string;
+  SITE_INBOX_WINDOW_DAYS?: string;
+  // Most live (not deleted, not expired) inboxes per owner (default 10, at most 500). Past it, 429 inbox_cap_reached.
+  LIVE_INBOX_CAP?: string;
   TRUSTED_AUTHSERV_ID: string;
   // Optional separate registrable domain for demo inboxes (POST /v2/start). Unset: no demo inbox is issued.
   TRY_DOMAIN?: string;

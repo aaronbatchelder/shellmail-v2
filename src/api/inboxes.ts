@@ -1,7 +1,9 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { CLIENT_HEADER, clientOf } from "../client";
-import { newId, randomString, sha256Hex } from "../lib/crypto";
+import type { Env } from "../env";
+import { newAddress } from "../lib/addresses";
+import { newId, sha256Hex } from "../lib/crypto";
 import { baseDomain, normalizeDomain, registrableHost, senderSite } from "../lib/domains";
 import { ApiError } from "../lib/errors";
 import { MAX_WAIT_S, clampWait, clock, readBody } from "../lib/http";
@@ -54,9 +56,36 @@ export async function loadInbox(c: Context<AppEnv>, id: string, opts: { allowExp
   return row;
 }
 
+// The hard ceiling on live inboxes per owner, whatever LIVE_INBOX_CAP says. Listing returns at most this many.
 export const MAX_ACTIVE_INBOXES_PER_OWNER = 500;
 export const INBOXES_PER_HOUR = 60; // per token
 const ADDRESS_ATTEMPTS = 4; // the first draw and three retries
+
+const DEFAULT_SITE_INBOX_CAP = 2;
+const DEFAULT_SITE_WINDOW_DAYS = 30;
+const MAX_SITE_WINDOW_DAYS = 365;
+const DEFAULT_LIVE_INBOX_CAP = 10;
+const DAY_MS = 86_400_000;
+
+// A whole number of at least min, held to max; anything else is the default.
+function intVar(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const n = Number(raw?.trim() || NaN);
+  return Number.isInteger(n) && n >= min ? Math.min(n, max) : fallback;
+}
+
+export interface InboxCaps {
+  site: number; // inboxes per site per window
+  windowDays: number;
+  live: number; // live inboxes per owner
+}
+
+export function inboxCaps(env: Env): InboxCaps {
+  return {
+    site: intVar(env.SITE_INBOX_CAP, DEFAULT_SITE_INBOX_CAP, 1, MAX_ACTIVE_INBOXES_PER_OWNER),
+    windowDays: intVar(env.SITE_INBOX_WINDOW_DAYS, DEFAULT_SITE_WINDOW_DAYS, 1, MAX_SITE_WINDOW_DAYS),
+    live: intVar(env.LIVE_INBOX_CAP, DEFAULT_LIVE_INBOX_CAP, 1, MAX_ACTIVE_INBOXES_PER_OWNER),
+  };
+}
 
 const view = (i: InboxRow) => ({
   inbox_id: i.id,
@@ -86,34 +115,114 @@ function parseSite(value: unknown): string {
 // inboxes until its owner confirms it from the notice, or for 24 hours.
 export const PROBATION_INBOXES = 3;
 
-// Inserts the inbox under a fresh random address. The caps (the owner's, and a probated token's) are checked
-// in the same statement as the insert, so parallel requests cannot all slip under them.
-async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<InboxRow, "address">): Promise<InboxRow> {
+const LIVE = "deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)";
+// The owner's inboxes for this site (site_key ?12, NULL for any_sender) created in the window (since ?13), deleted
+// and expired ones included, read off idx_inboxes_owner_site.
+const SITE_COUNT = "(SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND site_key IS ?12 AND created_at > ?13)";
+
+// Inserts the inbox under a fresh random address. Every cap (the owner's live inboxes, the owner's inboxes for
+// this site in the window, and a probated token's live inboxes) is a condition of the INSERT itself: SQLite runs
+// one statement at a time, so parallel requests cannot all slip under a cap. When nothing was inserted, a second
+// read says which cap it was.
+// The clock is read again on every attempt: a retry after whichCap found no cap reached (an inbox expired, left
+// the window or a probation ended in between) must see the time that made room.
+async function insertInbox(c: Context<AppEnv>, tokenId: string, inbox: Omit<InboxRow, "address" | "created_at">, siteKey: string | null): Promise<InboxRow> {
+  const caps = inboxCaps(c.env);
   for (let attempt = 0; attempt < ADDRESS_ATTEMPTS; attempt++) {
-    // Base32 (a-z, 2-7): never contains '+'.
-    const row: InboxRow = { ...inbox, address: `${randomString(10)}@${c.env.DOMAIN}` };
+    const nowMs = Date.now();
+    const since = new Date(nowMs - caps.windowDays * DAY_MS).toISOString();
+    const row: InboxRow = { ...inbox, created_at: new Date(nowMs).toISOString(), address: newAddress(c.env.DOMAIN) };
     try {
       const res = await c.env.DB
         .prepare(
-          "INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, any_sender, keep, expires_at, created_at) " +
-            "SELECT ?1, ?2, ?3, ?4, ?5, ?11, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?9 " +
+          "INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, any_sender, keep, expires_at, created_at, site_key) " +
+            `SELECT ?1, ?2, ?3, ?4, ?5, ?11, ?6, ?7, ?8, ?12 WHERE (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?2 AND ${LIVE}) < ?9 ` +
+            `AND ${SITE_COUNT} < ?14 ` +
             "AND (NOT EXISTS (SELECT 1 FROM tokens WHERE id = ?3 AND probation_until > ?8) " +
-            "OR (SELECT COUNT(*) FROM inboxes WHERE (created_by_token = ?3 OR assigned_token = ?3) AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?8)) < ?10)",
+            `OR (SELECT COUNT(*) FROM inboxes WHERE (created_by_token = ?3 OR assigned_token = ?3) AND ${LIVE}) < ?10)`,
         )
-        .bind(row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at, MAX_ACTIVE_INBOXES_PER_OWNER, PROBATION_INBOXES, row.any_sender)
+        .bind(
+          row.id, row.owner_id, tokenId, row.address, row.for_domain, row.keep, row.expires_at, row.created_at,
+          caps.live, PROBATION_INBOXES, row.any_sender, siteKey, since, caps.site,
+        )
         .run();
-      if (!res.meta.changes) {
-        await checkProbation(c, tokenId); // which cap it was
-
-        throw new ApiError(429, "too_many_inboxes", `This owner already has ${MAX_ACTIVE_INBOXES_PER_OWNER} active inboxes.`, "Delete inboxes you no longer need, or wait for them to expire.");
-      }
-      return row;
+      if (res.meta.changes) return row;
+      await whichCap(c, tokenId, row.owner_id, siteKey, caps);
+      // None is reached any more (an inbox expired or was deleted in between): try again.
     } catch (error) {
-      // Deleted inboxes keep their row, so an old address is never handed out again.
+      // Deleted inboxes keep their row (and removed rows their address, migration 0016), so an old address is
+      // never handed out again.
       if (!(error instanceof Error && error.message.includes("UNIQUE constraint failed: inboxes.address"))) throw error;
     }
   }
   throw new ApiError(503, "address_unavailable", "Could not allocate an address.", "Try again.");
+}
+
+const days = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
+
+function waitInWords(seconds: number): string {
+  const hours = Math.ceil(seconds / 3600);
+  if (hours <= 48) return `${hours} hour${hours === 1 ? "" : "s"}`;
+  return days(Math.ceil(seconds / 86_400));
+}
+
+// Throws the refusal for the cap the owner or token has reached, if any. The site cap is named first: its
+// next step (reuse the inbox you have) is the most useful.
+async function whichCap(c: Context<AppEnv>, tokenId: string, ownerId: string, siteKey: string | null, caps: InboxCaps): Promise<void> {
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const since = new Date(nowMs - caps.windowDays * DAY_MS).toISOString();
+  const counts = await c.env.DB
+    .prepare(
+      "SELECT (SELECT COUNT(*) FROM inboxes WHERE owner_id = ?1 AND site_key IS ?2 AND created_at > ?3) AS site_n, " +
+        "(SELECT COUNT(*) FROM inboxes WHERE owner_id = ?1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?4)) AS live_n",
+    )
+    .bind(ownerId, siteKey, since, now)
+    .first<{ site_n: number; live_n: number }>();
+  const siteN = counts?.site_n ?? 0;
+  if (siteN >= caps.site) {
+    // The window has room again once the inbox at position site_n - cap (oldest first) leaves it: the oldest
+    // one, unless the cap was lowered.
+    const leaving = await c.env.DB
+      .prepare("SELECT created_at FROM inboxes WHERE owner_id = ? AND site_key IS ? AND created_at > ? ORDER BY created_at LIMIT 1 OFFSET ?")
+      .bind(ownerId, siteKey, since, siteN - caps.site)
+      .first<{ created_at: string }>();
+    const freesAt = (leaving ? Date.parse(leaving.created_at) : nowMs) + caps.windowDays * DAY_MS;
+    const seconds = Math.max(1, Math.ceil((freesAt - nowMs) / 1000));
+    refused(c, "site_cap", siteKey);
+    const what = siteKey ? `inboxes for ${siteKey}` : "any_sender inboxes (not bound to a site)";
+    const which = siteKey ? `the inbox you already have for ${siteKey}` : "an any_sender inbox you already have";
+    throw new ApiError(
+      429,
+      "site_cap_reached",
+      `This owner already created ${siteN} ${what} in the last ${days(caps.windowDays)}, and ${caps.site} is the most allowed. Deleted and expired inboxes count too.`,
+      `Reuse ${which} instead of creating another: list_inboxes (GET /v2/inboxes) shows the live ones, and wait_for_code works on it again. ` +
+        `For a site you will come back to, create the inbox with keep: true (if your owner allows it) so it does not expire. ` +
+        `A new one is possible in ${waitInWords(seconds)}.`,
+      { retry_after_s: seconds },
+    );
+  }
+  await checkProbation(c, tokenId);
+  const liveN = counts?.live_n ?? 0;
+  if (liveN >= caps.live) {
+    refused(c, "live_cap", siteKey);
+    throw new ApiError(
+      429,
+      "inbox_cap_reached",
+      `This owner already has ${liveN} live inboxes, and ${caps.live} is the most allowed at once.`,
+      "Delete an inbox you no longer need (delete_inbox, DELETE /v2/inboxes/{id}), or wait for one to expire, then try again.",
+    );
+  }
+}
+
+function refused(c: Context<AppEnv>, reason: "site_cap" | "live_cap", siteKey: string | null): void {
+  const p = agentOf(c);
+  track(c.env, "inbox_refused", {
+    reason,
+    anchored: siteKey !== null,
+    synthetic: isSynthetic(c.env, p.ownerId),
+    client: clientOf(c.req.header(CLIENT_HEADER)),
+  });
 }
 
 async function checkProbation(c: Context<AppEnv>, tokenId: string): Promise<void> {
@@ -186,8 +295,7 @@ export async function createInbox(c: Context<AppEnv>) {
     any_sender: anySender ? 1 : 0,
     keep: keep ? 1 : 0,
     expires_at: expiresAt,
-    created_at: nowIso(),
-  });
+  }, forDomain && baseDomain(forDomain));
   const client = clientOf(c.req.header(CLIENT_HEADER));
   const synthetic = isSynthetic(c.env, p.ownerId);
   track(c.env, "inbox_created", { anchored: forDomain !== null, keep, synthetic, client });

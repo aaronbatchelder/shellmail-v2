@@ -4,8 +4,9 @@
 import type { Context } from "hono";
 import type { AppEnv } from "./app";
 import { CLIENT_HEADER, clientOf } from "../client";
+import { newAddress } from "../lib/addresses";
 import { newId, newSecret, randomCode6, randomString, sha256Hex } from "../lib/crypto";
-import { domainOf } from "../lib/domains";
+import { baseDomain, domainOf } from "../lib/domains";
 import { ApiError } from "../lib/errors";
 import { clampWait, clock, readBody } from "../lib/http";
 import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
@@ -117,11 +118,12 @@ export async function startSession(c: Context<AppEnv>) {
   const db = c.env.DB;
   const [secretHash, tokenHash, unusableKeyHash] = await Promise.all([sha256Hex(secret), sha256Hex(token), sha256Hex(newSecret("smo"))]);
 
+  const demoSite = domainOf(demoSender(c.env));
   let userCode = "";
   let address = "";
   for (let attempt = 0; ; attempt++) {
     userCode = newUserCode();
-    address = `${randomString(10)}@${domain}`;
+    address = demo && domain ? newAddress(domain) : "";
     const stmts = [
       db
         .prepare(
@@ -140,8 +142,8 @@ export async function startSession(c: Context<AppEnv>) {
       // Anchored on the demo sender's domain, so wait_for_code checks the sender too.
       stmts.push(
         db
-          .prepare("INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, keep, expires_at, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)")
-          .bind(inboxId, ownerId, tokenId, address, domainOf(demoSender(c.env)), demoExpiresAt, now),
+          .prepare("INSERT INTO inboxes (id, owner_id, created_by_token, address, for_domain, site_key, keep, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)")
+          .bind(inboxId, ownerId, tokenId, address, demoSite, demoSite && baseDomain(demoSite), demoExpiresAt, now),
       );
     }
     try {

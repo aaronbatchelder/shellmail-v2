@@ -19,7 +19,8 @@ still gets its token. A pending sign-in link or 6-digit code is stored with its 
 until it is used or expires (24 hours for links, 15 minutes for codes).
 
 Rate-limit keys are HMACs too and are deleted after 25 hours. An unapproved session, its unclaimed owner,
-token, demo inbox and audit rows are deleted within about an hour of expiring.
+token, demo inbox and audit rows are deleted within about an hour of expiring. Only the demo inbox's random
+address is kept, with nothing linking it to anyone, so that it is never issued to another inbox.
 
 ## Inboxes and owners
 

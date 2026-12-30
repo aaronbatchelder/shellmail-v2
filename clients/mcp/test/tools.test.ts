@@ -49,9 +49,27 @@ describe("each tool", () => {
     expect(api.calls[0].headers.authorization).toBe(`Bearer ${TOKEN}`);
   });
 
-  it("create_inbox: passes too_many_inboxes through", async () => {
-    await withToken({ "POST /v2/inboxes": { status: 429, body: err("too_many_inboxes") } });
-    expect(await h!.call("create_inbox", { for: "github.com" })).toMatchObject({ isError: true, json: err("too_many_inboxes") });
+  it("create_inbox: passes site_cap_reached through, next_step and retry_after_s included", async () => {
+    const body = err("site_cap_reached", { retry_after_s: 86400 });
+    await withToken({ "POST /v2/inboxes": { status: 429, body } });
+    const r = await h!.call("create_inbox", { for: "github.com" });
+    expect(r).toMatchObject({ isError: true, json: body });
+    expect(r.json.next_step).toBe("Do the site_cap_reached thing.");
+  });
+
+  it("create_inbox: passes inbox_cap_reached through with its next step", async () => {
+    await withToken({ "POST /v2/inboxes": { status: 429, body: err("inbox_cap_reached") } });
+    expect(await h!.call("create_inbox", { for: "github.com" })).toMatchObject({ isError: true, json: err("inbox_cap_reached") });
+  });
+
+  it("create_inbox: sends keep, which site_cap_reached suggests for a site the agent comes back to", async () => {
+    const api = await withToken({ "POST /v2/inboxes": { status: 201, body: { inbox_id: IBX } } });
+    await h!.call("create_inbox", { for: "github.com", keep: true });
+    expect(api.calls[0]!.body).toEqual({ for: "github.com", keep: true });
+    const { tools } = await h!.client.listTools();
+    const t = tools.find((x) => x.name === "create_inbox")!;
+    expect(t.description).toMatch(/reuse/i);
+    expect(t.description).toMatch(/next_step/);
   });
 
   it("create_inbox: `for` is required, and any_sender is an explicit, discouraged opt-out", async () => {
