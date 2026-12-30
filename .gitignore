@@ -6,3 +6,6 @@ node_modules/
 __pycache__/
 *.pyc
 .claude/
+
+# Built Claude Desktop bundle (attach to the GitHub release instead)
+*.mcpb

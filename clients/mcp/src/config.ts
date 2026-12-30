@@ -8,7 +8,7 @@ export const DEFAULT_API_URL = "https://api.shellmail.ai";
 // Sent on every request as `ShellMail-Client: mcp/<version>`, so the service can count installs by channel.
 // Nothing else about the user or machine is sent. Keep VERSION in step with package.json (a test checks it).
 export const CLIENT_CHANNEL = "mcp";
-export const VERSION = "0.1.0";
+export const VERSION = "2.0.0";
 export const CLIENT_ID = `${CLIENT_CHANNEL}/${VERSION}`;
 export const CLIENT_HEADER = "ShellMail-Client";
 

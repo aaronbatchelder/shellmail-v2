@@ -9,8 +9,8 @@ No signup form and no API key: the agent starts a session, you approve it with o
 > `https://api.shellmail.ai` is a placeholder; the production host is not decided yet. Self-hosting? Use your
 > Worker's URL. Full details are in the [API reference](api.md).
 
-Using Claude Code, Claude Desktop or Cursor? The [MCP server](#using-the-mcp-server) does all of this for
-you. Otherwise you need `curl` and `jq`.
+Using an MCP app (Claude Code, Claude Desktop, Codex, Cursor, VS Code and others)? The
+[MCP server](#using-the-mcp-server) does all of this for you. Otherwise you need `curl` and `jq`.
 
 ## 1. Start a session (agent)
 
@@ -108,35 +108,21 @@ curl -s -X DELETE "$SHELLMAIL_URL/v2/inboxes/$(jq -r .inbox_id $S/inbox.json)" -
 
 ## Using the MCP server
 
-`@shellmail/mcp` is a local stdio MCP server that does the steps above as tools, including the first-run
-approval. It is **not published to npm yet**, so build it from this repository first:
+`shellmail-mcp` is a local stdio MCP server that does the steps above as tools, including the first-run
+approval. The quickest way in:
 
 ```sh
-cd clients/mcp
-npm ci
-npm run build
+npx shellmail setup
 ```
 
-Then add it to your agent, replacing `/path/to/shellmail-v2` with your copy of the repository.
-
-Claude Code:
+It adds ShellMail to the agent apps on your computer and has you approve your agent once. To add it by hand,
+the server is `npx -y shellmail-mcp`. For example, in Claude Code:
 
 ```sh
-claude mcp add shellmail --scope user -- node /path/to/shellmail-v2/clients/mcp/dist/index.js
+claude mcp add shellmail --scope user -- npx -y shellmail-mcp
 ```
 
-Claude Desktop (`claude_desktop_config.json`) or Cursor (`~/.cursor/mcp.json`):
-
-```json
-{
-  "mcpServers": {
-    "shellmail": {
-      "command": "node",
-      "args": ["/path/to/shellmail-v2/clients/mcp/dist/index.js"]
-    }
-  }
-}
-```
+The [MCP server README](../clients/mcp/README.md#install) has the command or config for every other app.
 
 Set `SHELLMAIL_API_URL` in an `env` block (or `claude mcp add shellmail -e SHELLMAIL_API_URL=...`) to use your
 own server, or `SHELLMAIL_TOKEN` to use a token you already have.

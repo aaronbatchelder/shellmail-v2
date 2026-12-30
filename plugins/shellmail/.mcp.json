@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "shellmail": {
+      "command": "npx",
+      "args": ["-y", "shellmail-mcp"]
+    }
+  }
+}

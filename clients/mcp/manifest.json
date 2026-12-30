@@ -1,0 +1,85 @@
+{
+  "manifest_version": "0.3",
+  "name": "shellmail",
+  "display_name": "ShellMail",
+  "version": "2.0.0",
+  "description": "Disposable inboxes for your agent: verification codes and magic links from verified senders, never email bodies.",
+  "long_description": "ShellMail gives your agent a throwaway, receive-only address for each site it signs up for, and hands it only the verification code or link from a verified sender on that site. The agent never sees an email body and cannot send mail. The first time, you approve your agent with one link. Talks to https://api.shellmail.ai.",
+  "author": {
+    "name": "ShellMail",
+    "url": "https://shellmail.ai"
+  },
+  "homepage": "https://shellmail.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aaronbatchelder/shellmail-v2"
+  },
+  "documentation": "https://github.com/aaronbatchelder/shellmail-v2/tree/main/clients/mcp#readme",
+  "support": "https://github.com/aaronbatchelder/shellmail-v2/issues",
+  "privacy_policies": [
+    "https://github.com/aaronbatchelder/shellmail-v2/blob/main/docs/privacy.md"
+  ],
+  "license": "Apache-2.0",
+  "icon": "icon.png",
+  "keywords": [
+    "email",
+    "inbox",
+    "verification code",
+    "magic link",
+    "signup"
+  ],
+  "server": {
+    "type": "node",
+    "entry_point": "dist/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/dist/index.js"
+      ]
+    }
+  },
+  "tools": [
+    {
+      "name": "create_inbox",
+      "description": "Create a disposable inbox for one site."
+    },
+    {
+      "name": "wait_for_code",
+      "description": "Wait for that site's verification code or link."
+    },
+    {
+      "name": "wait_for_email",
+      "description": "Wait for new mail, seeing only safe summaries."
+    },
+    {
+      "name": "list_emails",
+      "description": "List mail that has arrived, as safe summaries."
+    },
+    {
+      "name": "list_inboxes",
+      "description": "List your inboxes."
+    },
+    {
+      "name": "delete_inbox",
+      "description": "Delete an inbox when the signup is done."
+    },
+    {
+      "name": "wait_for_approval",
+      "description": "First run: wait for your human to approve this agent."
+    },
+    {
+      "name": "send_demo_code",
+      "description": "First run: try the demo inbox."
+    }
+  ],
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  }
+}

@@ -56,4 +56,4 @@ change: its code or link is never given to the agent. Tell the human the `email_
 - [Quickstart](quickstart.md): first code in 2 minutes with curl, and the MCP server setup
 - [API reference](api.md): every endpoint, error code and rate limit
 - [Agent skill](../clients/skill/SKILL.md): instructions an agent can load to use ShellMail over HTTP
-- [MCP server](../clients/mcp/README.md): `@shellmail/mcp`, a local stdio server; not yet published to npm
+- [MCP server](../clients/mcp/README.md): `shellmail-mcp`, a local stdio server; not yet published to npm

@@ -8,13 +8,13 @@
     "source": "github",
     "subfolder": "clients/mcp"
   },
-  "version": "0.1.0",
+  "version": "2.0.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "@shellmail/mcp",
-      "version": "0.1.0",
+      "identifier": "shellmail-mcp",
+      "version": "2.0.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

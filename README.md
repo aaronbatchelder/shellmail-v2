@@ -58,23 +58,29 @@ with one link.
 
 ## Get started
 
-**With Claude Code, Claude Desktop or Cursor**, add the MCP server. It is not on npm yet, so build it from
-this repo:
+**Everyone:**
 
 ```sh
-cd clients/mcp && npm ci && npm run build
-claude mcp add shellmail --scope user -- node "$PWD/dist/index.js"
+npx shellmail setup
 ```
 
-Then just ask your agent:
+It finds your agent apps (Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI and more), adds
+ShellMail to the ones you pick, and has you approve your agent once in your browser.
+
+**Claude Code:** `/plugin install shellmail --marketplace aaronbatchelder/shellmail-v2`
+
+**Claude Desktop:** download [`shellmail.mcpb`](https://github.com/aaronbatchelder/shellmail-v2/releases/latest)
+and open it.
+
+**Any other MCP app:** the server is `npx -y shellmail-mcp`. The [MCP server README](clients/mcp/README.md#install)
+has the command or config for each app.
+
+**No MCP:** the [Quickstart](docs/quickstart.md) walks through the plain HTTP API with `curl`. It's five
+requests from nothing to a code.
+
+That's it. Then ask your agent:
 
 > *"Sign up for an account on example.com using a ShellMail inbox."*
-
-The agent asks you to approve it the first time, then handles the rest. Config snippets for Claude Desktop and
-Cursor are in the [MCP server README](clients/mcp/README.md).
-
-**With plain HTTP**, the [Quickstart](docs/quickstart.md) walks through every call with `curl`: it's five
-requests from nothing to a code.
 
 ### What your agent sees
 
@@ -138,7 +144,7 @@ Settings, limits and caveats are in the [deploy notes](docs/deploy.md) and the
 |---|---|
 | [Quickstart](docs/quickstart.md) | Your agent's first code in about 2 minutes |
 | [API reference](docs/api.md) | Every endpoint, response and error |
-| [MCP server](clients/mcp/README.md) | Install and configure for Claude Code, Claude Desktop and Cursor |
+| [MCP server](clients/mcp/README.md) | Install and configure for Claude Code, Claude Desktop, Codex, Cursor, VS Code and other MCP apps |
 | [Agent skill](clients/skill/SKILL.md) | Instructions an agent can follow without MCP |
 | [Privacy and telemetry](docs/privacy.md) | What is kept, for how long, and what is counted |
 | [Deploy notes](docs/deploy.md) | Settings and limits for running your own |

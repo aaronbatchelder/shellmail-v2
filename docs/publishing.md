@@ -1,6 +1,6 @@
 # Publishing the MCP server
 
-A checklist for putting `@shellmail/mcp` (in `clients/mcp`) on npm, the official MCP Registry and the
+A checklist for putting `shellmail-mcp` (in `clients/mcp`) on npm, the official MCP Registry and the
 MCP directories. Each step is marked **owner** (needs your accounts,
 logins or a decision) or **Claude can do** (a code or docs change, opened as a PR).
 
@@ -11,31 +11,46 @@ logins or a decision) or **Claude can do** (a code or docs change, opened as a P
   `server.json` and `glama.json` work for everyone.
 - Registry name: `ai.shellmail/shellmail` (`mcpName` in `package.json`, `name` in `server.json`). The
   registry grants the `ai.shellmail/*` namespace to whoever proves control of `shellmail.ai` with a DNS TXT
-  record (steps 10 to 13). The name cannot be moved later without publishing a new server entry.
+  record (steps 9 to 12). The name cannot be moved later without publishing a new server entry.
 
 ## npm
 
-4. **owner**: `npm login` as the account that will own the package.
-5. **owner**: Create the `shellmail` organization on npmjs.com (free for public packages), or check you
-   are a member of it. A scoped name like `@shellmail/mcp` can only be published by the scope's owner.
-6. **owner**: In `clients/mcp/package.json`, delete the line `"private": true`. It is there so nothing is
-   published by accident. **Claude can do** this in a PR if you ask, but merging it is your call.
-7. **Claude can do**: Check the tarball: `cd clients/mcp && npm run build && npm pack --dry-run`. It should
-   list only `LICENSE`, `README.md`, `package.json` and `dist/*.js`.
-8. **owner**: Publish: `cd clients/mcp && npm publish --access public`. `prepublishOnly` runs typecheck,
-   build and tests first. npm asks for your 2FA code. Consider `--provenance` when publishing from CI.
-9. **Claude can do**: Smoke-test the published package: `npx -y @shellmail/mcp` starts and lists 8 tools
-   with no settings.
+Two packages, both owned by the npm account that already publishes ShellMail v1 under the same names:
+`shellmail-mcp` (the MCP server and `setup`, in `clients/mcp`) and `shellmail` (the short `npx shellmail setup`
+name, in `clients/shellmail`). v2 starts at 2.0.0. Anyone who pinned v1 (`shellmail-mcp@1`, `shellmail@1`)
+keeps it; an unpinned `npx -y shellmail-mcp` moves to v2, which explains itself if it is given a v1 token.
+
+4. **owner**: `npm login` as that account.
+5. **owner**: In `clients/mcp/package.json` and `clients/shellmail/package.json`, delete `"private": true`.
+   It is there so nothing is published by accident. **Claude can do** this in a PR if you ask.
+6. **Claude can do**: Check the tarballs: `npm pack --dry-run` in each folder. `shellmail-mcp` lists only
+   `LICENSE`, `README.md`, `package.json` and `dist/**/*.js`; `shellmail` lists `bin.js`, `LICENSE`, `README.md`
+   and `package.json`.
+7. **owner**: Publish the server first, then the short name, which depends on it:
+   `cd clients/mcp && npm publish`, then `cd ../shellmail && npm publish`. `prepublishOnly` runs typecheck, build
+   and tests first. npm asks for your 2FA code.
+8. **Claude can do**: Smoke-test: `npx -y shellmail-mcp` starts and lists 8 tools with no settings, and
+   `npx shellmail setup --help` prints its options.
+
+## Claude Desktop bundle and Claude Code plugin
+
+- **Claude can do**: `cd clients/mcp && npm run build:mcpb` builds `shellmail.mcpb` (not committed).
+- **owner**: Create a GitHub release for the version and attach `shellmail.mcpb`. The README links to
+  `releases/latest`.
+- The Claude Code plugin is `plugins/shellmail`, listed by `.claude-plugin/marketplace.json` at the repository
+  root. It works as soon as it is on `main`: `/plugin install shellmail --marketplace aaronbatchelder/shellmail-v2`.
+  It starts `npx -y shellmail-mcp`, so it needs step 7 first. Raise `version` in its `plugin.json` with each
+  release. Check it with `claude plugin validate ./plugins/shellmail`.
 
 ## Official MCP Registry (registry.modelcontextprotocol.io)
 
 The entry is `clients/mcp/server.json` (schema `2025-12-11`). The registry checks that the npm package
 exists at that version and that its `mcpName` equals the `server.json` `name`, so this comes after npm.
 
-10. **owner**: Install the publisher: `brew install mcp-publisher` (or the release binary from
+9. **owner**: Install the publisher: `brew install mcp-publisher` (or the release binary from
     `github.com/modelcontextprotocol/registry/releases`).
-11. **Claude can do**: `cd clients/mcp && mcp-publisher validate`. It needs no login.
-12. **owner**: Prove control of `shellmail.ai` once. Make a signing key and keep it out of the repository
+10. **Claude can do**: `cd clients/mcp && mcp-publisher validate`. It needs no login.
+11. **owner**: Prove control of `shellmail.ai` once. Make a signing key and keep it out of the repository
     (a password manager is a good home for it):
 
     ```sh
@@ -51,19 +66,19 @@ exists at that version and that its `mcpName` equals the `server.json` `name`, s
     MCP_PRIVATE_KEY="$(openssl pkey -in shellmail-registry-key.pem -noout -text | grep -A3 "priv:" | tail -n +2 | tr -d ' :\n')" \
       mcp-publisher login dns --domain shellmail.ai
     ```
-13. **owner**: `cd clients/mcp && mcp-publisher publish`.
-14. **Claude can do**: Check it is listed:
+12. **owner**: `cd clients/mcp && mcp-publisher publish`.
+13. **Claude can do**: Check it is listed:
     `curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=ai.shellmail/shellmail"`.
-15. **Claude can do**: On every release, bump `version` in `package.json`, `src/config.ts` (`VERSION`) and
+14. **Claude can do**: On every release, bump `version` in `package.json`, `src/config.ts` (`VERSION`) and
     both `version` fields in `server.json` together. A test fails if they drift.
 
 ## Glama (glama.ai/mcp/servers)
 
-16. **Claude can do**: `glama.json` at the repository root lists the maintainers (done).
-17. **owner**: Once the repository is public, add or find the server on Glama, sign in with GitHub as
+15. **Claude can do**: `glama.json` at the repository root lists the maintainers (done).
+16. **owner**: Once the repository is public, add or find the server on Glama, sign in with GitHub as
     `aaronbatchelder` and claim it. Glama reads `glama.json` to confirm you maintain it.
-18. **owner**: In the claimed server's settings, set the build so Glama can start it. The server needs no
-    settings to start and list its tools (a test checks this), so `npx -y @shellmail/mcp` (or a build from
+17. **owner**: In the claimed server's settings, set the build so Glama can start it. The server needs no
+    settings to start and list its tools (a test checks this), so `npx -y shellmail-mcp` (or a build from
     `clients/mcp`) is enough. Leave `SHELLMAIL_TOKEN` unset there.
 
 ## Other directories
