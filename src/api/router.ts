@@ -8,6 +8,7 @@ import { decideLink, decideNotice, sendLink, showLink, showNotice, showStart } f
 import { pollSession, sendDemo, startSession } from "./start";
 import { receiveTelemetry } from "./telemetry";
 import { whoAmI } from "./me";
+import { requestOptout } from "./optout";
 import { agentsMd, listDomains, llmsTxt, securityTxt, showAbuse } from "./trust";
 
 export const app = createApp();
@@ -19,6 +20,7 @@ register(app, "GET /domains", listDomains);
 register(app, "GET /agents.md", agentsMd);
 register(app, "GET /llms.txt", llmsTxt);
 register(app, "POST /v2/telemetry", receiveTelemetry);
+register(app, "POST /v2/optout", requestOptout);
 register(app, "POST /v2/start", startSession);
 register(app, "POST /v2/start/poll", pollSession);
 register(app, "GET /go/:code", showStart);

@@ -8,7 +8,7 @@
 - Apply migration 0013 before deploying the Worker that hands each code over once: it reads and writes `inboxes.last_wait_at`, `messages.requested` and `messages.delivered_at`. `messages.requested` is added as `NOT NULL DEFAULT 0`, which backfills every older message as not requested without rewriting any row (SQLite stores the default once), so no code stored before the migration is ever handed over; the agent asks the site to resend. It also creates `code_retries` (wait_for_code's `retry_key`; rows are deleted with their inbox and by retention after an hour).
 - Apply migration 0014 before deploying the Worker that holds device, sign-in, app-access and account-change mail for the owner: it reads and writes `messages.held_reason` and `owners.held_digest_at`. Mail stored before it is never held (and, after 0013, never handed over either).
 - Apply migrations 0015 and 0016 before deploying the Worker with the per-site and live-inbox caps: it reads and writes `inboxes.site_key`, and 0016 adds `retired_addresses` with two triggers (an address whose row is deleted, as retention does for unclaimed owners, is kept there and can never be inserted again). 0015 backfills `site_key` from `for_domain` as stored, so in the first window an older inbox for a subdomain (`login.github.com`) counts apart from its site.
-- Per-owner inbox caps: optional vars `SITE_INBOX_CAP` (default 2) and `SITE_INBOX_WINDOW_DAYS` (default 30, at most 365): inboxes one owner may create for the same site (registrable domain of `for`; `any_sender` inboxes are one bucket) in a rolling window, deleted and expired ones included, then `429 site_cap_reached`. `LIVE_INBOX_CAP` (default 10, at most 500): live inboxes per owner, then `429 inbox_cap_reached`. A value that is not a whole number of at least 1 means the default. Refusals are counted as `inbox_refused{reason: site_cap | live_cap}`.
+- Per-owner inbox caps: optional vars `SITE_INBOX_CAP` (default 2) and `SITE_INBOX_WINDOW_DAYS` (default 30, at most 365): inboxes one owner may create for the same site (registrable domain of `for`; `any_sender` inboxes are one bucket) in a rolling window, deleted and expired ones included, then `429 site_cap_reached`. `LIVE_INBOX_CAP` (default 10, at most 500): live inboxes per owner, then `429 inbox_cap_reached`. A value that is not a whole number of at least 1 means the default. Refusals are counted as `inbox_refused{reason: site_cap | live_cap | site_opted_out}`.
 - Held-mail digest: after each hourly retention run, owners with new held mail from verified senders get one email a day (counts per site and how to read them; no codes, links or subjects), at most 50 owners a run. Digests have their own cap, optional var `HELD_DIGEST_DAILY_CAP` (default 20 in any rolling 24 hours), never more than a quarter of `OWNER_MAIL_DAILY_CAP`, so signup, sign-in and recovery mail always keeps at least three quarters. Each digest also spends one slot of `OWNER_MAIL_DAILY_CAP`. The owner is claimed before any budget is spent, so overlapping runs spend one unit. When a cap is reached the run stops and the rest are told later. Unclaimed owners get none.
 - Optional var `CODE_GRACE_MINUTES` (whole minutes, 1 to 1440, default 15): how long after an inbox is created, or after the agent's latest wait on it, arriving mail may hand its code to the agent. Mail arriving later is reported as `409 arrived_unrequested`. Raise it if your agents' signups often take longer; lowering it narrows the time in which a page that tricks the agent could get a code mailed to it and handed over.
 
@@ -30,8 +30,62 @@ publishes its own values. Two optional vars:
 - `security.txt` names the upstream repository's GitHub private vulnerability reporting as its second
   `Contact`, since reports about the software belong upstream whoever runs it. Its `Expires` is computed per
   request, so it never goes stale.
-- The site opt-out at `/.well-known/shellmail-optout` that `/abuse` describes is planned, not built: until it
-  is, opt-out requests arrive at `abuse@` and are handled by hand.
+- Sites opt out with `POST /v2/optout` after publishing `/.well-known/shellmail-optout` (format and fetch
+  rules in [api.md](api.md#post-v2optout)). The check fetches over the public internet and looks the site up
+  over DNS-over-HTTPS at `cloudflare-dns.com`. Opt-outs that arrive at `abuse@` are added by hand with
+  `scripts/site-optout.mjs` (below).
+
+## Abuse handling
+
+Apply migration 0018 before deploying the Worker that reads it: it adds `site_optouts`, `site_mail_outcomes`,
+`owners.blocked_at` and `inboxes.site_outcome_at`.
+
+**Site opt-outs.** `POST /v2/inboxes` refuses a `for` on an opted-out site (its registrable domain) with
+`403 site_opted_out`, counted as `inbox_refused{reason: site_opted_out}` (no site in the metric). Inboxes made
+before the opt-out keep working until they end. Manual opt-outs:
+
+```sh
+node scripts/site-optout.mjs list
+node scripts/site-optout.mjs add acme.com            # dry run: shows what it would do
+node scripts/site-optout.mjs add acme.com --apply    # local database
+node scripts/site-optout.mjs remove acme.com --apply --remote             # production
+node scripts/site-optout.mjs add acme.com --apply --remote --env staging  # staging
+```
+
+**Blocking an owner.** Given an owner id or one of its inbox addresses (as an abuse report names it):
+
+```sh
+node scripts/block-owner.mjs q2x7k3m5ab@<mail domain>                  # dry run: who it is, what would change
+node scripts/block-owner.mjs own_... --apply --reason "report 2026-12-29" --remote
+```
+
+It sets the owner's tier to `blocked` (its owner key and every token stop at once; it is sent no sign-in code
+or link and can't verify or approve agents), revokes its tokens, ends its live inboxes (retention purges their
+mail on the next hourly run), deletes its pending codes and links, denies its pending start sessions and writes
+an `admin.owner_blocked` row to `admin_log`, a global log apart from the owner's audit log: retention never
+deletes it, whatever the owner's `audit_retention_days`, and `GET /v2/audit` never shows it. Every step can run again, so rerun it if it is cut short. An address whose
+owner link has been cut (past the owner-link retention window) or whose unclaimed owner was removed is reported
+as "owner not found", and nothing changes. Keep `--reason` to a ticket reference: it is stored in the admin log row.
+To unblock, set `tier = 'verified'` and `blocked_at = NULL` by hand; revoked tokens stay revoked.
+
+Both scripts talk to D1 through `wrangler d1 execute` (local unless `--remote`, which needs `wrangler login`)
+and print the SQL they would run in a dry run.
+
+**Sites that may refuse ShellMail.** When an anchored inbox of a verified owner on `DOMAIN` ends (expires or is
+deleted, counted once when first purged), `site_mail_outcomes` counts it for its site and UTC day, whether
+it got no mail at all from that site, and whether it adds an owner (only if none of that owner's other inboxes
+for the site was counted in the last 30 days, read from `inboxes`). Counts only: no inbox, owner or address. Demo, canary and `any_sender`
+inboxes and those of blocked owners are left out. Retention deletes rows older than 31 days. `POST /v2/inboxes`
+adds a `warning` to its `201` once a site crosses all three of:
+
+| Var | Default | What it does |
+|---|---|---|
+| `SITE_NO_MAIL_MIN_INBOXES` | 10 | Distinct owners whose inboxes for the site ended in the window before any warning |
+| `SITE_NO_MAIL_PERCENT` | 80 | Share of those with no mail from the site at which the warning shows (1 to 100) |
+| `SITE_NO_MAIL_WINDOW_DAYS` | 7 | UTC days summed, today included (1 to 30) |
+
+A value that is not a whole number in range means the default (above the maximum, the maximum). Nothing else
+shows these counts. To look: `wrangler d1 execute shellmail-v2 --remote --command "SELECT site, SUM(ended), SUM(no_mail), SUM(owners) FROM site_mail_outcomes GROUP BY site ORDER BY 3 DESC LIMIT 20"`.
 
 ## Owner signup gate
 

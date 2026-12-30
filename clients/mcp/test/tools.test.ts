@@ -57,6 +57,28 @@ describe("each tool", () => {
     expect(r.json.next_step).toBe("Do the site_cap_reached thing.");
   });
 
+  it("create_inbox: passes site_opted_out through, so the agent sees the next_step to ask its human", async () => {
+    const body = {
+      error: "site_opted_out",
+      message: "acme.com has asked not to receive ShellMail addresses, so ShellMail does not create inboxes for it.",
+      next_step: "Do not use ShellMail for this site. Ask your human to sign up with their own email address instead.",
+    };
+    await withToken({ "POST /v2/inboxes": { status: 403, body } });
+    const r = await h!.call("create_inbox", { for: "acme.com" });
+    expect(r).toMatchObject({ isError: true, json: body });
+    const { tools } = await h!.client.listTools();
+    expect(tools.find((t) => t.name === "create_inbox")!.description).toContain("site_opted_out");
+  });
+
+  it("create_inbox: keeps a success's warning, and the tool description says to read it", async () => {
+    const inbox = { inbox_id: IBX, address: "abc@shellmail.test", for_domain: "acme.com", warning: "acme.com may be refusing ShellMail addresses." };
+    await withToken({ "POST /v2/inboxes": { status: 201, body: inbox } });
+    const r = await h!.call("create_inbox", { for: "acme.com" });
+    expect(r).toMatchObject({ isError: false, json: inbox });
+    const { tools } = await h!.client.listTools();
+    expect(tools.find((t) => t.name === "create_inbox")!.description).toMatch(/`warning`/);
+  });
+
   it("create_inbox: passes inbox_cap_reached through with its next step", async () => {
     await withToken({ "POST /v2/inboxes": { status: 429, body: err("inbox_cap_reached") } });
     expect(await h!.call("create_inbox", { for: "github.com" })).toMatchObject({ isError: true, json: err("inbox_cap_reached") });

@@ -202,6 +202,8 @@ export const sendLink = pageRoute(async (c) => {
   // approval stays with the first email. The agent can start a new session.
   if (s.link_sent_at && s.email !== email) throw alreadySentElsewhere();
   await rateLimitCodes(c, email);
+  // A blocked owner (scripts/block-owner.mjs) is sent nothing, with the same page as anyone else.
+  if (await isBlockedEmail(c, email)) return checkYourEmail(email);
   let mailer: Mailer;
   try {
     mailer = getMailer(c.env);
@@ -247,12 +249,18 @@ export const sendLink = pageRoute(async (c) => {
   }
   track(c.env, "owner_code_email", { purpose: "link", result: "sent" });
   funnel(c.env, "link_sent", s.client);
-  return renderPage(
+  return checkYourEmail(email, { "Set-Cookie": browserCookie(browser) });
+});
+
+const checkYourEmail = (email: string, headers: Record<string, string> = {}) =>
+  renderPage(
     "Check your email",
     paragraph(`We sent a sign-in link to ${email}. Open it in this browser to approve or deny the agent. It expires in 24 hours.`),
-    { headers: { "Set-Cookie": browserCookie(browser) } },
+    { headers },
   );
-});
+
+const isBlockedEmail = async (c: Context<AppEnv>, email: string) =>
+  (await c.env.DB.prepare("SELECT 1 FROM owners WHERE email = ? AND tier = 'blocked'").bind(email).first()) !== null;
 
 // ---------------------------------------------------------------------------------------------
 // The magic link: GET shows what would be approved, POST decides.
@@ -364,6 +372,10 @@ async function denySession(c: Context<AppEnv>, s: LinkedSession): Promise<Respon
 }
 
 async function approveSession(c: Context<AppEnv>, s: LinkedSession, confirmCode: string): Promise<Response> {
+  // A link sent before the owner was blocked: whoever holds it has already proved they read that mailbox.
+  if (await isBlockedEmail(c, s.link_email)) {
+    throw new PageError(403, "This account is blocked", "The ShellMail account for this email is blocked, so it can't approve agents.");
+  }
   const existing = await c.env.DB.prepare("SELECT id FROM owners WHERE email = ? AND tier = 'verified'").bind(s.link_email).first<string>("id");
   if (!existing) return createOwnerFrom(c, s);
   // The page doesn't show the code: only someone who sees the requesting agent can type it.

@@ -20,7 +20,7 @@ export interface ExtractionRow {
 const MAX_SUBJECT = 120;
 
 // Why a message's content is kept from the agent.
-export type Withheld = "other_domain" | "sender_unverified" | "unparsed";
+export type Withheld = "other_domain" | "sender_unverified" | "site_opted_out" | "unparsed";
 
 // What an agent may see about a message it must not act on: nothing the sender wrote.
 export function withheldView(m: MessageRow, reason: Withheld) {

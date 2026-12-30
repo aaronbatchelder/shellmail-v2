@@ -7,6 +7,7 @@ import type { AppEnv } from "./app";
 import { inboxCaps } from "./inboxes";
 import { graceMs } from "../inbound/handler";
 import { isValidHost } from "../lib/domains";
+import { OPTOUT_MARKER, OPTOUT_PATH } from "../optout";
 import { tryDomain } from "../start";
 import { esc, renderPage } from "../web/pages";
 
@@ -97,11 +98,21 @@ export function showAbuse(c: Context<AppEnv>): Response {
       "We reply to tell you what we did.",
     ]) +
     `<h2>Opting your site out</h2>` +
-    `<p><strong>Coming soon.</strong> We plan to let a site opt out by publishing a file at ` +
-    `<code>https://your-site.example/.well-known/shellmail-optout</code>. ShellMail would then refuse new inboxes created ` +
-    `for that site. This is not built yet.</p>` +
-    `<p>Until then, email ${mailto(abuse)} from an address at your domain with "opt-out" in the subject, naming the ` +
-    `domains to cover, and we will handle it by hand.</p>` +
+    `<p>A site can tell ShellMail not to create inboxes for it. Once it has, an agent that asks for an inbox for ` +
+    `that site, or any of its subdomains, is refused and told to have its person sign up with their own email.</p>` +
+    `<ol>` +
+    `<li>Publish a plain text file at <code>https://your-site.example${OPTOUT_PATH}</code>, served over https with ` +
+    `status 200, at most 4 KB, whose first line is exactly:<pre>${OPTOUT_MARKER}</pre>Anything after the first line is ` +
+    `ignored, so you can add a comment or a contact.</li>` +
+    `<li>Ask ShellMail to check it:<pre>curl -X POST ${esc(originOf(c))}/v2/optout -H 'Content-Type: application/json' -d '{"domain": "your-site.example"}'</pre>` +
+    `A <code>201</code> (or <code>200</code> if it was already done) means the opt-out is recorded.</li>` +
+    `</ol>` +
+    `<p>The opt-out covers the registrable domain: <code>your-site.example</code> and every name under it. The check ` +
+    `fetches only that one path over https, follows at most 3 redirects and only to the same host or its ` +
+    `<code>www.</code>, and gives up after 5 seconds. Inboxes created for the site before the opt-out keep working ` +
+    `until they expire; no new ones are made.</p>` +
+    `<p>If you can't publish the file, email ${mailto(abuse)} from an address at your domain with "opt-out" in the ` +
+    `subject, naming the domains to cover, and we will add it by hand. To undo an opt-out, email the same address.</p>` +
     `<h2>Security issues</h2>` +
     `<p>To report a vulnerability in ShellMail itself, see <a href="/.well-known/security.txt">security.txt</a>.</p>`;
   return page("Abuse reports", body);
@@ -205,6 +216,10 @@ Tools: \`create_inbox\`, \`wait_for_code\`, \`wait_for_email\`, \`list_emails\`,
 - **Caps.** Your human's account (all its agents together) may create at most ${caps.site} inboxes for the same site
   in any ${caps.windowDays} days, deleted and expired ones included (\`429 site_cap_reached\`), and hold at most
   ${caps.live} live inboxes (\`429 inbox_cap_reached\`). Reuse the inbox you already have for a site.
+- **Sites can opt out.** A site that asked not to get ShellMail addresses is refused (\`403 site_opted_out\`):
+  ask your human to sign up with their own email. If a site's recent inboxes mostly got no mail from it,
+  \`create_inbox\` still succeeds but adds a \`warning\`: the site may be refusing ShellMail addresses, so if
+  no code comes, ask your human to use their own email.
 
 ## Errors and next_step
 

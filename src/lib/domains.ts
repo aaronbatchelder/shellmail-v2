@@ -8,6 +8,9 @@ function cleanHost(s: string): string | null {
   return HOST_RE.test(h) ? h : null;
 }
 
+// Special-use and private TLDs (RFC 2606, 6761, 6762, 7686; ICANN's .internal) and .arpa: nothing public lives there.
+export const SPECIAL_USE_TLDS: readonly string[] = ["invalid", "test", "example", "localhost", "local", "onion", "internal", "arpa"];
+
 // A lower-case ASCII (or punycode) host name with a TLD.
 export const isValidHost = (host: string) => HOST_RE.test(host);
 
