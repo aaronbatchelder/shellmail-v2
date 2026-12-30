@@ -11,6 +11,8 @@
   // Secret RATE_KEY_SECRET (wrangler secret put) keys the IP and per-email rate-limit buckets; hosted must set it (docs/deploy.md).
   // Optional var RESERVED_EMAIL_DOMAINS: comma list of more domains refused as owner emails, besides DOMAIN (docs/deploy.md).
   // Optional var OWNER_MAIL_DAILY_CAP: code emails per rolling 24 h across all owners (default 80, for Resend Free).
+  // Optional var OWNER_LINK_RETENTION_DAYS: days after an inbox ends that it stays linked to its owner (default 90, never fewer than
+  // SITE_INBOX_WINDOW_DAYS); then retention cuts the link and keeps only the address (docs/privacy.md).
   // Optional var RETENTION_MAX_INBOXES: inboxes purged per hourly run (default and cap 200). About 8 suits Workers Free.
   // Optional var CONTACT_DOMAIN: domain of the abuse@ and security@ contacts on /abuse and security.txt (default DOMAIN).
   // Optional var EXTRA_MAIL_DOMAINS: comma list of more mail domains published at /domains (docs/deploy.md).

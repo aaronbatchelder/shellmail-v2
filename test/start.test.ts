@@ -34,7 +34,7 @@ describe("POST /v2/start", () => {
     const list = await call("GET", "/v2/inboxes", { token: j.demo.agent_token });
     expect(list.json.inboxes).toMatchObject([{ inbox_id: j.demo.inbox_id, address: j.demo.address }]);
 
-    const owner = await env.DB.prepare("SELECT email, tier, unclaimed_expires_at, origin_client, settings_json FROM owners").first<any>();
+    const owner = await env.DB.prepare("SELECT email, tier, unclaimed_expires_at, origin_client, settings_json FROM owners WHERE id <> 'own_detached'").first<any>();
     expect(owner.email).toMatch(/^unclaimed\+own_[a-z2-7]{16}@unclaimed\.invalid$/);
     expect(owner.tier).toBe("unclaimed");
     expect(owner.unclaimed_expires_at).toBe(j.expires_at);

@@ -75,7 +75,7 @@ export const MAX_COUNT = 1_000_000;
 // Numeric values, written as double2, double3, ...: bucket bounds or counts only.
 export const VALUES = {
   wait_for_code: { waited_s: WAIT_BUCKETS, latency_s: [...LATENCY_BUCKETS, -1] },
-  retention_run: { inboxes_purged: COUNT, inboxes_failed: COUNT, codes_deleted: COUNT, rate_events_deleted: COUNT, audit_deleted: COUNT },
+  retention_run: { inboxes_purged: COUNT, inboxes_failed: COUNT, codes_deleted: COUNT, rate_events_deleted: COUNT, audit_deleted: COUNT, owner_links_cut: COUNT },
 } as const;
 
 export type EventName = keyof typeof EVENTS;

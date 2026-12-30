@@ -413,7 +413,7 @@ describe("the ShellMail-Client header: only its channel is kept", () => {
   it("is kept whole only on a first-run session and the owner it creates, as docs/api.md says", async () => {
     await callWith("POST", "/v2/start", { "ShellMail-Client": `mcp/${VERSION}` }, {});
     expect(await env.DB.prepare("SELECT client FROM start_sessions").first<string>("client")).toBe(`mcp/${VERSION}`);
-    expect(await env.DB.prepare("SELECT origin_client FROM owners").first<string>("origin_client")).toBe(`mcp/${VERSION}`);
+    expect(await env.DB.prepare("SELECT origin_client FROM owners WHERE id <> 'own_detached'").first<string>("origin_client")).toBe(`mcp/${VERSION}`);
   });
 });
 

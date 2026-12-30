@@ -16,7 +16,7 @@ it("records each retention run with its counts", async () => {
   const s = await runRetention(env);
   expect(s.inboxes_purged).toBe(1);
   expect(m.points).toEqual([
-    { event: "retention_run", dims: ["false"], doubles: [1, s.inboxes_purged, s.inboxes_failed, s.codes_deleted, s.rate_events_deleted, s.audit_deleted] },
+    { event: "retention_run", dims: ["false"], doubles: [1, s.inboxes_purged, s.inboxes_failed, s.codes_deleted, s.rate_events_deleted, s.audit_deleted, s.owner_links_cut] },
   ]);
 });
 
@@ -41,18 +41,18 @@ it("writes a retention point the vocabulary accepts, never a rejected one", asyn
 });
 
 it("keeps recording if RetentionSummary gains a field: values are picked by name", () => {
-  const summary = { inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 2, rate_events_deleted: 3, audit_deleted: 4, unclaimed_purged: 5, sessions_deleted: 6, some_new_count: 9 };
+  const summary = { inboxes_purged: 1, inboxes_failed: 0, codes_deleted: 2, rate_events_deleted: 3, audit_deleted: 4, owner_links_cut: 7, unclaimed_purged: 5, sessions_deleted: 6, some_new_count: 9 };
   const values = retentionValues(summary);
   expect(Object.keys(values)).toEqual(Object.keys(VALUES.retention_run));
   expect(toDataPoint("retention_run", { had_failures: false }, values)).toEqual({
     indexes: ["retention_run"],
     blobs: ["retention_run", "false"],
-    doubles: [1, 1, 0, 2, 3, 4],
+    doubles: [1, 1, 0, 2, 3, 4, 7],
   });
 });
 
 it("clamps a count above the vocabulary's limit instead of dropping the run", () => {
-  const values = retentionValues({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 2_500_000, audit_deleted: 7, unclaimed_purged: 0, sessions_deleted: 0 });
+  const values = retentionValues({ inboxes_purged: 0, inboxes_failed: 0, codes_deleted: 0, rate_events_deleted: 2_500_000, audit_deleted: 7, owner_links_cut: 0, unclaimed_purged: 0, sessions_deleted: 0 });
   expect(values.rate_events_deleted).toBe(MAX_COUNT);
-  expect(toDataPoint("retention_run", { had_failures: false }, values)?.doubles).toEqual([1, 0, 0, 0, MAX_COUNT, 7]);
+  expect(toDataPoint("retention_run", { had_failures: false }, values)?.doubles).toEqual([1, 0, 0, 0, MAX_COUNT, 7, 0]);
 });

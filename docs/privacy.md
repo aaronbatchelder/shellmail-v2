@@ -31,8 +31,26 @@ was turned on keeps its body.
 
 Deleting an inbox deletes its mail right away. An expired inbox's mail is deleted by the hourly retention run,
 usually within about an hour of expiring. Until then the owner can still download it with
-`GET /v2/emails/{id}/raw`. The inbox record (address, its site, owner and token ids) is kept so an address is
-never handed out twice. Owner accounts are not deleted automatically. The audit log is kept 90 days by default.
+`GET /v2/emails/{id}/raw`. The inbox record is kept so an address is never handed out twice; what it keeps, and for how long, is below. Owner accounts are not deleted automatically. The audit log is kept 90 days by default.
+
+Every inbox address is random, and once given out it is never given to anyone else. To keep that promise we
+keep each address forever, even after its inbox is deleted or expires. We keep nothing else with it for long.
+
+While an inbox is live, and for 90 days after it ends (it is deleted or expires), we keep which owner made
+it, so that if someone reports abuse from that address we can find who was responsible. After those 90
+days we remove that link. The address stays, with only the day it was created and the day it ended (no
+time of day), and nothing we keep says whose it was: not the owner, not the agent token that made it, and
+not the site it was for. The owner's own audit log stops naming that inbox too, even if the owner chose to
+keep their log for longer. That log is the owner's: they can read it, it expires on the schedule they chose,
+and until then it still records that they created an inbox at that time, just not which one. An inbox kept
+with `keep: true` has no end while it is live, so it stays linked to its owner until it ends.
+
+For our signup counts we note the day an owner first created an inbox and first got a code back. Only the
+day is kept.
+
+Self-hosters can change the 90 days with `OWNER_LINK_RETENTION_DAYS`. It is never shorter than the per-site
+inbox window (`SITE_INBOX_WINDOW_DAYS`, 30 days by default), because that limit counts an owner's past
+inboxes for each site.
 
 ## Client header
 

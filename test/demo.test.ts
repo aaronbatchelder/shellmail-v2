@@ -145,7 +145,7 @@ describe("metrics for the demo", () => {
     expect(r.status).toBe(200);
     expect(m.of("start_funnel")).toContainEqual(["demo_code_returned", "none"]);
     expect(m.of("first_code")).toEqual([]);
-    expect(await env.DB.prepare("SELECT first_code_at FROM owners").first<string | null>("first_code_at")).toBeNull();
+    expect(await env.DB.prepare("SELECT first_code_at FROM owners WHERE id <> 'own_detached'").first<string | null>("first_code_at")).toBeNull();
   });
 });
 

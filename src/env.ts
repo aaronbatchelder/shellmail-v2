@@ -47,6 +47,10 @@ export interface Env {
   // Minutes after an inbox is created, or after the agent's latest wait on it, during which arriving mail may
   // hand its code or link to the agent (1-1440, default 15). Later mail is reported as arrived_unrequested.
   CODE_GRACE_MINUTES?: string;
+  // Days after an inbox ends (deleted or expired) that it stays linked to the owner who made it, for abuse
+  // reports (default 90, 1-3650, never fewer than SITE_INBOX_WINDOW_DAYS). Then retention cuts the link; the
+  // address is kept so it is never reused.
+  OWNER_LINK_RETENTION_DAYS?: string;
   // Most inboxes one retention run purges (1-200, default 200).
   RETENTION_MAX_INBOXES?: string;
   // Workers Analytics Engine dataset for product counters (src/metrics.ts). Optional.

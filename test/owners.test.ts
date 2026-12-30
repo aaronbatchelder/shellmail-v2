@@ -102,7 +102,7 @@ describe("intended_use", () => {
     await call("POST", "/v2/owners/verify", { body: { email: "iu@example.com", code: lastCode(), intended_use: "sending" } });
     spies.forEach((s) => s.mockRestore());
 
-    expect((await env.DB.prepare("SELECT intended_use FROM owners").first<any>()).intended_use).toBe("sending");
+    expect((await env.DB.prepare("SELECT intended_use FROM owners WHERE id <> 'own_detached'").first<any>()).intended_use).toBe("sending");
     const rows = (await env.DB.prepare("SELECT * FROM audit_log").all()).results;
     expect(rows).toContainEqual(expect.objectContaining({ action: "owner.signup", detail_json: null }));
     expect(JSON.stringify(rows)).not.toMatch(/sending|intended_use/);

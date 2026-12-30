@@ -314,10 +314,10 @@ export async function createInbox(c: Context<AppEnv>) {
   const synthetic = isSynthetic(c.env, p.ownerId);
   track(c.env, "inbox_created", { anchored: forDomain !== null, keep, synthetic, client });
   // The owner's first inbox ever: the request that sets the mark counts it, so concurrent ones count it once.
-  // After the response. The canary is left out of the funnel.
+  // Only the day is stored (migration 0020). After the response. The canary is left out of the funnel.
   if (metricsEnabled(c.env) && !synthetic) c.executionCtx.waitUntil(
     c.env.DB.prepare("UPDATE owners SET first_inbox_at = ? WHERE id = ? AND first_inbox_at IS NULL")
-      .bind(row.created_at, p.ownerId)
+      .bind(`${row.created_at.slice(0, 10)}T00:00:00.000Z`, p.ownerId)
       .run()
       .then((r) => { if (r.meta.changes === 1) track(c.env, "first_inbox", { client }); }, () => undefined),
   );

@@ -74,7 +74,7 @@ describe("retention of unclaimed owners and sessions", () => {
     expect(await count("messages")).toBe(0);
     expect(await count("start_sessions")).toBe(0);
     expect(await count("owner_codes WHERE purpose = 'link'")).toBe(0);
-    expect(await count("audit_log WHERE owner_id NOT IN (SELECT id FROM owners)")).toBe(0);
+    expect(await count("audit_log WHERE owner_id NOT IN (SELECT id FROM owners WHERE id <> 'own_detached')")).toBe(0);
     // The verified owner is untouched.
     expect((await call("GET", "/v2/owner/inboxes", { token: owner_key })).json.inboxes.map((i: any) => i.inbox_id)).toEqual([keptInbox.inbox_id]);
     expect((await call("GET", "/v2/inboxes", { token: s.demo.agent_token })).status).toBe(401);
@@ -117,7 +117,7 @@ describe("retention of unclaimed owners and sessions", () => {
     await deny(d.link);
     expect((await call("GET", "/v2/inboxes", { token: d.session.demo.agent_token })).status).toBe(401);
     expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 1 });
-    expect(await count("owners")).toBe(0);
+    expect(await count("owners WHERE id <> 'own_detached'")).toBe(0);
     expect(await count("inboxes")).toBe(0);
   });
 

@@ -267,7 +267,7 @@ describe("/go/link/:token approves or denies", () => {
     const key = /smo_[a-z2-7]{32}/.exec(r.text)?.[0];
     expect(key).toBeTruthy();
     expect(r.text).toContain("not shown again");
-    const owner = await env.DB.prepare("SELECT email, email_verified_at, tier, unclaimed_expires_at, settings_json, origin_client FROM owners").first<any>();
+    const owner = await env.DB.prepare("SELECT email, email_verified_at, tier, unclaimed_expires_at, settings_json, origin_client FROM owners WHERE id <> 'own_detached'").first<any>();
     expect(owner).toMatchObject({ email: "new@example.com", tier: "verified", unclaimed_expires_at: null, settings_json: null });
     expect(owner.email_verified_at).toBeTruthy();
     expect((await call("GET", "/v2/tokens", { token: key })).status).toBe(200);
@@ -299,7 +299,7 @@ describe("/go/link/:token approves or denies", () => {
     // The demo inbox moved with it, and the unclaimed owner is gone.
     const listed = (await call("GET", "/v2/owner/inboxes", { token: owner_key })).json.inboxes;
     expect(listed.map((i: any) => i.inbox_id)).toContain(session.demo.inbox_id);
-    expect(await count("owners")).toBe(1);
+    expect(await count("owners WHERE id <> 'own_detached'")).toBe(1);
     expect(await count("owners WHERE tier = 'unclaimed'")).toBe(0);
     const p = await poll(session.session_secret);
     expect(p.json.agent_token).toBe(session.demo.agent_token);
@@ -309,7 +309,7 @@ describe("/go/link/:token approves or denies", () => {
     const { owner_key } = await signup("h@example.com");
     await env.DB.prepare(
       "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 49) " +
-        "INSERT INTO tokens (id, owner_id, token_hash, profile, created_at) SELECT 'tok_seed' || i, (SELECT id FROM owners), 'seed' || i, 'sandbox', '2026-01-01' FROM n",
+        "INSERT INTO tokens (id, owner_id, token_hash, profile, created_at) SELECT 'tok_seed' || i, (SELECT id FROM owners WHERE id <> 'own_detached'), 'seed' || i, 'sandbox', '2026-01-01' FROM n",
     ).run();
     expect((await call("POST", "/v2/tokens", { token: owner_key, body: {} })).json.error).toBe("too_many_tokens");
     // 50 live: no 51st by approval either.
@@ -335,7 +335,7 @@ describe("/go/link/:token approves or denies", () => {
     expect((await call("GET", "/v2/inboxes", { token: session.demo.agent_token })).status).toBe(401);
     const p = await poll(session.session_secret);
     expect([p.status, p.json.error]).toEqual([410, "session_denied"]);
-    const owner = await env.DB.prepare("SELECT tier, unclaimed_expires_at FROM owners").first<any>();
+    const owner = await env.DB.prepare("SELECT tier, unclaimed_expires_at FROM owners WHERE id <> 'own_detached'").first<any>();
     expect(owner.tier).toBe("unclaimed");
     expect(owner.unclaimed_expires_at <= new Date().toISOString()).toBe(true);
     expect(await count("inboxes WHERE expires_at > ?", new Date().toISOString())).toBe(0);
@@ -353,7 +353,7 @@ describe("/go/link/:token approves or denies", () => {
     expect((await page("POST", go, { email: "second@example.com", confirm_code: code })).status).toBe(409);
     expect(memoryOutbox.map((m) => m.to)).toEqual(["first@example.com"]);
     expect((await approve(link, {}, { confirm_code: code })).status).toBe(200);
-    expect(await env.DB.prepare("SELECT email FROM owners").first<string>("email")).toBe("first@example.com");
+    expect(await env.DB.prepare("SELECT email FROM owners WHERE id <> 'own_detached'").first<string>("email")).toBe("first@example.com");
   });
 
   it("refuses the 11th attempt on one session in a day, decisions included", async () => {
@@ -475,7 +475,7 @@ describe("the approval link carries no code, and the human types it", () => {
       expect(r.text).not.toMatch(/smo_/);
     }
     expect(await ownerEmails()).toEqual([]);
-    expect(await env.DB.prepare("SELECT tier FROM owners").first<string>("tier")).toBe("unclaimed");
+    expect(await env.DB.prepare("SELECT tier FROM owners WHERE id <> 'own_detached'").first<string>("tier")).toBe("unclaimed");
     expect((await poll(s.session_secret)).json.status).toBe("pending");
     const r = await approve(link, {}, { confirm_code: s.user_code });
     expect(r.status).toBe(200);
