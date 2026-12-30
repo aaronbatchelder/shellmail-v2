@@ -1,0 +1,25 @@
+{
+  "name": "shellmail",
+  "version": "2.0.0",
+  "description": "Disposable inboxes for agents: verification codes and magic links from verified senders, never email bodies.",
+  "author": {
+    "name": "ShellMail"
+  },
+  "homepage": "https://shellmail.ai",
+  "repository": "https://github.com/aaronbatchelder/shellmail-v2",
+  "license": "Apache-2.0",
+  "keywords": [
+    "email",
+    "inbox",
+    "verification-code",
+    "magic-link",
+    "signup",
+    "mcp"
+  ],
+  "icon": ".claude-plugin/icon.png",
+  "network": {
+    "hosts": [
+      "api.shellmail.ai"
+    ]
+  }
+}

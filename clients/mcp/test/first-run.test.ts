@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Store } from "../src/store.js";
+import { VERSION } from "../src/config.js";
 import { API, APPROVED_REPLY, PENDING_REPLY, START_REPLY, connect, fakeApi, type Harness } from "./helpers.js";
 
 const mode = async (p: string) => (await stat(p)).mode & 0o777;
@@ -35,7 +36,7 @@ describe("first run with no token", () => {
     expect(r.text).not.toContain("sma_");
 
     expect(api.count("POST /v2/start")).toBe(1);
-    expect(api.calls[0].body).toEqual({ client: "mcp/0.1.0" });
+    expect(api.calls[0].body).toEqual({ client: `mcp/${VERSION}` });
     expect(api.count("POST /v2/inboxes")).toBe(0);
   });
 
@@ -263,6 +264,22 @@ describe("token sources", () => {
     expect(r.isError).toBe(false);
     expect(api.calls).toHaveLength(1);
     expect(api.calls[0].headers.authorization).toBe("Bearer sma_fromenv");
+    expect(await exists(join(configDir, "session.json"))).toBe(false);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("a ShellMail v1 token in SHELLMAIL_TOKEN is refused with a clear next step, never sent", async () => {
+    const root = await mkdtemp(join(tmpdir(), "shellmail-mcp-v1-"));
+    const configDir = join(root, "shellmail");
+    const api = fakeApi({ "POST /v2/inboxes": INBOX });
+    h = await connect(api.fetch, { envToken: `sm_${"a1".repeat(32)}`, configDir });
+    for (const [tool, args] of [["create_inbox", { for: "github.com" }], ["wait_for_approval", {}]] as const) {
+      const r = await h.call(tool, args);
+      expect(r.isError).toBe(true);
+      expect(r.json.error).toBe("shellmail_v1_token");
+      expect(String(r.json.next_step)).toContain("shellmail-mcp@1");
+    }
+    expect(api.calls).toHaveLength(0);
     expect(await exists(join(configDir, "session.json"))).toBe(false);
     await rm(root, { recursive: true, force: true });
   });

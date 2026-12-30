@@ -1,0 +1,29 @@
+{
+  "name": "shellmail",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Set up ShellMail: safe, disposable inboxes for AI agents. Run `npx shellmail setup`.",
+  "type": "module",
+  "bin": {
+    "shellmail": "bin.js"
+  },
+  "files": [
+    "bin.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "shellmail-mcp": "2.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aaronbatchelder/shellmail-v2",
+    "directory": "clients/shellmail"
+  },
+  "homepage": "https://shellmail.ai",
+  "license": "Apache-2.0",
+  "keywords": ["shellmail", "mcp", "email", "inbox", "ai-agents", "verification-code", "setup"]
+}

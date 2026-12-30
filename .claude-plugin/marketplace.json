@@ -1,0 +1,14 @@
+{
+  "name": "shellmail",
+  "owner": { "name": "ShellMail" },
+  "metadata": {
+    "description": "ShellMail: safe, disposable inboxes for AI agents."
+  },
+  "plugins": [
+    {
+      "name": "shellmail",
+      "source": "./plugins/shellmail",
+      "description": "Disposable inboxes for agents: verification codes and magic links from verified senders, never email bodies."
+    }
+  ]
+}

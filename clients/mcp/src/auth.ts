@@ -7,6 +7,17 @@ import { Api, ApiFailure, type Json } from "./api.js";
 import { CLIENT_ID } from "./config.js";
 import type { DemoInbox, PendingSession, Store } from "./store.js";
 
+// ShellMail v1 tokens (sm_ plus 64 hex characters). This package's name used to be v1's MCP server, so an old
+// config may still pass one in SHELLMAIL_TOKEN: say so plainly instead of failing as an unknown token.
+const V1_TOKEN = /^sm_[0-9a-f]{64}$/i;
+const V1_TOKEN_ERROR: Json = {
+  error: "shellmail_v1_token",
+  message:
+    "SHELLMAIL_TOKEN holds a ShellMail v1 token, but this is ShellMail 2, which works differently and does not accept v1 tokens.",
+  next_step:
+    "Tell your human. To keep using v1, they pin the old server (npx -y shellmail-mcp@1). To move to ShellMail 2, they remove SHELLMAIL_TOKEN from this server's settings and restart it; the next tool call gives them an approval link.",
+};
+
 export type Credential =
   | { kind: "ready"; token: string; source: "env" | "file"; notice?: string }
   | { kind: "pending"; session: PendingSession; justStarted: boolean };
@@ -67,6 +78,7 @@ export class Auth {
   }
 
   private async readyToken(): Promise<Extract<Credential, { kind: "ready" }> | null> {
+    if (this.envToken && V1_TOKEN.test(this.envToken)) throw new ApiFailure(400, V1_TOKEN_ERROR);
     if (this.envToken) return { kind: "ready", token: this.envToken, source: "env" };
     const token = await this.store.readToken();
     return token ? { kind: "ready", token, source: "file" } : null;

@@ -3,102 +3,99 @@
 Disposable email inboxes for your agent, over MCP. The agent gets verification codes and links from
 verified senders. It never gets an email body, and it cannot send email.
 
-This is a local stdio server (`@shellmail/mcp`). It needs Node.js 20 or later. It works with no settings: the
+This is a local stdio server (`shellmail-mcp`). It needs Node.js 20 or later. It works with no settings: the
 first tool call walks you through approval (see [First run](#first-run-no-signup)).
 
 ## Install
 
-**Once the package is published to npm**, you will not need to build anything. The server runs with:
+### The easy way
 
 ```sh
-npx -y @shellmail/mcp
+npx shellmail setup
 ```
 
-**Until then**, build it from this repository:
+Setup finds the agent apps on your computer and adds ShellMail to the ones you pick. Then it asks you to approve
+your agent once, in your browser. Every app on the computer shares that approval, so none of them asks again.
+Restart any app it lists, then ask your agent: *"Sign up for example.com using a ShellMail inbox."*
+
+It knows Claude Code, Claude Desktop, Codex (CLI, IDE extension and the ChatGPT desktop app), Cursor, VS Code,
+GitHub Copilot CLI, Gemini CLI, Devin Desktop (formerly Windsurf), Cline, Kiro, OpenCode and Amp. It runs each
+app's own `mcp add` command where there is one. Otherwise it adds one entry to the app's JSON config, after
+saving a `.bak` copy, and leaves a file it can't read as plain JSON alone. Run `npx shellmail setup --help` for
+options.
+
+### By hand
+
+The server is `npx -y shellmail-mcp`. It needs Node.js 20 or later and no settings. The first time your agent
+uses it, it gives you an approval link and code.
+
+**Claude Code**: install the plugin, which also teaches Claude when and how to use ShellMail:
 
 ```sh
-cd clients/mcp
-npm ci
-npm run build
+/plugin install shellmail --marketplace aaronbatchelder/shellmail-v2
 ```
 
-The server is then `node <repo>/clients/mcp/dist/index.js`. In the snippets below, replace
-`/path/to/shellmail-v2` with the path to your copy of the repository.
+or add just the server: `claude mcp add shellmail --scope user -- npx -y shellmail-mcp`
 
-### Claude Code
+**Claude Desktop**: download `shellmail.mcpb` from the
+[latest release](https://github.com/aaronbatchelder/shellmail-v2/releases/latest) and open it. Or add the JSON
+below to `claude_desktop_config.json` (Settings, Developer, Edit Config).
 
-Once published:
+**Apps with an add command:**
 
-```sh
-claude mcp add shellmail --scope user -- npx -y @shellmail/mcp
-```
+| App | Command |
+|---|---|
+| Codex (CLI, IDE extension, ChatGPT desktop) | `codex mcp add shellmail -- npx -y shellmail-mcp` |
+| VS Code (GitHub Copilot) | `code --add-mcp '{"name":"shellmail","type":"stdio","command":"npx","args":["-y","shellmail-mcp"]}'` |
+| GitHub Copilot CLI | `copilot mcp add shellmail -- npx -y shellmail-mcp` |
+| Gemini CLI | `gemini mcp add -s user shellmail npx -y shellmail-mcp` |
+| Devin CLI | `devin mcp add shellmail -s user -- npx -y shellmail-mcp` |
+| Cline | `cline mcp add shellmail --yes -- npx -y shellmail-mcp` |
+| OpenCode | `opencode mcp add shellmail --global -- npx -y shellmail-mcp` |
+| Amp | `amp mcp add shellmail -- npx -y shellmail-mcp` |
 
-From source:
-
-```sh
-claude mcp add shellmail --scope user -- node /path/to/shellmail-v2/clients/mcp/dist/index.js
-```
-
-### Claude Desktop
-
-In `claude_desktop_config.json` (Settings, Developer, Edit Config). Once published:
+**Apps with a JSON config**: add this:
 
 ```json
 {
   "mcpServers": {
     "shellmail": {
       "command": "npx",
-      "args": ["-y", "@shellmail/mcp"]
+      "args": ["-y", "shellmail-mcp"]
     }
   }
 }
 ```
 
-From source:
+| App | File |
+|---|---|
+| Claude Desktop | `claude_desktop_config.json` |
+| Cursor | `~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project |
+| Devin Desktop (formerly Windsurf) | `~/.config/devin/mcp_config.json` (Windows: `%APPDATA%\devin\mcp_config.json`) |
+| Kiro | `~/.kiro/settings/mcp.json` |
+| Roo Code | `.roo/mcp.json`, or "Edit Global MCP" |
+| JetBrains AI Assistant, Junie | Settings, Tools, AI Assistant (or Junie), MCP: add, then paste it |
+| Warp | `~/.warp/.mcp.json` |
+| LM Studio | `~/.lmstudio/mcp.json` |
 
-```json
-{
-  "mcpServers": {
-    "shellmail": {
-      "command": "node",
-      "args": ["/path/to/shellmail-v2/clients/mcp/dist/index.js"]
-    }
-  }
-}
-```
+On Windows, desktop apps may need `"command": "cmd"` and `"args": ["/c", "npx", "-y", "shellmail-mcp"]`.
 
-### Cursor
+Zed uses `"context_servers"` in its settings, Goose uses `goose configure` (a command-line extension running
+`npx -y shellmail-mcp`), and Continue reads `.continue/mcpServers/shellmail.yaml`. Each app's MCP docs show
+the exact shape.
 
-In `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project). Once published:
+**ChatGPT, claude.ai, the Gemini app and other web apps** can only connect to MCP servers on the internet.
+A hosted ShellMail MCP endpoint is planned; until then, use one of the apps above.
 
-```json
-{
-  "mcpServers": {
-    "shellmail": {
-      "command": "npx",
-      "args": ["-y", "@shellmail/mcp"]
-    }
-  }
-}
-```
+### From this repository
 
-From source:
+To run a build of your own: `cd clients/mcp && npm ci && npm run build`. Then use
+`node /path/to/shellmail-v2/clients/mcp/dist/index.js` wherever the snippets above say `npx -y shellmail-mcp`.
+`node dist/index.js setup --local` points your apps at that build.
 
-```json
-{
-  "mcpServers": {
-    "shellmail": {
-      "command": "node",
-      "args": ["/path/to/shellmail-v2/clients/mcp/dist/index.js"]
-    }
-  }
-}
-```
-
-To point at your own server or use a token you already have, add an `env` block to any of these,
-for example `"env": { "SHELLMAIL_API_URL": "https://mail.example.com" }`. With Claude Code, put
-`-e SHELLMAIL_API_URL=https://mail.example.com` before the `--`, for example
-`claude mcp add shellmail -e SHELLMAIL_API_URL=https://mail.example.com -- npx -y @shellmail/mcp`.
+To point at your own server, or use a token you already have, add an `env` block to any of these, for example
+`"env": { "SHELLMAIL_API_URL": "https://mail.example.com" }`. With Claude Code, put
+`-e SHELLMAIL_API_URL=https://mail.example.com` before the `--`.
 
 ## Settings
 
@@ -195,11 +192,10 @@ npm run build
 
 ## Publishing
 
-The package is not on npm yet. `package.json` keeps `"private": true` so it cannot be published by
-accident; removing that line is the owner's step, done only when publishing. `npm publish` runs
+`package.json` keeps `"private": true` until the first release so nothing is published by accident; removing
+that line is the owner's step. `npm publish` runs
 `prepublishOnly` (typecheck, build, test) first, and the tarball holds only `dist/`, this README,
 `LICENSE` and `package.json`. `server.json` (the MCP Registry entry) and `mcpName` in `package.json`
-must keep the same name and version. The default `SHELLMAIL_API_URL` is still a placeholder until the
-hosted address is decided. The full checklist is in [docs/publishing.md](https://github.com/aaronbatchelder/shellmail-v2/blob/main/docs/publishing.md).
+must keep the same name and version. The full checklist is in [docs/publishing.md](https://github.com/aaronbatchelder/shellmail-v2/blob/main/docs/publishing.md).
 
 Licensed under Apache 2.0.
