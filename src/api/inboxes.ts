@@ -11,7 +11,9 @@ import { HOUR, checkRate } from "../lib/ratelimit";
 import { isoIn, nowIso, parseTtl } from "../lib/time";
 import { isSynthetic, metricsEnabled, track } from "../metrics";
 import { UNAUTHORIZED_NEXT_STEP } from "../policy";
+import { findOptout } from "../optout";
 import { purgeInbox } from "../purge";
+import { noMailWarning } from "../site-signal";
 import { readSettings } from "../settings";
 import { sandboxView, withheldView, type ExtractionRow, type MessageRow } from "./views";
 
@@ -212,7 +214,7 @@ async function whichCap(c: Context<AppEnv>, tokenId: string, ownerId: string, si
   }
 }
 
-function refused(c: Context<AppEnv>, reason: "site_cap" | "live_cap", siteKey: string | null): void {
+function refused(c: Context<AppEnv>, reason: "site_cap" | "live_cap" | "site_opted_out", siteKey: string | null): void {
   const p = agentOf(c);
   track(c.env, "inbox_refused", {
     reason,
@@ -284,6 +286,18 @@ export async function createInbox(c: Context<AppEnv>) {
     expiresAt = isoIn(ttlMs);
   }
 
+  const siteKey = forDomain && baseDomain(forDomain);
+  // A site that asked not to get ShellMail addresses (src/optout.ts). Inboxes made for it before keep working.
+  if (siteKey && (await findOptout(c.env.DB, siteKey))) {
+    refused(c, "site_opted_out", siteKey);
+    throw new ApiError(
+      403,
+      "site_opted_out",
+      `${siteKey} has asked not to receive ShellMail addresses, so ShellMail does not create inboxes for it.`,
+      "Do not use ShellMail for this site. Ask your human to sign up with their own email address instead.",
+    );
+  }
+
   await checkRate(c.env.DB, `inbox:${p.tokenId}`, INBOXES_PER_HOUR, HOUR);
   const row = await insertInbox(c, p.tokenId, {
     id: newId("ibx"),
@@ -293,7 +307,7 @@ export async function createInbox(c: Context<AppEnv>) {
     keep: keep ? 1 : 0,
     expires_at: expiresAt,
     created_at: nowIso(),
-  }, forDomain && baseDomain(forDomain));
+  }, siteKey);
   const client = clientOf(c.req.header(CLIENT_HEADER));
   const synthetic = isSynthetic(c.env, p.ownerId);
   track(c.env, "inbox_created", { anchored: forDomain !== null, keep, synthetic, client });
@@ -306,7 +320,9 @@ export async function createInbox(c: Context<AppEnv>) {
       .then((r) => { if (r.meta.changes === 1) track(c.env, "first_inbox", { client }); }, () => undefined),
   );
   c.set("auditTarget", row.id);
-  return c.json(view(row), 201);
+  // A site whose recent inboxes mostly got no mail from it may be refusing ShellMail addresses (src/site-signal.ts).
+  const warning = siteKey ? await noMailWarning(c.env, siteKey) : null;
+  return c.json({ ...view(row), ...(warning ? { warning } : {}) }, 201);
 }
 
 export async function listInboxes(c: Context<AppEnv>) {

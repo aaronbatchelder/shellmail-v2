@@ -25,11 +25,21 @@ describe("GET /abuse", () => {
     expect(r.text).toContain("receive-only");
     expect(r.text).toContain('href="/domains"');
     expect(r.text).toContain("/.well-known/shellmail-optout");
-    expect(r.text).toContain("Coming soon");
+    expect(r.text).not.toMatch(/coming soon|not built yet/i);
     expect(r.text).not.toContain("noindex");
     expect(r.text).not.toMatch(/<script\b/);
     expect(r.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
     expect(r.headers.get("Cache-Control")).toBe("public, max-age=3600");
+  });
+
+  it("describes the opt-out: the file, its first line, the request to send and what it covers", async () => {
+    const r = await get("/abuse");
+    expect(r.text).toContain("https://your-site.example/.well-known/shellmail-optout");
+    expect(r.text).toContain("<pre>shellmail-optout</pre>");
+    expect(r.text).toContain("curl -X POST https://shellmail.test/v2/optout");
+    expect(r.text).toContain("at most 4 KB");
+    expect(r.text).toMatch(/created for the site before the opt-out keep working/);
+    expect(r.text).toContain("mailto:abuse@shellmail.test");
   });
 
   it("says what happens to a report and what to include", async () => {

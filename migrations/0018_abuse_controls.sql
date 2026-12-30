@@ -1,0 +1,28 @@
+-- Abuse controls: site opt-outs, blocked owners, and a per-site count of inboxes that ended without mail.
+
+-- A site that asked ShellMail not to create inboxes for it, by registrable domain (baseDomain in
+-- src/lib/domains.ts: login.acme.com and acme.com are both acme.com). 'well_known': verified by POST /v2/optout
+-- fetching https://<site>/.well-known/shellmail-optout. 'manual': added by an operator (scripts/site-optout.mjs).
+-- POST /v2/inboxes refuses a `for` on an opted-out site with 403 site_opted_out. Inboxes made before stay as they are.
+CREATE TABLE site_optouts (
+  site TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK (source IN ('well_known', 'manual')),
+  created_at TEXT NOT NULL
+);
+
+-- owners.tier gains 'blocked' (scripts/block-owner.mjs). authenticate() in src/policy.ts accepts only 'verified'
+-- owners (and unexpired 'unclaimed' ones for agent tokens), so a blocked owner's key and tokens stop at once.
+ALTER TABLE owners ADD COLUMN blocked_at TEXT;
+
+-- Per site and UTC day: how many anchored inboxes ended (expired or were deleted, counted once when first purged)
+-- and how many of those got no mail at all from their site. Counts only: no inbox, owner or address. Rows older
+-- than 31 days are deleted by retention. Read by POST /v2/inboxes to warn that a site may refuse ShellMail addresses.
+CREATE TABLE site_mail_outcomes (
+  site TEXT NOT NULL,
+  day TEXT NOT NULL,
+  ended INTEGER NOT NULL DEFAULT 0,
+  no_mail INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (site, day)
+);
+-- When the inbox was counted in site_mail_outcomes (or passed over), so a purge that runs again counts it once.
+ALTER TABLE inboxes ADD COLUMN site_outcome_at TEXT;

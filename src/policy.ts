@@ -6,6 +6,7 @@ import { nowIso } from "./lib/time";
 export type Profile = "sandbox" | "reader" | "full";
 const RANK: Record<Profile, number> = { sandbox: 0, reader: 1, full: 2 };
 
+// 'blocked' (scripts/block-owner.mjs) never authenticates: the queries below accept only the two tiers here.
 export type Tier = "verified" | "unclaimed";
 
 // `unclaimed: true` lets a token whose owner has not been approved by a human (POST /v2/start) use the route.
@@ -25,6 +26,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "POST /v2/owners/verify": { auth: "none" },
   "POST /v2/owners/recover": { auth: "none" },
   "POST /v2/telemetry": { auth: "none" },
+  // A site asking not to get ShellMail inboxes (src/api/optout.ts).
+  "POST /v2/optout": { auth: "none" },
   "POST /v2/start": { auth: "none" },
   "POST /v2/start/poll": { auth: "none" },
   // HTML pages for the human (src/api/go.ts).

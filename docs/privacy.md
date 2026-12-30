@@ -32,6 +32,15 @@ channels) in Workers Analytics Engine, using fixed categories only, never conten
 the same counters into your own Cloudflare account if the `METRICS` binding is present, and nothing if you
 remove it.
 
+## Per-site mail counts
+
+To warn agents about sites that seem to refuse ShellMail addresses, the service counts, per site (registrable
+domain) and UTC day, how many inboxes ended and how many of those got no mail from their site. Only the two
+numbers are kept, never which inbox, owner or address, and rows are deleted after 31 days. They are not
+published; the only thing derived from them is the `warning` on `POST /v2/inboxes` (see [api.md](api.md)).
+
+Site opt-outs (`POST /v2/optout`) keep the site's domain, when it opted out and how (its own file, or by hand).
+
 ## Self-hosted telemetry (opt-in)
 
 A self-hosted ShellMail sends nothing anywhere unless you turn telemetry on. To help the project learn how

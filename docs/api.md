@@ -375,6 +375,25 @@ curl -s -X POST https://api.shellmail.ai/v2/inboxes \
 Create one inbox per signup. `for` is stored as the host you gave; a bare public suffix (`co.uk`,
 `github.io`) is refused with `400 invalid_domain`.
 
+#### Sites that opted out, and sites that may refuse ShellMail
+
+- **Opted out:** a site can ask ShellMail not to create inboxes for it ([`POST /v2/optout`](#post-v2optout), or
+  by email to the abuse contact). `for` on that site or any name under its registrable domain is then refused
+  with `403 site_opted_out`; its `next_step` tells the agent to ask its human to sign up with their own email.
+  Inboxes created for the site before the opt-out keep working until they expire or are deleted.
+- **Warning:** when most recent inboxes for a site ended (expired or were deleted) without any mail at all from
+  that site, the `201` carries an extra `warning` string: the site may be refusing ShellMail addresses, and if
+  no code arrives the agent should ask its human to use their own email. The inbox is created as usual. The
+  warning shows once, across all owners, at least 10 anchored inboxes for the site ended in the last 7 UTC days
+  (today included) and at least 80% of them got no mail from it. Self-hosted servers set these with
+  `SITE_NO_MAIL_MIN_INBOXES`, `SITE_NO_MAIL_PERCENT` and `SITE_NO_MAIL_WINDOW_DAYS` (see `docs/deploy.md`).
+  `any_sender` inboxes neither count nor get the warning.
+
+```json
+{ "inbox_id": "ibx_...", "address": "...", "for_domain": "acme.com", "any_sender": false, "expires_at": "...", "created_at": "...",
+  "warning": "Most recent ShellMail inboxes for acme.com got no mail from it at all: this site may be refusing ShellMail addresses. Try it, but if no code arrives, ask your human to sign up with their own email address or one on their own domain instead." }
+```
+
 #### Per-site and live-inbox caps
 
 - **Per site:** an owner may create at most 2 inboxes for the same site in any rolling 30 days. The site is
@@ -387,7 +406,7 @@ Create one inbox per signup. `for` is stored as the host you gave; a bare public
 - **Live inboxes:** at most 10 live (not deleted, not expired) inboxes per owner, across all its tokens. Past
   it: `429 inbox_cap_reached`. Delete an inbox you no longer need, or wait for one to expire.
 
-When more than one applies, `site_cap_reached` is returned first, then `probation_limit`, then
+`site_opted_out` comes before all of these. When more than one cap applies, `site_cap_reached` is returned first, then `probation_limit`, then
 `inbox_cap_reached`. Self-hosted servers set the numbers with `SITE_INBOX_CAP`, `SITE_INBOX_WINDOW_DAYS` and
 `LIVE_INBOX_CAP` (see `docs/deploy.md`).
 
@@ -405,7 +424,7 @@ others in `RESERVED_LOCAL_PARTS`, `src/lib/addresses.ts`), and an address is nev
 its inbox is deleted.
 
 Errors: `for_required`, `invalid_any_sender`, `invalid_domain`, `invalid_ttl`, `ttl_too_long` (carries `max_ttl`), `invalid_keep`,
-`keep_not_allowed`, `site_cap_reached` (carries `retry_after_s`), `inbox_cap_reached`, `probation_limit`, `rate_limited`, `claim_required`,
+`keep_not_allowed`, `site_opted_out`, `site_cap_reached` (carries `retry_after_s`), `inbox_cap_reached`, `probation_limit`, `rate_limited`, `claim_required`,
 `address_unavailable`.
 
 ### GET /v2/inboxes
@@ -657,15 +676,58 @@ someone else trying to sign in to, or take over, an account your agent created.
 |---|---|
 | `GET /health` | `200 {"ok": true}` |
 | `GET /domains` | The mail domains this server hands out addresses on: `200 {"domains": ["<mail domain>", ...]}`. `DOMAIN` first, then the demo `TRY_DOMAIN` if in use, then `EXTRA_MAIL_DOMAINS`. A small HTML page instead when the `Accept` header prefers `text/html` to `application/json` (a browser); JSON otherwise, including for `*/*` |
-| `GET /abuse` | HTML page for sites: what ShellMail is, that inboxes are receive-only, how to report abuse to `abuse@<contact domain>`, what happens to a report, and the planned (not built) `/.well-known/shellmail-optout` opt-out |
+| `GET /abuse` | HTML page for sites: what ShellMail is, that inboxes are receive-only, how to report abuse to `abuse@<contact domain>`, what happens to a report, and how to opt a site out (below) |
 | `GET /.well-known/security.txt` | [RFC 9116](https://www.rfc-editor.org/rfc/rfc9116) `text/plain`: `Contact` (`mailto:security@<contact domain>` and the repository's GitHub private vulnerability reporting), `Expires` (365 days ahead at request time, at midnight UTC), `Preferred-Languages: en`, `Canonical` (this server's own URL) |
 | `GET /agents.md`, `GET /llms.txt` | The same guide for AI agents, as `text/markdown` and `text/plain`: what ShellMail is, connecting the MCP server, the flow, the rules the server enforces (with this server's caps and code window) and how to read `next_step` |
 | `GET` / `POST /go/...` | The HTML approval pages for humans. Not an API; agents should not call them |
 | `POST /v2/telemetry` | Receives opt-in weekly counts from self-hosted servers (see [Privacy and telemetry](privacy.md)). Only on servers that enable it |
+| `POST /v2/optout` | A site asks ShellMail not to create inboxes for it (below) |
 
 The `<contact domain>` is the server's `CONTACT_DOMAIN`, or its mail `DOMAIN` when that is unset. These five
 pages take no credential, are built from the server's own settings and the URL it is reached on, and may be
 cached for an hour.
+
+### POST /v2/optout
+
+A site opts out of ShellMail. No credential: the proof is a file the site publishes.
+
+1. Publish `https://<site>/.well-known/shellmail-optout`: served over https with status `200`, at most 4 KB,
+   whose **first non-blank line** is exactly `shellmail-optout` (case and surrounding spaces don't matter; a
+   leading byte order mark is fine). Everything after that line is ignored. A page that merely contains the
+   word somewhere (a catch-all page echoing the path) does not count.
+
+   ```text
+   shellmail-optout
+   # anything here is ignored
+   ```
+
+2. Send `{"domain": "<site>"}`. A subdomain or URL is cut to its registrable domain (`https://www.acme.com/x`
+   and `login.acme.com` are `acme.com`), and the file is fetched from that domain.
+
+```bash
+curl -s -X POST https://api.shellmail.ai/v2/optout -H 'Content-Type: application/json' -d '{"domain": "acme.com"}'
+```
+
+`201` when recorded, `200` when the site was already opted out (nothing is fetched then):
+
+```json
+{ "status": "opted_out", "domain": "acme.com", "source": "well_known", "since": "...", "message": "ShellMail no longer creates inboxes for acme.com or its subdomains." }
+```
+
+From then on `POST /v2/inboxes` refuses the site and every name under it with `403 site_opted_out`. Inboxes
+made for it before keep working until they end. The opt-out is not checked again later, so the file may be
+removed. To undo it, email the abuse contact; operators use `scripts/site-optout.mjs`.
+
+How the file is fetched: only `https://<site>/.well-known/shellmail-optout`, on the default port, with no
+cookies or credentials. The site's A and AAAA records must all be public addresses. At most 3 redirects are
+followed, and only to https on the same host or its `www.`. Everything, DNS included, has 5 seconds, and at
+most 4 KB of the body is read.
+
+Errors: `400 invalid_json`; `400 invalid_domain` (an IP address, a single label like `localhost`, a special-use
+name such as `.local`, `.internal` or `.test`, a bare public suffix, a port or credentials, or one of this
+server's own mail domains); `422 optout_not_verified` with `reason` (`unsafe_host`, `unreachable`,
+`http_status`, `redirect_refused`, `too_large`, `wrong_content`) and a `next_step` saying how to publish the
+file; `429 rate_limited` (10 checks an hour per requester, 20 an hour per site whoever asks, 500 an hour in all).
 
 ---
 
@@ -701,6 +763,8 @@ error ever contains email content. Nothing having arrived yet is not an error: t
 | 403 | `wrong_credential` | Owner key on an agent endpoint, or agent token on an owner endpoint | Use the other credential; an agent asks its human |
 | 403 | `claim_required` | Unapproved token on an endpoint that needs approval. Extra: `verify_url` while the session is pending | Ask your human to open `verify_url` and approve. The same token then works; no new token is issued |
 | 403 | `not_in_profile` | Endpoint outside this token's profile. Extra: `required_profile` | Ask the owner for a token with that profile |
+| 403 | `site_opted_out` | `POST /v2/inboxes` for a site that opted out of ShellMail (its registrable domain) | Do not use ShellMail for it; ask your human to sign up with their own email |
+| 422 | `optout_not_verified` | `POST /v2/optout`: the site's well-known file did not pass. Extra: `reason` | Publish the file as described, then send the request again |
 | 403 | `keep_not_allowed` | `keep: true` but the owner disallows it | Create a normal inbox, or ask the owner |
 | 403 | `probation_limit` | Agent added to an existing account under 24 hours ago, unconfirmed, already holds 3 inboxes | Delete an inbox, or ask your human to confirm you from the notice email |
 | 403 | `forbidden` | Endpoint not available (deny by default) | Check this reference |

@@ -109,7 +109,10 @@ agent calls it again.
 Errors come back exactly as the API sends them, `{error, message, next_step}`, so the agent always gets a
 next step. The client never rewrites them. For example, an owner may create only 2 inboxes per site in 30
 days (`site_cap_reached`, with `retry_after_s`) and hold 10 at once (`inbox_cap_reached`): the `next_step`
-tells the agent to reuse its inbox for that site, or to delete one it no longer needs.
+tells the agent to reuse its inbox for that site, or to delete one it no longer needs. A site that asked not
+to get ShellMail addresses answers `site_opted_out`, whose `next_step` tells the agent to ask you to sign up
+with your own email. A `create_inbox` result may carry a `warning` when a site's recent inboxes mostly got no
+mail from it: the site may be refusing ShellMail addresses, so if no code comes, use your own email.
 
 Each code or link is handed over once, and only if it arrived while the agent was waiting (or within 15
 minutes of creating the inbox or its last wait); otherwise `wait_for_code` answers `arrived_unrequested`
