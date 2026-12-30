@@ -4,7 +4,7 @@
   "description": "ShellMail MCP server: disposable inboxes that give your agent verification codes and links, never email bodies.",
   "private": true,
   "license": "Apache-2.0",
-  "mcpName": "io.github.aaronbatchelder/shellmail",
+  "mcpName": "ai.shellmail/shellmail",
   "keywords": [
     "mcp",
     "mcp-server",

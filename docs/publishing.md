@@ -1,25 +1,17 @@
 # Publishing the MCP server
 
 A checklist for putting `@shellmail/mcp` (in `clients/mcp`) on npm, the official MCP Registry and the
-MCP directories. Nothing here has been done yet. Each step is marked **owner** (needs your accounts,
+MCP directories. Each step is marked **owner** (needs your accounts,
 logins or a decision) or **Claude can do** (a code or docs change, opened as a PR).
 
-## Decide first
+## Decided
 
-1. **owner**: Decide the production API address. The code default is still the placeholder
-   `https://api.shellmail.ai` (`DEFAULT_API_URL` in `clients/mcp/src/config.ts`). Publishing with a
-   placeholder means every `npx -y @shellmail/mcp` install points at it.
-   **Claude can do**: change the default, the README table and the `server.json` variable description once decided.
-2. **owner**: Decide whether the source repository will be public. `package.json` (`repository`,
-   `homepage`, `bugs`), `server.json` (`repository`) and `glama.json` all point at
-   `github.com/aaronbatchelder/shellmail-v2`. While it is private those links 404 for everyone else,
-   and Glama, Cline and the Docker catalog cannot read the code at all.
-3. **owner**: Confirm the registry name. We use `io.github.aaronbatchelder/shellmail` (in
-   `package.json` `mcpName` and `server.json` `name`). The registry grants `io.github.<username>/*`
-   to whoever logs in with that GitHub account, so no setup is needed. The alternative is
-   `ai.shellmail/mcp`, which needs a DNS TXT record on the apex of `shellmail.ai` and
-   `mcp-publisher login dns`. The name cannot be moved later without publishing a new server entry, so
-   pick before the first publish. **Claude can do**: switch both files if you choose the DNS name.
+- Production API: `https://api.shellmail.ai` (`DEFAULT_API_URL` in `clients/mcp/src/config.ts`).
+- The source repository is public, so the `repository`, `homepage` and `bugs` links in `package.json`,
+  `server.json` and `glama.json` work for everyone.
+- Registry name: `ai.shellmail/shellmail` (`mcpName` in `package.json`, `name` in `server.json`). The
+  registry grants the `ai.shellmail/*` namespace to whoever proves control of `shellmail.ai` with a DNS TXT
+  record (steps 10 to 13). The name cannot be moved later without publishing a new server entry.
 
 ## npm
 
@@ -42,12 +34,25 @@ exists at that version and that its `mcpName` equals the `server.json` `name`, s
 
 10. **owner**: Install the publisher: `brew install mcp-publisher` (or the release binary from
     `github.com/modelcontextprotocol/registry/releases`).
-11. **Claude can do**: `cd clients/mcp && mcp-publisher validate`. It needs no login. It passed when
-    `server.json` was added.
-12. **owner**: `mcp-publisher login github` (GitHub device flow, as `aaronbatchelder`).
+11. **Claude can do**: `cd clients/mcp && mcp-publisher validate`. It needs no login.
+12. **owner**: Prove control of `shellmail.ai` once. Make a signing key and keep it out of the repository
+    (a password manager is a good home for it):
+
+    ```sh
+    openssl genpkey -algorithm Ed25519 -out shellmail-registry-key.pem
+    echo "v=MCPv1; k=ed25519; p=$(openssl pkey -in shellmail-registry-key.pem -pubout -outform DER | tail -c 32 | base64)"
+    ```
+
+    Add the printed line as a TXT record on the apex of `shellmail.ai` (name `@`) in Cloudflare DNS. It holds
+    only the public key. Then log in with the private key:
+
+    ```sh
+    mcp-publisher login dns --domain shellmail.ai \
+      --private-key "$(openssl pkey -in shellmail-registry-key.pem -noout -text | grep -A3 "priv:" | tail -n +2 | tr -d ' :\n')"
+    ```
 13. **owner**: `cd clients/mcp && mcp-publisher publish`.
 14. **Claude can do**: Check it is listed:
-    `curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.aaronbatchelder/shellmail"`.
+    `curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=ai.shellmail/shellmail"`.
 15. **Claude can do**: On every release, bump `version` in `package.json`, `src/config.ts` (`VERSION`) and
     both `version` fields in `server.json` together. A test fails if they drift.
 
