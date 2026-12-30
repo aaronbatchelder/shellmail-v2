@@ -4,19 +4,46 @@
   "description": "ShellMail MCP server: disposable inboxes that give your agent verification codes and links, never email bodies.",
   "private": true,
   "license": "Apache-2.0",
+  "mcpName": "io.github.aaronbatchelder/shellmail",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "email",
+    "disposable-email",
+    "inbox",
+    "ai-agents",
+    "agents",
+    "verification-code",
+    "otp",
+    "magic-link",
+    "signup",
+    "prompt-injection"
+  ],
+  "homepage": "https://github.com/aaronbatchelder/shellmail-v2/tree/main/clients/mcp#readme",
+  "bugs": {
+    "url": "https://github.com/aaronbatchelder/shellmail-v2/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aaronbatchelder/shellmail-v2",
+    "directory": "clients/mcp"
+  },
   "type": "module",
   "bin": {
     "shellmail-mcp": "dist/index.js"
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
   },
   "engines": {
     "node": ">=20"
