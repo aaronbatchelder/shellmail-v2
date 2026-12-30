@@ -3,10 +3,18 @@
 Disposable email inboxes for your agent, over MCP. The agent gets verification codes and links from
 verified senders. It never gets an email body, and it cannot send email.
 
-This is a local stdio server (`@shellmail/mcp`). It is not published to npm yet, so for now you build it
-from this repository.
+This is a local stdio server (`@shellmail/mcp`). It needs Node.js 20 or later. It works with no settings: the
+first tool call walks you through approval (see [First run](#first-run-no-signup)).
 
 ## Install
+
+**Once the package is published to npm**, you will not need to build anything. The server runs with:
+
+```sh
+npx -y @shellmail/mcp
+```
+
+**Until then**, build it from this repository:
 
 ```sh
 cd clients/mcp
@@ -19,13 +27,34 @@ The server is then `node <repo>/clients/mcp/dist/index.js`. In the snippets belo
 
 ### Claude Code
 
+Once published:
+
+```sh
+claude mcp add shellmail --scope user -- npx -y @shellmail/mcp
+```
+
+From source:
+
 ```sh
 claude mcp add shellmail --scope user -- node /path/to/shellmail-v2/clients/mcp/dist/index.js
 ```
 
 ### Claude Desktop
 
-In `claude_desktop_config.json` (Settings, Developer, Edit Config):
+In `claude_desktop_config.json` (Settings, Developer, Edit Config). Once published:
+
+```json
+{
+  "mcpServers": {
+    "shellmail": {
+      "command": "npx",
+      "args": ["-y", "@shellmail/mcp"]
+    }
+  }
+}
+```
+
+From source:
 
 ```json
 {
@@ -40,7 +69,20 @@ In `claude_desktop_config.json` (Settings, Developer, Edit Config):
 
 ### Cursor
 
-In `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project):
+In `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project). Once published:
+
+```json
+{
+  "mcpServers": {
+    "shellmail": {
+      "command": "npx",
+      "args": ["-y", "@shellmail/mcp"]
+    }
+  }
+}
+```
+
+From source:
 
 ```json
 {
@@ -54,8 +96,9 @@ In `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project):
 ```
 
 To point at your own server or use a token you already have, add an `env` block to any of these,
-for example `"env": { "SHELLMAIL_API_URL": "https://mail.example.com" }`. With Claude Code, use
-`claude mcp add shellmail -e SHELLMAIL_API_URL=https://mail.example.com -- node ...`.
+for example `"env": { "SHELLMAIL_API_URL": "https://mail.example.com" }`. With Claude Code, put
+`-e SHELLMAIL_API_URL=https://mail.example.com` before the `--`, for example
+`claude mcp add shellmail -e SHELLMAIL_API_URL=https://mail.example.com -- npx -y @shellmail/mcp`.
 
 ## Settings
 
@@ -134,9 +177,18 @@ your machine is sent: no name, email, hostname or path.
 ## Development
 
 ```sh
-npm test          # Vitest, against a mocked fetch
+npm test          # Vitest, against a mocked fetch (also builds dist/ for the stdio start-up test)
 npm run typecheck
 npm run build
 ```
+
+## Publishing
+
+The package is not on npm yet. `package.json` keeps `"private": true` so it cannot be published by
+accident; removing that line is the owner's step, done only when publishing. `npm publish` runs
+`prepublishOnly` (typecheck, build, test) first, and the tarball holds only `dist/`, this README,
+`LICENSE` and `package.json`. `server.json` (the MCP Registry entry) and `mcpName` in `package.json`
+must keep the same name and version. The default `SHELLMAIL_API_URL` is still a placeholder until the
+hosted address is decided. The full checklist is in [docs/publishing.md](https://github.com/aaronbatchelder/shellmail-v2/blob/main/docs/publishing.md).
 
 Licensed under Apache 2.0.

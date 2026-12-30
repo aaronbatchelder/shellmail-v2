@@ -47,11 +47,15 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
       title: "Create a disposable inbox",
       description:
         "Create a fresh email address for one signup or verification. Use this when a website or app asks for an email " +
-        "address and will send a code or link. Set `for` to that site's domain (like github.com): then only verified mail " +
-        "from that site counts, which blocks lookalike phishing. Give the site the returned address, then call wait_for_code. " +
+        "address and will send a code or link. Always set `for` to that site's domain (like github.com) when you know it: " +
+        "then only verified mail from that site counts, which blocks lookalike phishing. Give the site the returned " +
+        "address, then call wait_for_code. " +
         `${SAFETY} On a new install the first call instead returns an approval link for your human: follow its next_step.`,
       inputSchema: {
-        for: z.string().max(253).optional().describe("The site you are signing up for, as a domain or URL (like github.com). Strongly recommended."),
+        for: z.string().max(253).optional().describe(
+            "The site you are signing up for, as a domain or URL (like github.com). Strongly recommended: without it, a code " +
+              "from any verified sender is accepted, so set it whenever you know the site.",
+          ),
         ttl: z.string().regex(/^\d{1,4}[mhd]$/).optional().describe("How long the inbox lives, like 30m, 2h or 7d. Default: your owner's setting."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -178,7 +182,7 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
     {
       title: "Send a demo code to the demo inbox",
       description:
-        "Only if your first-run result included a demo_inbox: puts a test code from ShellMail into it, once per setup, so " +
+        "Use this only if your first-run result included a demo_inbox: puts a test code from ShellMail into it, once per setup, so " +
         "you can try wait_for_code before your human approves. Many servers offer no demo inbox; then this says so and " +
         "you simply wait for approval. Never use a demo inbox to sign up for a site.",
       inputSchema: {},
