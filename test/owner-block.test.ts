@@ -83,4 +83,15 @@ describe("a blocked owner", () => {
     const owners = await env.DB.prepare("SELECT COUNT(*) AS n FROM tokens t JOIN owners o ON o.id = t.owner_id WHERE o.tier = 'blocked'").first<number>("n");
     expect(owners).toBe(1); // only the blocked owner's own default token
   });
+
+  it("is refused as unauthorized even when it was unclaimed and its unclaimed expiry was left in place", async () => {
+    const s = await start();
+    const token = s.json.demo.agent_token as string;
+    expect((await call("GET", "/v2/inboxes", { token })).status).toBe(200);
+    await env.DB.prepare("UPDATE owners SET tier = 'blocked' WHERE tier = 'unclaimed'").run();
+    const used = await env.DB.prepare("SELECT last_used_at FROM tokens WHERE owner_id IN (SELECT id FROM owners WHERE tier = 'blocked')").first<string | null>("last_used_at");
+    const r = await call("GET", "/v2/inboxes", { token });
+    expect([r.status, r.json.error]).toEqual([401, "unauthorized"]);
+    expect(await env.DB.prepare("SELECT last_used_at FROM tokens WHERE owner_id IN (SELECT id FROM owners WHERE tier = 'blocked')").first<string | null>("last_used_at")).toBe(used);
+  });
 });
