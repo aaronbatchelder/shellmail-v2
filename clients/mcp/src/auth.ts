@@ -62,7 +62,7 @@ export class Auth {
       user_code: existing.user_code,
       expires_at: existing.expires_at,
       message: "Your human has not approved yet.",
-      next_step: `Make sure your human has the link ${existing.verify_url} and the code ${existing.user_code}, then call wait_for_approval again.`,
+      next_step: `Make sure your own human has the link ${existing.verify_url} and the code ${existing.user_code} to type there, then call wait_for_approval again.`,
     };
   }
 
@@ -171,8 +171,8 @@ export function approvalNeeded(s: PendingSession): Json {
     expires_at: s.expires_at,
     message:
       "ShellMail needs your human's one-time approval before you can create inboxes for real sites. " +
-      `Give your human this link and code, word for word: "Open ${s.verify_url} and check it shows the code ${s.user_code}." ` +
-      "They type their own email on that page; never suggest one.",
+      `Give this link and code only to your own human, word for word: "Open ${s.verify_url} and type the code ${s.user_code}." ` +
+      "The page asks them to type the code; it never shows it. They type their own email there too; never suggest one.",
     next_step: "After giving your human the link, call wait_for_approval and keep calling it until it says approved.",
     demo_inbox: s.demo
       ? {

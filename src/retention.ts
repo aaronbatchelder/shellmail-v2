@@ -10,6 +10,7 @@ import { funnel } from "./api/start";
 import { APPROVED_SESSION_KEEP_MS } from "./start";
 import { report, type RetentionStep } from "./sentry";
 import { readSettings } from "./settings";
+import { DELETE_OLD_OUTCOMES, outcomeCutoff } from "./site-signal";
 
 // The longest rate limit window is a day, so rows must live at least that long.
 const RATE_EVENT_MAX_AGE = 25 * HOUR;
@@ -303,7 +304,7 @@ async function detachOwners(env: Env, summary: RetentionSummary): Promise<void> 
     db
       .prepare(
         `UPDATE inboxes SET owner_id = '${DETACHED_OWNER}', for_domain = NULL, site_key = NULL, created_by_token = NULL, assigned_token = NULL, ` +
-          `created_at = ${toDay("created_at")}, expires_at = ${toDay("expires_at")}, deleted_at = ${toDay("deleted_at")}, last_wait_at = NULL ` +
+          `created_at = ${toDay("created_at")}, expires_at = ${toDay("expires_at")}, deleted_at = ${toDay("deleted_at")}, last_wait_at = NULL, site_outcome_at = NULL ` +
           `WHERE id IN (SELECT value FROM json_each(?1)) AND ${LINK_DUE(2)}`,
       )
       .bind(ids, before),
@@ -346,6 +347,9 @@ export async function runRetention(env: Env, { budgetMs = BUDGET_MS, auditQuerie
   // wait_for_code retry keys live 10 seconds; an hour leaves room for clock skew.
   await step("code_retries", async () => {
     await env.DB.prepare("DELETE FROM code_retries WHERE created_at < ?").bind(new Date(Date.now() - HOUR).toISOString()).run();
+  });
+  await step("site_outcomes", async () => {
+    await env.DB.prepare(DELETE_OLD_OUTCOMES).bind(outcomeCutoff()).run();
   });
   // Audit goes before the purges, which can use up the query allowance, but gets only a quarter of the time.
   await step("audit", () => pruneAudit(env.DB, auditQueries, start + budgetMs / 4, summary));

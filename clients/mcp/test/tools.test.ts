@@ -57,6 +57,28 @@ describe("each tool", () => {
     expect(r.json.next_step).toBe("Do the site_cap_reached thing.");
   });
 
+  it("create_inbox: passes site_opted_out through, so the agent sees the next_step to ask its human", async () => {
+    const body = {
+      error: "site_opted_out",
+      message: "acme.com has asked not to receive ShellMail addresses, so ShellMail does not create inboxes for it.",
+      next_step: "Do not use ShellMail for this site. Ask your human to sign up with their own email address instead.",
+    };
+    await withToken({ "POST /v2/inboxes": { status: 403, body } });
+    const r = await h!.call("create_inbox", { for: "acme.com" });
+    expect(r).toMatchObject({ isError: true, json: body });
+    const { tools } = await h!.client.listTools();
+    expect(tools.find((t) => t.name === "create_inbox")!.description).toContain("site_opted_out");
+  });
+
+  it("create_inbox: keeps a success's warning, and the tool description says to read it", async () => {
+    const inbox = { inbox_id: IBX, address: "abc@shellmail.test", for_domain: "acme.com", warning: "acme.com may be refusing ShellMail addresses." };
+    await withToken({ "POST /v2/inboxes": { status: 201, body: inbox } });
+    const r = await h!.call("create_inbox", { for: "acme.com" });
+    expect(r).toMatchObject({ isError: false, json: inbox });
+    const { tools } = await h!.client.listTools();
+    expect(tools.find((t) => t.name === "create_inbox")!.description).toMatch(/`warning`/);
+  });
+
   it("create_inbox: passes inbox_cap_reached through with its next step", async () => {
     await withToken({ "POST /v2/inboxes": { status: 429, body: err("inbox_cap_reached") } });
     expect(await h!.call("create_inbox", { for: "github.com" })).toMatchObject({ isError: true, json: err("inbox_cap_reached") });
@@ -289,14 +311,14 @@ describe("each tool", () => {
   });
 
   it("wait_for_approval: an env token still waiting for approval is reported as such", async () => {
-    const me = { status: "waiting_for_approval", claimed: false, verify_url: "https://api.test/go/WXYZ-BCDF", next_step: "Ask your human to open it." };
+    const me = { status: "waiting_for_approval", claimed: false, verify_url: "https://api.test/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e", next_step: "Ask your human to open it." };
     await withToken({ "GET /v2/me": { status: 200, body: me } });
     expect(await h!.call("wait_for_approval")).toMatchObject({ isError: false, json: me });
   });
 
   it("wait_for_approval: passes poll errors through", async () => {
     const api = fakeApi({
-      "POST /v2/start": { status: 201, body: { session_secret: "sms_x", user_code: "WXYZ-BCDF", verify_url: "https://api.test/go/WXYZ-BCDF", expires_at: "e", demo: null } },
+      "POST /v2/start": { status: 201, body: { session_secret: "sms_x", user_code: "WXYZ-BCDF", verify_url: "https://api.test/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e", expires_at: "e", demo: null } },
       "POST /v2/start/poll": { status: 429, body: err("rate_limited") },
     });
     h = await connect(api.fetch);

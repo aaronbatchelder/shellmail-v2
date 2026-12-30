@@ -6,6 +6,7 @@ import { nowIso } from "./lib/time";
 export type Profile = "sandbox" | "reader" | "full";
 const RANK: Record<Profile, number> = { sandbox: 0, reader: 1, full: 2 };
 
+// 'blocked' (scripts/block-owner.mjs) never authenticates: the queries below accept only the two tiers here.
 export type Tier = "verified" | "unclaimed";
 
 // `unclaimed: true` lets a token whose owner has not been approved by a human (POST /v2/start) use the route.
@@ -15,15 +16,23 @@ export type RouteRule = { auth: "none" } | { auth: "owner" } | { auth: "agent"; 
 // Deny by default: a route can only be registered if it has a rule here (see src/api/app.ts).
 export const ROUTES: Record<string, RouteRule> = {
   "GET /health": { auth: "none" },
+  // Public trust pages and agent guides (src/api/trust.ts).
+  "GET /abuse": { auth: "none" },
+  "GET /.well-known/security.txt": { auth: "none" },
+  "GET /domains": { auth: "none" },
+  "GET /agents.md": { auth: "none" },
+  "GET /llms.txt": { auth: "none" },
   "POST /v2/owners": { auth: "none" },
   "POST /v2/owners/verify": { auth: "none" },
   "POST /v2/owners/recover": { auth: "none" },
   "POST /v2/telemetry": { auth: "none" },
+  // A site asking not to get ShellMail inboxes (src/api/optout.ts).
+  "POST /v2/optout": { auth: "none" },
   "POST /v2/start": { auth: "none" },
   "POST /v2/start/poll": { auth: "none" },
   // HTML pages for the human (src/api/go.ts).
-  "GET /go/:code": { auth: "none" },
-  "POST /go/:code": { auth: "none" },
+  "GET /go/:token": { auth: "none" },
+  "POST /go/:token": { auth: "none" },
   "GET /go/link/:token": { auth: "none" },
   "POST /go/link/:token": { auth: "none" },
   "GET /go/notice/:token": { auth: "none" },
@@ -65,10 +74,11 @@ export async function authenticate(db: D1Database, header: string | undefined): 
   }
   if (secret.startsWith("sma_")) {
     const row = await db
-      // An unclaimed owner's token ends at its expiry, whether or not retention has purged it yet.
+      // An unclaimed owner's token ends at its expiry, whether or not retention has purged it yet. The expiry counts
+      // only for an unclaimed owner: one blocked by hand that kept its expiry is refused all the same.
       .prepare(
         "SELECT t.id, t.owner_id, t.profile, o.tier FROM tokens t JOIN owners o ON o.id = t.owner_id WHERE t.token_hash = ?1 AND t.revoked_at IS NULL " +
-          "AND (o.tier = 'verified' OR o.unclaimed_expires_at > ?2)",
+          "AND (o.tier = 'verified' OR (o.tier = 'unclaimed' AND o.unclaimed_expires_at > ?2))",
       )
       .bind(hash, nowIso())
       .first<{ id: string; owner_id: string; profile: Profile; tier: Tier }>();
@@ -88,7 +98,7 @@ export const claimRequired = (verifyUrl?: string) =>
     "claim_required",
     "This agent has not been approved by its human yet, so only the demo inbox works.",
     // The token itself is what gets approved (src/api/go.ts): it is never replaced.
-    `Ask your human to open ${verifyUrl ?? "the verify_url your session start returned"} and approve this agent. After that this same token works here; no new token is issued.`,
+    `Give your human, and no one else, ${verifyUrl ?? "the verify_url your session start returned"} and your user_code: the page asks them to type the code to approve this agent. After that this same token works here; no new token is issued.`,
     verifyUrl ? { verify_url: verifyUrl } : {},
   );
 

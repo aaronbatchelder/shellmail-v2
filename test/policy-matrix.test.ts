@@ -50,16 +50,23 @@ const agentRoute = (own: Outcome, other: Outcome, unclaimed: Outcome = CLAIM): R
 
 const MATRIX: Record<string, Row> = {
   "GET /health": open(OK),
+  "GET /abuse": open(OK),
+  "GET /.well-known/security.txt": open(OK),
+  "GET /domains": open(OK),
+  "GET /agents.md": open(OK),
+  "GET /llms.txt": open(OK),
   "POST /v2/owners": open([202]),
   "POST /v2/owners/verify": open([400, "invalid_code"]),
   "POST /v2/owners/recover": open([202]),
   // Off unless TELEMETRY_RECEIVER is on (only the hosted service receives); test/telemetry-route.test.ts covers it on.
   "POST /v2/telemetry": open([404, "not_found"]),
+  // Public; a domain that can't be opted out is refused before anything is fetched (test/site-optout.test.ts).
+  "POST /v2/optout": open([400, "invalid_domain"]),
   "POST /v2/start": open(CREATED),
   "POST /v2/start/poll": open([410, "session_expired"]),
   // HTML pages; with no real code in the path they are a 404 page.
-  "GET /go/:code": open([404]),
-  "POST /go/:code": open([404]),
+  "GET /go/:token": open([404]),
+  "POST /go/:token": open([404]),
   "GET /go/link/:token": open([404]),
   "POST /go/link/:token": open([404]),
   "GET /go/notice/:token": open([404]),
@@ -88,6 +95,7 @@ const BODIES: Record<string, unknown> = {
   "POST /v2/owners/verify": { email: "new@example.com", code: "000000" },
   "POST /v2/owners/recover": { email: "new@example.com" },
   "POST /v2/telemetry": { schema: 1, version: "2.0.0", inbox_count_bucket: 1, profile_counts_bucketed: { sandbox: 1, reader: 0, full: 0 } },
+  "POST /v2/optout": { domain: "localhost" },
   "POST /v2/start/poll": { session_secret: `sms_${"a".repeat(32)}` },
   "POST /v2/tokens": {},
   "PUT /v2/settings": { default_ttl: "30m" },

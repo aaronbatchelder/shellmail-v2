@@ -8,15 +8,23 @@ import { decideLink, decideNotice, sendLink, showLink, showNotice, showStart } f
 import { pollSession, sendDemo, startSession } from "./start";
 import { receiveTelemetry } from "./telemetry";
 import { whoAmI } from "./me";
+import { requestOptout } from "./optout";
+import { agentsMd, listDomains, llmsTxt, securityTxt, showAbuse } from "./trust";
 
 export const app = createApp();
 
 register(app, "GET /health", (c) => c.json({ ok: true }));
+register(app, "GET /abuse", showAbuse);
+register(app, "GET /.well-known/security.txt", securityTxt);
+register(app, "GET /domains", listDomains);
+register(app, "GET /agents.md", agentsMd);
+register(app, "GET /llms.txt", llmsTxt);
 register(app, "POST /v2/telemetry", receiveTelemetry);
+register(app, "POST /v2/optout", requestOptout);
 register(app, "POST /v2/start", startSession);
 register(app, "POST /v2/start/poll", pollSession);
-register(app, "GET /go/:code", showStart);
-register(app, "POST /go/:code", sendLink);
+register(app, "GET /go/:token", showStart);
+register(app, "POST /go/:token", sendLink);
 register(app, "GET /go/link/:token", showLink);
 register(app, "POST /go/link/:token", decideLink);
 register(app, "GET /go/notice/:token", showNotice);

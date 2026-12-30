@@ -35,8 +35,11 @@ export const EVENTS = {
   owner_code_email: { purpose: ["signup", "recover", "link", "notice"], result: ["sent", "failed", "misconfigured"] },
   inbox_created: { anchored: BOOL, keep: BOOL, synthetic: BOOL, client: CLIENTS },
   first_inbox: { client: CLIENTS },
-  // create_inbox refused by a per-owner cap: the owner's inboxes for one site in the window, or its live inboxes.
-  inbox_refused: { reason: ["site_cap", "live_cap"], anchored: BOOL, synthetic: BOOL, client: CLIENTS },
+  // create_inbox refused by a per-owner cap (the owner's inboxes for one site in the window, or its live inboxes),
+  // or because the site opted out of ShellMail (src/optout.ts). Never which site.
+  inbox_refused: { reason: ["site_cap", "live_cap", "site_opted_out"], anchored: BOOL, synthetic: BOOL, client: CLIENTS },
+  // POST /v2/optout: an opt-out recorded, already there, a well-known file that did not pass, or an unusable domain.
+  site_optout: { result: ["recorded", "already", "not_verified", "invalid"] },
   email_received: {
     outcome: ["stored", "deferred", "store_failed", "rejected_unknown_address", "rejected_too_large", "rejected_inbox_full", "rejected_sender"],
     verified: BOOL,

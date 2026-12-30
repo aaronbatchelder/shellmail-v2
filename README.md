@@ -42,8 +42,8 @@ sequenceDiagram
 
     A->>S: Start a session
     S-->>A: Approval link
-    A->>Y: "Please approve me: …/go/WXYZ-BCDF"
-    Y->>S: Click, sign in by email, press Approve
+    A->>Y: "Please approve me: open …/go/… and type WXYZ-BCDF"
+    Y->>S: Open the link, type the code, sign in by email, press Approve
     A->>S: Create an inbox for github.com
     S-->>A: A fresh address, q2x7k3m5ab@…
     A->>W: Sign up with that address

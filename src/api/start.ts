@@ -29,6 +29,8 @@ import {
   ownerSender,
   placeholderEmail,
   tryDomain,
+  verifyTokenFor,
+  verifyUrlFor,
 } from "../start";
 import { writeDemoMessage } from "../inbound/handler";
 import { agentOf } from "./inboxes";
@@ -74,8 +76,9 @@ async function startRate(db: D1Database, key: string, limit: number, windowMs: n
   );
 }
 
-const origin = (c: Context<AppEnv>) => new URL(c.req.url).origin;
-export const verifyUrl = (c: Context<AppEnv>, userCode: string) => `${origin(c)}/go/${formatUserCode(userCode)}`;
+// The approval page for a session: /go/<token>, the token derived from the session id (src/start.ts verifyTokenFor).
+export const verifyUrl = async (c: Context<AppEnv>, sessionId: string) =>
+  verifyUrlFor(new URL(c.req.url).origin, await verifyTokenFor(rateKeySecret(c.env), sessionId));
 
 // The two-letter country Cloudflare saw the request from, for the approval page. Nothing finer is kept.
 function countryOf(c: Context<AppEnv>): string | null {
@@ -116,7 +119,13 @@ export async function startSession(c: Context<AppEnv>) {
   const expiresAt = isoIn(SESSION_TTL_MS);
   const demoExpiresAt = isoIn(DEMO_INBOX_TTL_MS);
   const db = c.env.DB;
-  const [secretHash, tokenHash, unusableKeyHash] = await Promise.all([sha256Hex(secret), sha256Hex(token), sha256Hex(newSecret("smo"))]);
+  const url = await verifyUrl(c, sessionId);
+  const [secretHash, tokenHash, unusableKeyHash, verifyHash] = await Promise.all([
+    sha256Hex(secret),
+    sha256Hex(token),
+    sha256Hex(newSecret("smo")),
+    sha256Hex(new URL(url).pathname.slice("/go/".length)),
+  ]);
 
   const demoSite = domainOf(demoSender(c.env));
   let userCode = "";
@@ -133,10 +142,10 @@ export async function startSession(c: Context<AppEnv>) {
       db.prepare("INSERT INTO tokens (id, owner_id, token_hash, profile, label, created_at) VALUES (?, ?, ?, 'sandbox', 'first run', ?)").bind(tokenId, ownerId, tokenHash, now),
       db
         .prepare(
-          "INSERT INTO start_sessions (id, secret_hash, user_code, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at) " +
-            "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO start_sessions (id, secret_hash, user_code, verify_hash, email, status, owner_id, token_id, client, country, ip_bucket, created_at, expires_at) " +
+            "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(sessionId, secretHash, userCode, null, ownerId, tokenId, client, countryOf(c), narrow, now, expiresAt),
+        .bind(sessionId, secretHash, userCode, verifyHash, null, ownerId, tokenId, client, countryOf(c), narrow, now, expiresAt),
     ];
     if (demo) {
       // Anchored on the demo sender's domain, so wait_for_code checks the sender too.
@@ -157,7 +166,6 @@ export async function startSession(c: Context<AppEnv>) {
 
   funnel(c.env, "start_created", client);
   if (demo) funnel(c.env, "demo_issued", client);
-  const url = verifyUrl(c, userCode);
   return c.json(
     {
       session_secret: secret,
@@ -167,7 +175,7 @@ export async function startSession(c: Context<AppEnv>) {
       poll_interval_s: POLL_INTERVAL_S,
       demo: demo ? { agent_token: token, inbox_id: inboxId, address, expires_at: demoExpiresAt } : null,
       message:
-        "Ask your human to open verify_url and approve, and show them user_code: the page asks them to check it. " +
+        "Give verify_url and user_code only to your own human: the page asks them to type user_code. " +
         "Then wait for approval by polling with session_secret (POST /v2/start/poll); it returns approved_by (masked): tell your human which account you joined. " +
         (demo
           ? "Until then, only the demo inbox works: send yourself a demo code (POST /v2/demo/send), then call wait_for_code on it. " +
@@ -182,7 +190,6 @@ interface SessionRow {
   id: string;
   status: string;
   expires_at: string;
-  user_code: string;
   client: string | null;
   email: string | null;
   approved_at?: string | null;
@@ -215,7 +222,7 @@ export async function pollSession(c: Context<AppEnv>) {
     throw new ApiError(400, "invalid_session_secret", "`session_secret` must be the value POST /v2/start returned.", "Send the session_secret your session start returned, as {\"session_secret\": \"sms_...\"}.");
   }
   const waitS = clampWait(typeof body.wait === "number" || typeof body.wait === "string" ? String(body.wait) : undefined, 0);
-  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, user_code, client, email, approved_at, " +
+  const lookup = c.env.DB.prepare("SELECT id, status, expires_at, client, email, approved_at, " +
       "(SELECT revoked_at IS NOT NULL FROM tokens WHERE tokens.id = start_sessions.token_id) AS token_revoked " +
       "FROM start_sessions WHERE secret_hash = ?").bind(await sha256Hex(secret));
   let s = await lookup.first<SessionRow>();
@@ -250,7 +257,7 @@ export async function pollSession(c: Context<AppEnv>) {
     }
     const now = clock.now();
     if (now >= deadline) {
-      return c.json({ status: "pending", expires_at: s.expires_at, verify_url: verifyUrl(c, s.user_code), poll_interval_s: POLL_INTERVAL_S });
+      return c.json({ status: "pending", expires_at: s.expires_at, verify_url: await verifyUrl(c, s.id), poll_interval_s: POLL_INTERVAL_S });
     }
     await clock.sleep(Math.min(POLL_INTERVAL_S * 1000, deadline - now));
     s = (await lookup.first<SessionRow>()) ?? { ...s, status: "expired" };

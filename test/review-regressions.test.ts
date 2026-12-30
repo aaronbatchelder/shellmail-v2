@@ -17,16 +17,16 @@ describe("I-1: approval can't be redirected to another account unseen", () => {
     expect(s.message).toContain("user_code");
     expect(s.message).toContain("approved_by");
     const go = goPath(s.verify_url);
-    expect((await page("POST", go, { email: "victim@example.com" }, { ip: "203.0.113.5" })).status).toBe(200);
+    expect((await page("POST", go, { confirm_code: s.user_code, email: "victim@example.com" }, { ip: "203.0.113.5" })).status).toBe(200);
     const victimLink = linkPath("victim@example.com");
-    const attacker = await page("POST", go, { email: "attacker@evil.com" }, { ip: "198.51.100.9" });
+    const attacker = await page("POST", go, { confirm_code: s.user_code, email: "attacker@evil.com" }, { ip: "198.51.100.9" });
     expect(attacker.status).toBe(409);
     expect(attacker.text).toContain("already sent");
     expect(memoryOutbox.map((m) => m.to)).toEqual(["victim@example.com"]);
     expect((await page("GET", victimLink)).status).toBe(200);
     // The same email may ask again (a lost mail).
-    expect((await page("POST", go, { email: "victim@example.com" }, { ip: "203.0.113.5" })).status).toBe(200);
-    expect((await approve(linkPath("victim@example.com"))).status).toBe(200);
+    expect((await page("POST", go, { confirm_code: s.user_code, email: "victim@example.com" }, { ip: "203.0.113.5" })).status).toBe(200);
+    expect((await approve(linkPath("victim@example.com"), {}, { confirm_code: s.user_code })).status).toBe(200);
     const p = await poll(s.session_secret);
     expect(p.json).toMatchObject({ status: "approved", approved_by: "v•••@example.com" });
     expect(p.json.message).toContain("v•••@example.com");
@@ -60,13 +60,13 @@ describe("I-2: the agent can't approve itself", () => {
     expect(form.text).toContain('value=""');
     expect(await env.DB.prepare("SELECT email FROM start_sessions").first<string | null>("email")).toBeNull();
     // Suppose the human typed the agent's mailbox anyway.
-    expect((await page("POST", go, { email: "bot-mailbox@agentmail.to", "cf-turnstile-response": "t" }, { env: TURNSTILE_ON })).status).toBe(200);
+    expect((await page("POST", go, { confirm_code: s.user_code, email: "bot-mailbox@agentmail.to", "cf-turnstile-response": "t" }, { env: TURNSTILE_ON })).status).toBe(200);
     // The agent reads that mailbox and posts approve with curl: no cookie, and it can't pass Turnstile.
     verify.mockResolvedValue(false);
     const link = linkPath("bot-mailbox@agentmail.to");
     const shown = await page("GET", link, {}, { env: TURNSTILE_ON });
     expect(shown.text).toContain('data-action="go-approve"');
-    const r = await page("POST", link, { action: "approve" }, { env: TURNSTILE_ON });
+    const r = await page("POST", link, { action: "approve", confirm_code: s.user_code }, { env: TURNSTILE_ON });
     expect(r.status).toBe(403);
     expect(r.text).not.toMatch(/smo_/);
     expect((await poll(s.session_secret)).json.status).toBe("pending");
@@ -76,7 +76,7 @@ describe("I-2: the agent can't approve itself", () => {
     const { turnstile } = await import("../src/turnstile");
     const verify = vi.spyOn(turnstile, "verify").mockResolvedValue(true);
     const s = (await start()).json;
-    const sent = await page("POST", goPath(s.verify_url), { email: "h@example.com", "cf-turnstile-response": "t" }, { env: TURNSTILE_ON });
+    const sent = await page("POST", goPath(s.verify_url), { confirm_code: s.user_code, email: "h@example.com", "cf-turnstile-response": "t" }, { env: TURNSTILE_ON });
     const setCookie = sent.headers.get("Set-Cookie")!;
     expect(setCookie).toMatch(/^__Host-shellmail_go=[a-z2-7]{32};/);
     for (const attr of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) expect(setCookie).toContain(attr);
@@ -84,7 +84,7 @@ describe("I-2: the agent can't approve itself", () => {
     verify.mockClear();
     const link = linkPath("h@example.com");
     expect((await page("GET", link, {}, { env: TURNSTILE_ON, headers: { Cookie: cookie } })).text).not.toContain("cf-turnstile");
-    const r = await page("POST", link, { action: "approve" }, { env: TURNSTILE_ON, headers: { Cookie: cookie } });
+    const r = await page("POST", link, { action: "approve", confirm_code: s.user_code }, { env: TURNSTILE_ON, headers: { Cookie: cookie } });
     expect(r.status).toBe(200);
     expect(verify).not.toHaveBeenCalled();
     // The session stores only a hash of the cookie.
@@ -95,12 +95,12 @@ describe("I-2: the agent can't approve itself", () => {
     const { turnstile } = await import("../src/turnstile");
     const verify = vi.spyOn(turnstile, "verify").mockResolvedValue(true);
     const s = (await start()).json;
-    await page("POST", goPath(s.verify_url), { email: "h@example.com", "cf-turnstile-response": "t" }, { env: TURNSTILE_ON });
+    await page("POST", goPath(s.verify_url), { confirm_code: s.user_code, email: "h@example.com", "cf-turnstile-response": "t" }, { env: TURNSTILE_ON });
     const link = linkPath("h@example.com");
     const wrong = { Cookie: "__Host-shellmail_go=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
     verify.mockResolvedValueOnce(false);
     expect((await page("POST", link, { action: "deny" }, { env: TURNSTILE_ON, headers: wrong })).status).toBe(403);
-    const r = await page("POST", link, { action: "approve", "cf-turnstile-response": "phone" }, { env: TURNSTILE_ON, headers: wrong });
+    const r = await page("POST", link, { action: "approve", confirm_code: s.user_code, "cf-turnstile-response": "phone" }, { env: TURNSTILE_ON, headers: wrong });
     expect(r.status).toBe(200);
     expect(verify.mock.calls.at(-1)![1]).toBe("phone");
   });
@@ -153,7 +153,7 @@ describe("I-5: consent phishing into an existing account", () => {
     const victim = await signup("victim2@example.com");
     const s = (await start({ client: "mcp/2.0.1" }, { ip: "198.51.100.77" })).json;
     memoryOutbox.length = 0;
-    expect((await page("POST", goPath(s.verify_url), { email: "victim2@example.com" })).status).toBe(200);
+    expect((await page("POST", goPath(s.verify_url), { confirm_code: s.user_code, email: "victim2@example.com" })).status).toBe(200);
     return { victim, s, link: linkPath("victim2@example.com") };
   }
 
@@ -283,9 +283,9 @@ describe("M-2: Turnstile answers must be for this page", () => {
     const verify = vi.spyOn(turnstile, "verify").mockResolvedValue(true);
     const on = { TURNSTILE_SITE_KEY: "site", TURNSTILE_SECRET: "secret" };
     const s = (await start()).json;
-    await page("POST", goPath(s.verify_url), { email: "h@example.com", "cf-turnstile-response": "t" }, { env: on });
+    await page("POST", goPath(s.verify_url), { confirm_code: s.user_code, email: "h@example.com", "cf-turnstile-response": "t" }, { env: on });
     expect(verify.mock.calls[0]![3]).toEqual({ hostname: new URL(s.verify_url).hostname, action: "go-link" });
-    await page("POST", linkPath("h@example.com"), { action: "approve", "cf-turnstile-response": "t" }, { env: on });
+    await page("POST", linkPath("h@example.com"), { action: "approve", confirm_code: s.user_code, "cf-turnstile-response": "t" }, { env: on });
     expect(verify.mock.calls[1]![3]).toMatchObject({ action: "go-approve" });
   });
 });
@@ -304,8 +304,8 @@ describe("M-6: a long-poll writes no rate row", () => {
       expect(await rows()).toBe(0);
       await poll(s.session_secret);
       expect(await rows()).toBe(1);
-      await page("POST", goPath(s.verify_url), { email: "h@example.com" });
-      await approve(linkPath("h@example.com"));
+      await page("POST", goPath(s.verify_url), { confirm_code: s.user_code, email: "h@example.com" });
+      await approve(linkPath("h@example.com"), {}, { confirm_code: s.user_code });
       // Approved: a long-poll returns at once, so it counts.
       await call("POST", "/v2/start/poll", { body: { session_secret: s.session_secret, wait: 10 } });
       expect(await rows()).toBe(2);
@@ -323,19 +323,19 @@ describe("M-7: the link is stored before it is mailed", () => {
       seen = env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes WHERE purpose = 'link'").first<number>("n");
       throw new Error("send failed");
     });
-    expect((await page("POST", goPath(s.verify_url), { email: "typo@example.com" })).status).toBe(500);
+    expect((await page("POST", goPath(s.verify_url), { confirm_code: s.user_code, email: "typo@example.com" })).status).toBe(500);
     expect(await seen).toBe(1);
     // Nothing stays behind: no link, and another address may be used.
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes").first<number>("n")).toBe(0);
     push.mockRestore();
-    expect((await page("POST", goPath(s.verify_url), { email: "right@example.com" })).status).toBe(200);
-    expect((await approve(linkPath("right@example.com"))).status).toBe(200);
+    expect((await page("POST", goPath(s.verify_url), { confirm_code: s.user_code, email: "right@example.com" })).status).toBe(200);
+    expect((await approve(linkPath("right@example.com"), {}, { confirm_code: s.user_code })).status).toBe(200);
   });
 
   it("two racing requests for different emails can't both send", async () => {
     const s = (await start()).json;
     const go = goPath(s.verify_url);
-    const [a, b] = await Promise.all([page("POST", go, { email: "a@example.com" }), page("POST", go, { email: "b@example.com" })]);
+    const [a, b] = await Promise.all([page("POST", go, { confirm_code: s.user_code, email: "a@example.com" }), page("POST", go, { confirm_code: s.user_code, email: "b@example.com" })]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
     expect(memoryOutbox).toHaveLength(1);
   });

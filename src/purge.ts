@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { nowIso } from "./lib/time";
+import { countEndedInbox } from "./site-signal";
 
 // Asks retention to purge this inbox (again). Binds: inbox, now.
 export const QUEUE_PURGE =
@@ -41,7 +42,9 @@ async function purge(env: Env, inboxId: string): Promise<void> {
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
 
+  // Counted for its site (src/site-signal.ts) in the same transaction, before its messages go, and only once.
   await env.DB.batch([
+    ...countEndedInbox(env, inboxId, now),
     env.DB.prepare("DELETE FROM extractions WHERE message_id IN (SELECT id FROM messages WHERE inbox_id = ?)").bind(inboxId),
     env.DB.prepare("DELETE FROM messages WHERE inbox_id = ?").bind(inboxId),
     env.DB.prepare("DELETE FROM code_retries WHERE inbox_id = ?").bind(inboxId),

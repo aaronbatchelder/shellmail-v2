@@ -8,7 +8,7 @@ import { getMailer, type Mailer } from "../mailer";
 import { track } from "../metrics";
 import { newId, newSecret, randomCode6, safeEqual, sha256Hex } from "../lib/crypto";
 import { ApiError } from "../lib/errors";
-import { hostMatches, isValidHost } from "../lib/domains";
+import { SPECIAL_USE_TLDS, hostMatches, isValidHost } from "../lib/domains";
 import { readBody } from "../lib/http";
 import { DAY, HOUR, checkRate, rateFreesAt, takeRate } from "../lib/ratelimit";
 import { emailRateKey, ipBuckets, rateKeySecret } from "../lib/ratekeys";
@@ -24,12 +24,9 @@ type Purpose = "signup" | "recover";
 // The 6-digit codes verify reads. Magic links (purpose 'link', src/api/go.ts) share the table but not this path.
 const CODE_PURPOSES = "purpose IN ('signup', 'recover')";
 
-// Special-use and private TLDs (RFC 2606, 6761, 6762, 7686; ICANN's .internal) and .arpa: no public mailbox.
-const RESERVED_TLDS = ["invalid", "test", "example", "localhost", "local", "onion", "internal", "arpa"];
-
 // Our own inboxes can receive the code mail, so an agent could sign itself up as a new owner with one.
 function reservedEmailDomain(domain: string, env: Env): boolean {
-  if (RESERVED_TLDS.includes(domain.slice(domain.lastIndexOf(".") + 1))) return true;
+  if (SPECIAL_USE_TLDS.includes(domain.slice(domain.lastIndexOf(".") + 1))) return true;
   const extra = (env.RESERVED_EMAIL_DOMAINS ?? "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
   return [env.DOMAIN, env.TRY_DOMAIN?.trim().toLowerCase(), ...extra].some((d) => d && hostMatches(domain, d));
 }
@@ -160,17 +157,20 @@ async function issueCode(c: Context<AppEnv>, email: string, purpose: Purpose, bu
     .run();
 }
 
-async function ownerIdFor(db: D1Database, email: string): Promise<string | null> {
-  const row = await db.prepare("SELECT id FROM owners WHERE email = ?").bind(email).first<{ id: string }>();
-  return row?.id ?? null;
+async function ownerFor(db: D1Database, email: string): Promise<{ id: string; tier: string } | null> {
+  return db.prepare("SELECT id, tier FROM owners WHERE email = ?").bind(email).first<{ id: string; tier: string }>();
 }
+
+// A blocked owner (scripts/block-owner.mjs) is never sent a code and can't verify one: it can't sign in again.
+const isBlocked = (o: { tier: string } | null) => o?.tier === "blocked";
 
 export async function createOwner(c: Context<AppEnv>) {
   const body = await readBody(c);
   const email = normEmail(body.email, c.env);
   await rateLimitCodes(c, email);
-  // The answer is the same either way, so signup does not reveal which emails have accounts.
-  await issueCode(c, email, (await ownerIdFor(c.env.DB, email)) ? "recover" : "signup");
+  // The answer is the same either way, so signup does not reveal which emails have accounts (or blocked ones).
+  const owner = await ownerFor(c.env.DB, email);
+  if (!isBlocked(owner)) await issueCode(c, email, owner ? "recover" : "signup");
   return c.json(
     { status: "code_sent", message: "We sent a 6-digit code to that email.", next_step: "POST /v2/owners/verify with the email and the code." },
     202,
@@ -187,7 +187,8 @@ export async function recoverOwner(c: Context<AppEnv>) {
   // Runs after the response, so neither timing nor a mail failure shows whether the account exists.
   c.executionCtx.waitUntil(
     (async () => {
-      if (await ownerIdFor(c.env.DB, email)) await issueCode(c, email, "recover", true);
+      const owner = await ownerFor(c.env.DB, email);
+      if (owner && !isBlocked(owner)) await issueCode(c, email, "recover", true);
     })().catch((err) => console.error("recover_code_failed", err)),
   );
   return c.json({ status: "code_sent_if_account_exists", next_step: "POST /v2/owners/verify with the email and the code." }, 202);
@@ -218,9 +219,12 @@ export async function verifyOwner(c: Context<AppEnv>) {
   if (!claimed.meta.changes) throw invalid;
   await c.env.DB.prepare(`DELETE FROM owner_codes WHERE email = ? AND ${CODE_PURPOSES}`).bind(email).run();
 
+  const owner = await ownerFor(c.env.DB, email);
+  // A code issued before the owner was blocked is spent above and worth nothing.
+  if (isBlocked(owner)) throw invalid;
   const ownerKey = newSecret("smo");
   const ownerKeyHash = await sha256Hex(ownerKey);
-  const existing = await ownerIdFor(c.env.DB, email);
+  const existing = owner?.id ?? null;
 
   if (existing) {
     await c.env.DB.prepare("UPDATE owners SET owner_key_hash = ? WHERE id = ?").bind(ownerKeyHash, existing).run();

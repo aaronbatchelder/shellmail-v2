@@ -152,7 +152,7 @@ describe("metrics for the demo", () => {
 describe("demo rules fail safe", () => {
   it("keep applying to an approved demo inbox after TRY_DOMAIN is unset", async () => {
     const { session, link } = await startAndLink("h@example.com");
-    await approve(link);
+    await approve(link, {}, { confirm_code: session.user_code });
     const other = { from: "no-reply@acme.com", to: session.demo.address, subject: "Code", text: "Your code is 482913", auth: pass("acme.com") };
     const { createExecutionContext, waitOnExecutionContext } = await import("cloudflare:test");
     const worker = (await import("../src/index")).default;

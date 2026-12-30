@@ -44,11 +44,12 @@ export function linkPath(email: string): string {
 export async function startAndLink(email: string, body: Record<string, unknown> = {}) {
   const s = await start(body);
   const go = goPath(s.json.verify_url);
-  const sent = await page("POST", go, { email });
+  // The page asks the human to type the code their agent shows.
+  const sent = await page("POST", go, { email, confirm_code: s.json.user_code });
   if (sent.status !== 200) throw new Error(`link not sent: ${sent.status} ${sent.text}`);
-  return { session: s.json, go, link: linkPath(email) };
+  return { session: s.json, go, link: linkPath(email), code: s.json.user_code as string };
 }
 
-// `fields`: e.g. confirm_code, which approving into an existing account needs.
+// `fields`: confirm_code, the code the agent shows, which every approval needs.
 export const approve = (link: string, opts: Opts = {}, fields: Record<string, string> = {}) => page("POST", link, { action: "approve", ...fields }, opts);
 export const deny = (link: string, opts: Opts = {}) => page("POST", link, { action: "deny" }, opts);

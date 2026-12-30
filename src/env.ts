@@ -4,6 +4,11 @@ export interface Env {
   DOMAIN: string;
   // Optional sender for owner-code emails; defaults to noreply@DOMAIN. Must be a domain verified with the mail provider.
   MAIL_FROM?: string;
+  // Optional comma list of more domains ShellMail addresses live on (one being retired, say), published at
+  // GET /domains with DOMAIN and TRY_DOMAIN. Inboxes are still only created on DOMAIN.
+  EXTRA_MAIL_DOMAINS?: string;
+  // Optional domain of the abuse@ and security@ contacts on /abuse and /.well-known/security.txt (default DOMAIN).
+  CONTACT_DOMAIN?: string;
   // Optional comma list of more domains (and their subdomains) refused as owner emails, besides DOMAIN.
   RESERVED_EMAIL_DOMAINS?: string;
   // Most owner code emails sent in any 24 hours, across all owners (default 80, for Resend Free's 100 a day).
@@ -15,6 +20,12 @@ export interface Env {
   // own. Defaults 2 and 30. Past it, 429 site_cap_reached.
   SITE_INBOX_CAP?: string;
   SITE_INBOX_WINDOW_DAYS?: string;
+  // The warning POST /v2/inboxes adds when a site's recent inboxes ended without mail from it (src/site-signal.ts):
+  // ended inboxes from at least SITE_NO_MAIL_MIN_INBOXES distinct owners (default 10), SITE_NO_MAIL_PERCENT of them with no mail from
+  // the site (default 80), summed over SITE_NO_MAIL_WINDOW_DAYS UTC days, today included (default 7, at most 30).
+  SITE_NO_MAIL_MIN_INBOXES?: string;
+  SITE_NO_MAIL_PERCENT?: string;
+  SITE_NO_MAIL_WINDOW_DAYS?: string;
   // Most live (not deleted, not expired) inboxes per owner (default 10, at most 500). Past it, 429 inbox_cap_reached.
   LIVE_INBOX_CAP?: string;
   TRUSTED_AUTHSERV_ID: string;

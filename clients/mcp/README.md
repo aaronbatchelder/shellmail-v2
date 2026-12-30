@@ -113,8 +113,8 @@ for example `"env": { "SHELLMAIL_API_URL": "https://mail.example.com" }`. With C
 With no token, the first tool call starts setup (`POST /v2/start`):
 
 1. The tool result gives the agent an approval link and a short code, and tells it to pass both to you.
-2. You open the link, check the code matches, type your own email (the agent cannot fill it in), and
-   approve from the sign-in email ShellMail sends you.
+2. You open the link, type the code your agent shows (the page never shows it) and your own email (the agent
+   cannot fill it in), then approve from the sign-in email ShellMail sends you, typing the code again.
 3. The agent calls `wait_for_approval` until you approve. It then tells you which account it joined
    (shown masked, like `a•••@example.com`).
 4. The MCP server saves the agent token to `~/.config/shellmail/token`, readable only by you (folder `0700`,
@@ -152,7 +152,10 @@ agent calls it again.
 Errors come back exactly as the API sends them, `{error, message, next_step}`, so the agent always gets a
 next step. The client never rewrites them. For example, an owner may create only 2 inboxes per site in 30
 days (`site_cap_reached`, with `retry_after_s`) and hold 10 at once (`inbox_cap_reached`): the `next_step`
-tells the agent to reuse its inbox for that site, or to delete one it no longer needs.
+tells the agent to reuse its inbox for that site, or to delete one it no longer needs. A site that asked not
+to get ShellMail addresses answers `site_opted_out`, whose `next_step` tells the agent to ask you to sign up
+with your own email. A `create_inbox` result may carry a `warning` when a site's recent inboxes mostly got no
+mail from it: the site may be refusing ShellMail addresses, so if no code comes, use your own email.
 
 Each code or link is handed over once, and only if it arrived while the agent was waiting (or within 15
 minutes of creating the inbox or its last wait); otherwise `wait_for_code` answers `arrived_unrequested`

@@ -14,7 +14,7 @@ describe("claim_required", () => {
     const r = await call("POST", "/v2/inboxes", { token: s.demo.agent_token, body: { for: "acme.com" } });
     expect(r.status).toBe(403);
     expect(r.json).toMatchObject({ error: "claim_required", verify_url: s.verify_url });
-    expect(r.json.next_step).toBe(`Ask your human to open ${s.verify_url} and approve this agent. After that this same token works here; no new token is issued.`);
+    expect(r.json.next_step).toBe(`Give your human, and no one else, ${s.verify_url} and your user_code: the page asks them to type the code to approve this agent. After that this same token works here; no new token is issued.`);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM inboxes").first<number>("n")).toBe(1); // only the demo
     // The refusal is audited on the unclaimed owner, like any refusal of a known agent.
     const row = await env.DB.prepare("SELECT action, result FROM audit_log").first();
@@ -60,7 +60,7 @@ describe("retention of unclaimed owners and sessions", () => {
     const { owner_key, agent_token } = await signup("kept@example.com");
     const keptInbox = (await call("POST", "/v2/inboxes", { token: agent_token, body: { any_sender: true } })).json;
     const s = (await start()).json;
-    await page("POST", goPath(s.verify_url), { email: "h@example.com" });
+    await page("POST", goPath(s.verify_url), { confirm_code: s.user_code, email: "h@example.com" });
     await deliver({ from: `demo@${env.DOMAIN}`, to: s.demo.address, subject: "Code", text: "Your verification code is 482913", auth: pass(env.DOMAIN) });
     await call("POST", "/v2/inboxes", { token: s.demo.agent_token, body: { any_sender: true } }); // an audited refusal
     expect(await count("audit_log WHERE owner_id = (SELECT id FROM owners WHERE tier = 'unclaimed')")).toBeGreaterThan(0);
@@ -90,7 +90,7 @@ describe("retention of unclaimed owners and sessions", () => {
     const { approve, poll, startAndLink } = await import("./start-helpers");
     const fresh = (await start({}, { ip: "203.0.113.1" })).json;
     const a = await startAndLink("approved@example.com", { demo: false });
-    await approve(a.link);
+    await approve(a.link, {}, { confirm_code: a.code });
     expect(await runRetention(env)).toMatchObject({ unclaimed_purged: 0, sessions_deleted: 0 });
     expect(await count("start_sessions")).toBe(2);
     // Past its 72 hours, approved 6 days ago: still there, and poll still hands over the token.

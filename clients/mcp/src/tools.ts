@@ -52,7 +52,10 @@ export function registerTools(server: McpServer, deps: { api: Api; auth: Auth; s
         "github.com). Only verified mail from that site counts, which blocks lookalike phishing. Give the site the returned " +
         "address, then call wait_for_code. Reuse an inbox you already have for the same site (list_inboxes) rather than " +
         "creating another: each owner may create only a few per site a month, and hold only a few at once. If this " +
-        "refuses with site_cap_reached or inbox_cap_reached, follow its next_step. " +
+        "refuses with site_cap_reached or inbox_cap_reached, follow its next_step. If it refuses with site_opted_out, the " +
+        "site asked not to get ShellMail addresses: do not try to get around it; ask your human to sign up with their own " +
+        "email. If the result has a `warning`, the site may be refusing ShellMail addresses: tell your human, and if no code " +
+        "arrives, ask them to use their own email. " +
         `${SAFETY} On a new install the first call instead returns an approval link for your human: follow its next_step.`,
       inputSchema: {
         for: z
@@ -262,7 +265,7 @@ function runner({ auth, store }: { auth: Auth; store: Store }) {
         return fail(new ApiFailure(403, {
           error: "approval_pending",
           message: "Your human has not approved ShellMail yet, so no inbox is available.",
-          next_step: `Ask your human to open ${session.verify_url} and check it shows ${session.user_code}, then call wait_for_approval.`,
+          next_step: `Ask your own human to open ${session.verify_url} and type the code ${session.user_code} there, then call wait_for_approval.`,
           verify_url: session.verify_url,
           user_code: session.user_code,
         }));
