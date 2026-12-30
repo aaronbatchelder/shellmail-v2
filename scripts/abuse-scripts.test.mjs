@@ -101,10 +101,10 @@ test("block-owner by owner id: a dry run changes nothing and says what it would 
   assert.match(out.text(), /live tokens: 1/);
   assert.match(out.text(), /live inboxes: 2/);
   assert.equal(db.prepare("SELECT tier FROM owners WHERE id = ?").get(id).tier, "verified");
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM audit_log").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_log").get().n, 0);
 });
 
-test("block-owner --apply blocks the owner, revokes its tokens, ends its live inboxes and writes an audit row", async () => {
+test("block-owner --apply blocks the owner, revokes its tokens, ends its live inboxes and writes an admin log row", async () => {
   const db = freshDb();
   const id = seedOwner(db);
   const other = seedOwner(db, { id: "own_bbbbbbbbbbbbbbbb", email: "other@example.com" });
@@ -122,10 +122,12 @@ test("block-owner --apply blocks the owner, revokes its tokens, ends its live in
   assert.equal(db.prepare("SELECT expires_at FROM inboxes WHERE id = ?").get(`ibx_c${id.slice(5)}`).expires_at, "2026-01-01T00:00:00.000Z");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM owner_codes WHERE email = 'owner@example.com'").get().n, 0);
 
-  const a = db.prepare("SELECT owner_id, action, target, result, detail_json FROM audit_log").get();
+  // In the global admin log, not the owner's own audit log (which its retention setting prunes and /v2/audit shows).
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM audit_log").get().n, 0);
+  const a = db.prepare("SELECT ts, owner_id, action, target, detail_json FROM admin_log").get();
+  assert.equal(a.ts, NOW);
   assert.equal(a.owner_id, id);
   assert.equal(a.action, "admin.owner_blocked");
-  assert.equal(a.result, "ok");
   assert.deepEqual(JSON.parse(a.detail_json), { via: "scripts/block-owner.mjs", tokens_revoked: 1, inboxes_ended: 2, reason: "abuse report 2026-12-29" });
 
   // Nobody else is touched.
@@ -143,7 +145,7 @@ test("block-owner finds the owner from an inbox address, even one that has ended
   const out = capture();
   await blockMain([address.toUpperCase(), "--apply"], { run, log: out.log, now: () => NOW });
   assert.equal(db.prepare("SELECT tier FROM owners WHERE id = ?").get(id).tier, "blocked");
-  assert.equal(db.prepare("SELECT target FROM audit_log").get().target, `ibx_c${id.slice(5)}`);
+  assert.equal(db.prepare("SELECT target FROM admin_log").get().target, `ibx_c${id.slice(5)}`);
 });
 
 test("block-owner says clearly when the owner can't be found, and changes nothing", async () => {
@@ -160,7 +162,7 @@ test("block-owner says clearly when the owner can't be found, and changes nothin
     assert.match(out.text(), /owner not found/i, target);
     assert.match(out.text(), said, target);
   }
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM audit_log").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_log").get().n, 0);
 });
 
 test("block-owner reports an inbox whose owner link was cut after the retention window", async () => {

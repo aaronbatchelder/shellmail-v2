@@ -14,6 +14,19 @@ CREATE TABLE site_optouts (
 -- owners (and unexpired 'unclaimed' ones for agent tokens), so a blocked owner's key and tokens stop at once.
 ALTER TABLE owners ADD COLUMN blocked_at TEXT;
 
+-- Operator actions (scripts/block-owner.mjs): one global log, apart from audit_log. An owner's audit_log rows are
+-- pruned by its own audit_retention_days and shown to it in GET /v2/audit; these are neither, and retention never
+-- deletes them, so a blocked owner can't shorten the record of its block. owner_id is the owner acted on.
+CREATE TABLE admin_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  action TEXT NOT NULL CHECK (action LIKE 'admin.%'),
+  owner_id TEXT,
+  target TEXT,
+  detail_json TEXT
+);
+CREATE INDEX idx_admin_log_owner ON admin_log(owner_id, ts);
+
 -- Per site and UTC day: how many anchored inboxes ended (expired or were deleted, counted once when first purged),
 -- how many of those got no mail at all from their site, and how many owners they added: an inbox adds one only
 -- when its owner had no other inbox for the site counted in the last 30 days (src/site-signal.ts), so the warning

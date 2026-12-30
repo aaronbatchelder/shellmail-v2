@@ -3,6 +3,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { memoryOutbox } from "../src/mailer";
+import { runRetention } from "../src/retention";
 import { call, signup } from "./helpers";
 import { approve, linkPath, page, start, goPath } from "./start-helpers";
 
@@ -93,5 +94,36 @@ describe("a blocked owner", () => {
     const r = await call("GET", "/v2/inboxes", { token });
     expect([r.status, r.json.error]).toEqual([401, "unauthorized"]);
     expect(await env.DB.prepare("SELECT last_used_at FROM tokens WHERE owner_id IN (SELECT id FROM owners WHERE tier = 'blocked')").first<string | null>("last_used_at")).toBe(used);
+  });
+});
+
+describe("the admin log", () => {
+  const old = new Date(Date.now() - 400 * 86_400_000).toISOString();
+  const adminRow = (ownerId: string) =>
+    env.DB.prepare("INSERT INTO admin_log (ts, action, owner_id, target, detail_json) VALUES (?, 'admin.owner_blocked', ?, NULL, '{}')").bind(old, ownerId).run();
+
+  it("is kept whatever the owner's audit retention, and never shown in the owner's /v2/audit", async () => {
+    const { owner_key } = await signup(EMAIL);
+    const ownerId = (await env.DB.prepare("SELECT id FROM owners WHERE email = ?").bind(EMAIL).first<string>("id"))!;
+    await call("PATCH", "/v2/settings", { token: owner_key, body: { audit_retention_days: 1 } });
+    await env.DB.prepare("INSERT INTO audit_log (ts, owner_id, action, result) VALUES (?, ?, 'token.created', 'ok')").bind(old, ownerId).run();
+    await adminRow(ownerId);
+    const audit = await call("GET", "/v2/audit", { token: owner_key });
+    expect(audit.status).toBe(200);
+    expect(audit.text).not.toContain("admin.");
+    await runRetention(env);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE ts = ?").bind(old).first<number>("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM admin_log").first<number>("n")).toBe(1);
+  });
+
+  it("outlives an unclaimed owner's removal, and takes only admin.* actions", async () => {
+    await start();
+    const ownerId = (await env.DB.prepare("SELECT id FROM owners WHERE tier = 'unclaimed'").first<string>("id"))!;
+    await adminRow(ownerId);
+    await env.DB.prepare("UPDATE owners SET unclaimed_expires_at = ?, created_at = ? WHERE id = ?").bind(old, old, ownerId).run();
+    await runRetention(env);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owners WHERE id = ?").bind(ownerId).first<number>("n")).toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM admin_log").first<number>("n")).toBe(1);
+    await expect(env.DB.prepare("INSERT INTO admin_log (ts, action) VALUES (?, 'token.created')").bind(old).run()).rejects.toThrow();
   });
 });

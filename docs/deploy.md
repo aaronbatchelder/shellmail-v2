@@ -62,9 +62,10 @@ node scripts/block-owner.mjs own_... --apply --reason "report 2026-12-29" --remo
 It sets the owner's tier to `blocked` (its owner key and every token stop at once; it is sent no sign-in code
 or link and can't verify or approve agents), revokes its tokens, ends its live inboxes (retention purges their
 mail on the next hourly run), deletes its pending codes and links, denies its pending start sessions and writes
-an `admin.owner_blocked` audit row. Every step can run again, so rerun it if it is cut short. An address whose
+an `admin.owner_blocked` row to `admin_log`, a global log apart from the owner's audit log: retention never
+deletes it, whatever the owner's `audit_retention_days`, and `GET /v2/audit` never shows it. Every step can run again, so rerun it if it is cut short. An address whose
 owner link has been cut (past the owner-link retention window) or whose unclaimed owner was removed is reported
-as "owner not found", and nothing changes. Keep `--reason` to a ticket reference: it is stored in the audit row.
+as "owner not found", and nothing changes. Keep `--reason` to a ticket reference: it is stored in the admin log row.
 To unblock, set `tier = 'verified'` and `blocked_at = NULL` by hand; revoked tokens stay revoked.
 
 Both scripts talk to D1 through `wrangler d1 execute` (local unless `--remote`, which needs `wrangler login`)

@@ -43,6 +43,11 @@ published; the only thing derived from them is the `warning` on `POST /v2/inboxe
 
 Site opt-outs (`POST /v2/optout`) keep the site's domain, when it opted out and how (its own file, or by hand).
 
+When an operator blocks an owner after an abuse report, the block is recorded in an admin log apart from the
+owner's audit log: when, the owner's id, the inbox the report named (if any), how many tokens and inboxes it
+ended and a short ticket reference. It is kept as the record of the block, is not deleted by the owner's audit
+retention, and is not shown in the owner's `GET /v2/audit`.
+
 ## Self-hosted telemetry (opt-in)
 
 A self-hosted ShellMail sends nothing anywhere unless you turn telemetry on. To help the project learn how

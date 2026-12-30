@@ -13,7 +13,9 @@
 //   3. its live inboxes end now (kept ones too): no more mail is accepted, and retention purges their mail on its
 //      next hourly run;
 //   4. its pending sign-in codes and links are deleted, and any start session still pending on it is denied;
-//   5. an audit row is written for the owner: action admin.owner_blocked, target the inbox looked up (if any).
+//   5. a row is written to the global admin_log (migration 0018), not the owner's audit_log: action
+//      admin.owner_blocked, the owner's id, target the inbox looked up (if any). Retention never deletes it and the
+//      owner never sees it, so its own audit_retention_days can't shorten the record.
 // Each step is safe to run again, so a run cut short is finished by running it again.
 //
 // An address is looked up among inboxes still linked to their owner. One past the owner-link retention window has
@@ -88,7 +90,7 @@ export function blockSql(ownerId, now, { target, tokens, inboxes, reason }) {
     `UPDATE inboxes SET expires_at = ${at} WHERE owner_id = ${id} AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ${at})`,
     `DELETE FROM owner_codes WHERE email = (SELECT email FROM owners WHERE id = ${id}) OR session_id IN (SELECT id FROM start_sessions WHERE owner_id = ${id})`,
     `UPDATE start_sessions SET status = 'denied' WHERE owner_id = ${id} AND status = 'pending'`,
-    `INSERT INTO audit_log (ts, owner_id, token_id, action, target, result, detail_json) VALUES (${at}, ${id}, NULL, 'admin.owner_blocked', ${sqlString(target)}, 'ok', ${sqlString(JSON.stringify(detail))})`,
+    `INSERT INTO admin_log (ts, action, owner_id, target, detail_json) VALUES (${at}, 'admin.owner_blocked', ${id}, ${sqlString(target)}, ${sqlString(JSON.stringify(detail))})`,
   ];
 }
 
@@ -126,7 +128,7 @@ export async function main(argv, { run, log = console.log, now = () => new Date(
 
   const statements = blockSql(ownerId, at, { target: inboxId, tokens: Number(o.live_tokens), inboxes: Number(o.live_inboxes), reason });
   if (!flags.apply) {
-    log(`Dry run. With --apply this blocks the owner, revokes ${o.live_tokens} token(s), ends ${o.live_inboxes} inbox(es) and writes an audit row:`);
+    log(`Dry run. With --apply this blocks the owner, revokes ${o.live_tokens} token(s), ends ${o.live_inboxes} inbox(es) and writes an admin log row:`);
     for (const s of statements) log(`  ${s};`);
     return { blocked: false };
   }
