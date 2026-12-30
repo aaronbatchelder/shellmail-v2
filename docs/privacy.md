@@ -9,21 +9,39 @@ message body, and no raw IP. It keeps only:
 
 - an HMAC of the requester's /32 or /64 network,
 - the two-letter country Cloudflare reports for the request (shown on the approval page and in the owner notice),
-- a hash of the approving browser's cookie.
+- a hash of the approving browser's cookie,
+- the client string the agent sent, if it matches `<channel>/<version>` (see [Client header](#client-header)),
+- the email the human typed, from the moment a sign-in link is sent to it, whether or not the session is
+  later approved.
 
-These live for the session's 72 hours. An approved session, which also holds the approving email, is kept for
-7 days after approval, so a late poll still gets its token.
+These live for the session's 72 hours. An approved session is kept for 7 days after approval, so a late poll
+still gets its token. A pending sign-in link or 6-digit code is stored with its email and a hash of the code
+until it is used or expires (24 hours for links, 15 minutes for codes).
 
 Rate-limit keys are HMACs too and are deleted after 25 hours. An unapproved session, its unclaimed owner,
 token, demo inbox and audit rows are deleted within about an hour of expiring. Only the demo inbox's random
 address is kept, with nothing linking it to anyone, so that it is never issued to another inbox.
 
+## Inboxes and owners
+
+Mail is kept for its inbox's life (24 hours by default, up to 30 days, or until deleted for a `keep` inbox).
+With `discard_bodies` on, the raw message is not stored for mail that arrives from then on. Its sender, subject, Message-ID,
+authentication results and extracted codes and links are still kept for the inbox's life, and mail stored before the setting
+was turned on keeps its body.
+
+Deleting an inbox deletes its mail right away. An expired inbox's mail is deleted by the hourly retention run,
+usually within about an hour of expiring. Until then the owner can still download it with
+`GET /v2/emails/{id}/raw`. The inbox record (address, its site, owner and token ids) is kept so an address is
+never handed out twice. Owner accounts are not deleted automatically. The audit log is kept 90 days by default.
+
 ## Client header
 
 Clients identify themselves with `ShellMail-Client: <channel>/<version>`, where the channel is one of
-`clawhub-skill`, `mcp`, `cli` or `sdk` (for example `ShellMail-Client: mcp/0.1.0`). The service keeps only
-the channel, to count signups, first inboxes and first codes per channel. It never keeps the version or any
-other text. Requests without the header still work.
+`clawhub-skill`, `mcp`, `cli` or `sdk` (for example `ShellMail-Client: mcp/0.1.0`). Usage counters keep
+only the channel (anything else counts as `other`), to count signups, first inboxes and first codes per
+channel. `POST /v2/start` also stores the whole `<channel>/<version>` string, if it matches that strict
+pattern, on the session and on the owner it creates (`origin_client`, kept with the owner), and shows it on
+the approval page and in the sign-in email. Any other text is dropped. Requests without the header still work.
 
 ## Hosted usage counters
 

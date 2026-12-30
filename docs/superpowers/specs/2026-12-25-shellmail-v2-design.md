@@ -16,12 +16,12 @@ v2 is a clean reimplementation in a new repository. It replaces the v1 Worker at
 - G1. Safe default: a new agent token can receive codes and links and nothing else.
 - G2. Profiles enforced in one place (Policy). An agent token can never raise its own profile.
 - G3. Agent ergonomics: few tools, short outputs, errors that say what to do next.
-- G4. No breakage: v1 tokens keep working through v1's existing REST paths.
+- G4. ~~No breakage: v1 tokens keep working through v1's existing REST paths.~~ Superseded: v2 is a fresh start with no migration; v1 keeps running separately (section 14).
 - G5. Measurable safety: the security benchmark runs against the real service in CI and per release.
 - G6. Self-hostable: the same code runs hosted and self-hosted on Cloudflare, with a Deploy-to-Cloudflare button.
 
 **Non-goals for this release**
-- Sending for any profile except Full (Correspondent is a later release). Full keeps v1's sending through a minimal Outbound unit (section 6).
+- Sending, for any profile. No v2 token can send at launch. Sending (Correspondent) comes after Reader, under rules the owner sets once and the server enforces, not per-message approvals: see `2026-12-28-correspondent-sending-design.md`.
 - Agent identity protocol (designed later; Policy leaves room for it).
 - Billing changes, dashboard UI beyond owner-key API and CLI.
 
@@ -64,8 +64,8 @@ A Full token calling v2 Reader endpoints gets the labelled view regardless of `r
 |---|---|---|
 | Sandbox (default) | `create_inbox`, `wait_for_code`, `wait_for_email`, `list_emails`, `delete_inbox` | Codes, links, sender, subject, sender-verification result, warnings. Never a body |
 | Reader | Sandbox plus `read_email`, `search`, `threads`, optional `ask_email` | Bodies wrapped in untrusted-content labels, hidden text stripped, high-risk requests held. Optional quarantine mode: bodies withheld, `ask_email` answers through the quarantined reader. Verified owner notes on forwarded mail marked as owner instructions |
-| Full | v1 behavior, including sending | Raw v1 behavior; assigned to migrated v1 tokens; opt-in for new tokens |
-| Correspondent (later) | Reader plus send | Allowlisted recipients, caps, named owner address, approval for new recipients |
+| Full (superseded) | Not offered | Was raw v1 behavior with sending, for migrated v1 tokens. Dropped: v2 does not migrate v1 users and has no sending at launch |
+| Correspondent (after Reader) | Sandbox or Reader tools, plus `send_email`, `reply_email`, `list_sent` | What its read level allows. Sends only from its own agent-marked address, within the policy the owner set once at approval: recipient rules, caps, content checks. The owner hears only about exceptions; per-message review is opt-in per rule. See `2026-12-28-correspondent-sending-design.md` |
 
 **Enforcement**
 - Policy is deny-by-default. Each endpoint and MCP tool declares the profiles that may call it; anything undeclared is refused.
@@ -94,7 +94,7 @@ All on Cloudflare: Email Routing (inbound), Workers (code), D1 (metadata), R2 (r
 | API | REST endpoints (v2 and v1-compatible), thin over Policy | Policy |
 | Safety (Reader) | Quarantined reader and restrict-only monitor via the AI gateway; typed outputs; can hold or withhold, never grant | Model provider |
 | Audit | Append-only log; no update or delete path | D1 |
-| Outbound (minimal) | Sending for Full tokens only. Each token has a configured daily quota (migrated tokens keep their v1 plan's quota: 10, 50 or 100/day per v1's public docs). Checks: quota, a per-minute burst limit, and suspension after repeated hard bounces. Correspondent extends it later | Email provider (Resend, as in v1) |
+| Outbound (Correspondent, after Reader) | Not in the launch release: no token can send. Later: sending under each token's send policy (recipient rules, caps, content checks), agent-marked mail, bounce and complaint handling, auto-suspend. See `2026-12-28-correspondent-sending-design.md` | Sending provider (to be chosen), queue |
 | Clients | MCP server, CLI, SDK, skill; thin over the REST API, no logic of their own | API |
 
 The API never reads message data except through Policy. Identity (later) attaches to Policy and the owner's domain settings.
@@ -273,13 +273,17 @@ Citations: `research/bibliography.md`.
 
 ## 14. Implementation phases
 
+**Note (2026-12-28):** the v1 migration parts of this spec (G4, the Full profile, the v1-compatible adapter in section 9, section 13 and phase 2 below) are superseded. v2 is a fork and a fresh start: it does not migrate v1 users and does not send at launch. v1 keeps running separately. Those sections are kept for the record, not as plans.
+
 Each phase gets its own implementation plan:
 1. Inbound, Policy, owner onboarding, Sandbox API, Audit
 1.5. Analytics and monitoring (section 16)
-2. v1 adapter, minimal Outbound for Full, data migration, cutover
+2. ~~v1 adapter, minimal Outbound for Full, data migration, cutover~~ Superseded (see the note above)
 3. Reader profile and Safety (labels, quarantine mode, monitor, forwarders)
-4. Clients, in order of today's traction: the ClawHub skill first (about 2,400 downloads all time, growing), then CLI, MCP and SDK; Deploy-to-Cloudflare, benchmark harness port and CI. Every client identifies itself (channel and version, no personal data) so installs can be traced to first inbox and first code by channel.
-5. Next release: custom domains, Correspondent, agent identity
+4. Clients, in order of today's traction: the ClawHub skill first (about 2,400 downloads all time, growing), then CLI, MCP and SDK; Deploy-to-Cloudflare, benchmark harness port and CI. Every client identifies itself (channel and version, no personal data) so installs can be traced to first inbox and first code by channel. Publishing the MCP server can come before Reader.
+5. Correspondent: safe sending with rules the owner sets once (agent-marked mail, recipient rules, caps), after Reader. Design: `2026-12-28-correspondent-sending-design.md`
+6. Receiving on the owner's own domain (custom domains)
+7. Agent identity signatures
 
 ## 15. Open questions
 
