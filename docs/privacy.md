@@ -19,10 +19,15 @@ token, demo inbox and audit rows are deleted within about an hour of expiring.
 
 ## Inboxes and owners
 
-Mail is kept for its inbox's life (24 hours by default, up to 30 days, or until deleted for a `keep` inbox), unless
-the owner turns on `discard_bodies`. When an inbox expires or is deleted, its mail goes with it, but the inbox
-record (address, its site, owner and token ids) is kept so an address is never handed out twice. Owner accounts
-are not deleted automatically. The audit log is kept 90 days by default.
+Mail is kept for its inbox's life (24 hours by default, up to 30 days, or until deleted for a `keep` inbox).
+With `discard_bodies` on, the raw message is not stored for mail that arrives from then on. Its sender, subject, Message-ID,
+authentication results and extracted codes and links are still kept for the inbox's life, and mail stored before the setting
+was turned on keeps its body.
+
+Deleting an inbox deletes its mail right away. An expired inbox's mail is deleted by the hourly retention run,
+usually within about an hour of expiring. Until then the owner can still download it with
+`GET /v2/emails/{id}/raw`. The inbox record (address, its site, owner and token ids) is kept so an address is
+never handed out twice. Owner accounts are not deleted automatically. The audit log is kept 90 days by default.
 
 ## Client header
 
