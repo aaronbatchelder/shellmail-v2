@@ -94,6 +94,60 @@ describe("POST /v2/inboxes for an opted-out site", () => {
   });
 });
 
+describe("any_sender inboxes and opted-out senders", () => {
+  const code = (token: string, id: string, q = "") => call("GET", `/v2/inboxes/${id}/code?wait=0${q}`, { token });
+  const list = (token: string, id: string) => call("GET", `/v2/inboxes/${id}/emails`, { token });
+  const send = (to: string, domain: string, text = "Your code is 482913", subject = "Your code") =>
+    deliver({ from: `no-reply@login.${domain}`, to, subject, text, auth: pass(`login.${domain}`) });
+
+  it("withholds verified mail from an opted-out site, as off-domain mail is: no code, no subject, a reason", async () => {
+    const { agent_token } = await signup();
+    const inbox = (await create(agent_token, { any_sender: true })).json;
+    await addOptout("acme.com");
+    await send(inbox.address, "acme.com");
+    const r = await code(agent_token, inbox.inbox_id);
+    expect([r.status, r.json.error]).toEqual([409, "ignored_other_domain"]);
+    expect(r.json.ignored).toEqual([{ email_id: expect.any(String), from_site: "acme.com", sender_verified: true, reason: "site_opted_out" }]);
+    expect(r.json.message).toMatch(/asked not to receive ShellMail addresses/);
+    expect(r.text).not.toContain("482913");
+    const l = await list(agent_token, inbox.inbox_id);
+    expect(l.json.emails[0]).toMatchObject({ withheld: "site_opted_out", sender_site: "acme.com" });
+    expect(l.text).not.toMatch(/482913|Your code/);
+    // Still withheld with from_domain naming the site.
+    expect((await code(agent_token, inbox.inbox_id, "&from_domain=acme.com")).json.code ?? null).toBeNull();
+  });
+
+  it("also withholds mail that arrived before the site opted out, and keeps other senders working", async () => {
+    const { agent_token } = await signup();
+    const inbox = (await create(agent_token, { any_sender: true })).json;
+    await send(inbox.address, "acme.com", "Your code is 111111");
+    await addOptout("acme.com");
+    await send(inbox.address, "other.example", "Your code is 222222");
+    const r = await code(agent_token, inbox.inbox_id);
+    expect(r.json).toMatchObject({ status: "found", code: "222222" });
+    const l = await list(agent_token, inbox.inbox_id);
+    expect(l.json.emails.find((e: { sender_site?: string }) => e.sender_site === "acme.com")).toMatchObject({ withheld: "site_opted_out" });
+    expect(l.text).not.toContain("111111");
+  });
+
+  it("does not hold an opted-out site's mail for the owner, so it raises no held alert or digest", async () => {
+    const { agent_token } = await signup();
+    const inbox = (await create(agent_token, { any_sender: true })).json;
+    await addOptout("acme.com");
+    await send(inbox.address, "acme.com", "We did not recognize your device. Verification code: 482913", "Please verify your device");
+    const row = await env.DB.prepare("SELECT held_reason FROM messages").first<{ held_reason: string | null }>();
+    expect(row!.held_reason).toBeNull();
+  });
+
+  it("leaves an inbox created for the site before the opt-out alone", async () => {
+    const { agent_token } = await signup();
+    const inbox = (await create(agent_token, { for: "acme.com" })).json;
+    await addOptout("acme.com");
+    await send(inbox.address, "acme.com");
+    expect((await code(agent_token, inbox.inbox_id)).json.code).toBe("482913");
+  });
+});
+
 describe("optoutSite: which domains can be opted out", () => {
   it("takes a registrable domain, a subdomain or a URL, and returns the registrable domain", () => {
     expect(optoutSite("acme.com", env)).toBe("acme.com");

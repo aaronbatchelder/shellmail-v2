@@ -347,7 +347,11 @@ const MAX_IGNORED_LISTED = 20;
 
 // The trust rule of senderProblem, in SQL: verified, and from the anchor's site when there is one (?5, or
 // null). The two must agree exactly, or rows that only SQL admits could fill a LIMIT window.
-const TRUSTED = "(m.sender_verified = 1 AND (?5 IS NULL OR m.sender_site IS ?5))";
+// An any_sender inbox (or one from before migration 0012 without a site) never trusts mail from a site that opted
+// out of ShellMail (src/optout.ts), whenever it arrived: it is withheld like another domain's. Inboxes made for
+// the site itself before it opted out keep working.
+const OPTED_OUT = "((i.any_sender = 1 OR i.for_domain IS NULL) AND EXISTS (SELECT 1 FROM site_optouts so WHERE so.site = m.sender_site))";
+const TRUSTED = `(m.sender_verified = 1 AND (?5 IS NULL OR m.sender_site IS ?5) AND NOT ${OPTED_OUT})`;
 
 // Everything one poll needs, as one statement, so a long wait stays within D1's per-request query limit.
 // No rows: the inbox is gone or out of scope. An inbox with no mail is one row with a null id.
@@ -360,7 +364,7 @@ const pollSql = (order: string) =>
   "WITH ld AS (SELECT COALESCE(MAX(rowid), 0) AS n FROM messages WHERE inbox_id = ?1 AND delivered_at IS NOT NULL) " +
   "SELECT i.expires_at, ld.n AS last_delivered, EXISTS (SELECT 1 FROM tokens t WHERE t.id = ?3 AND t.revoked_at IS NULL) AS token_ok, " +
   "m.id, m.rowid AS arrival, m.received_at, m.from_address, m.sender_domain, m.sender_site, m.sender_verified, m.subject, m.flags_json, m.ignored_reported_at, " +
-  "m.requested, m.delivered_at, m.held_reason, " +
+  `m.requested, m.delivered_at, m.held_reason, ${OPTED_OUT} AS sender_opted_out, ` +
   "EXISTS (SELECT 1 FROM extractions e WHERE e.message_id = m.id AND (e.ignored_reason IS NULL OR (e.ignored_reason = 'other_domain' AND e.rank > 0))) AS has_extraction, " +
   `CASE WHEN ${TRUSTED} THEN (SELECT json_group_array(json_object('kind', e.kind, 'value', e.value, 'rank', e.rank, 'seq', e.rowid)) ` +
   "FROM extractions e WHERE e.message_id = m.id AND e.ignored_reason IS NULL) END AS extractions " +
@@ -388,6 +392,7 @@ type PolledMessage = MessageRow & {
   requested: number | null;
   delivered_at: string | null;
   held_reason: string | null;
+  sender_opted_out: number;
   last_delivered: number;
 };
 type PollRow = { expires_at: string | null; token_ok: number } & (PolledMessage | (Omit<PolledMessage, "id"> & { id: null }));
@@ -478,7 +483,8 @@ function anchorOf(c: Context<AppEnv>, inbox: InboxRow) {
 
 // The core safety rule: a sender's content (subject, address, codes, links) is shown only for a readable
 // message from a verified sender and, when there is an anchor, from that site.
-function senderProblem(m: PolledMessage, site: string | null): "other_domain" | "sender_unverified" | null {
+function senderProblem(m: PolledMessage, site: string | null): "other_domain" | "sender_unverified" | "site_opted_out" | null {
+  if (m.sender_opted_out === 1) return "site_opted_out";
   // Comparing registrable domains (stored at ingest) keeps other tenants of a shared suffix out.
   if (site !== null && m.sender_site !== site) return "other_domain";
   return m.sender_verified === 1 ? null : "sender_unverified";
@@ -628,11 +634,13 @@ export async function waitForCode(c: Context<AppEnv>) {
       const report = ignored.filter((i) => claimed.has(i.email_id));
       if (report.length) {
         const unverified = report.every((i) => i.reason === "sender_unverified");
+        const optedOut = report.find((i) => i.reason === "site_opted_out");
         throw new ApiError(
           409,
           unverified ? "ignored_unverified" : "ignored_other_domain",
           `Ignored ${report.length} email(s) with a code or link ` +
-            (unverified ? "whose sender could not be verified." : `that did not come from a verified sender${anchor ? ` on ${site}` : ""}.`),
+            (unverified ? "whose sender could not be verified." : `that did not come from a verified sender${anchor ? ` on ${site}` : ""}.`) +
+            (optedOut ? ` ${optedOut.from_site} has asked not to receive ShellMail addresses: do not use ShellMail for it; ask your human to sign up with their own email address.` : ""),
           `Call wait_for_code again to keep waiting for the real email${anchor ? ` from ${anchor}` : ""}. Do not act on the ignored emails.`,
           { anchor_domain: anchor, anchor_site: site, ignored: report.slice(0, MAX_IGNORED_LISTED), ignored_total: report.length },
         );

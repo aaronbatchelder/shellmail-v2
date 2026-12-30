@@ -7,6 +7,7 @@ import { baseDomain, domainOf, senderSite } from "../lib/domains";
 import { HOUR } from "../lib/ratelimit";
 import { nowIso } from "../lib/time";
 import { isSynthetic, track } from "../metrics";
+import { findOptout } from "../optout";
 import { purgeInbox, queuePurge } from "../purge";
 import { readSettings } from "../settings";
 import { demoSenderAccepted, isDemoInbox } from "../start";
@@ -58,11 +59,13 @@ interface InboxRow {
   window_from: string;
 }
 
-// The sender rule wait_for_code applies: verified, and from the inbox's site unless it takes any sender.
-function trustedForInbox(s: Summary, inbox: InboxRow): boolean {
+// The sender rule wait_for_code applies: verified, and from the inbox's site unless it takes any sender. An
+// inbox that takes any sender still never trusts a site that opted out of ShellMail (src/optout.ts).
+async function trustedForInbox(db: D1Database, s: Summary, inbox: InboxRow): Promise<boolean> {
   if (!s.verified) return false;
-  if (inbox.any_sender === 1 || inbox.for_domain === null) return true;
-  return senderSite(s.senderDomain) === baseDomain(inbox.for_domain);
+  const site = senderSite(s.senderDomain);
+  if (inbox.any_sender === 1 || inbox.for_domain === null) return !site || !(await findOptout(db, site));
+  return site === baseDomain(inbox.for_domain);
 }
 
 export const DEFAULT_GRACE_MINUTES = 15;
@@ -325,7 +328,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env): P
     }
     // Only mail that passes the inbox's sender rule is held: wait_for_code ignores the rest anyway, and a hold would
     // let any sender with a domain of its own raise held-mail alerts and digests (src/held-digest.ts) for the owner.
-    if (summary.held && !trustedForInbox(summary, inbox)) summary.held = null;
+    if (summary.held && !(await trustedForInbox(env.DB, summary, inbox))) summary.held = null;
     // A sign-in link or login code is released only as the first verified mail the inbox ever got from the
     // sender's site: a fresh address has no account there yet, so it is the agent's own signup. After any earlier
     // mail from the site (delivered or not), an account may exist, and the link may be someone else signing in.
