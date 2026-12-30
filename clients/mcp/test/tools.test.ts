@@ -382,4 +382,18 @@ describe("config", () => {
     expect(VERSION).toBe(pkg.version);
     expect(CLIENT_ID).toBe(`mcp/${pkg.version}`);
   });
+
+  it("keeps the registry server.json in step with package.json", async () => {
+    const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    const server = JSON.parse(await readFile(new URL("../server.json", import.meta.url), "utf8"));
+    // The registry checks that mcpName matches the server name, and that the npm version exists.
+    expect(server.name).toBe(pkg.mcpName);
+    expect(server.version).toBe(pkg.version);
+    expect(server.description.length).toBeLessThanOrEqual(100);
+    expect(server.packages).toHaveLength(1);
+    expect(server.packages[0]).toMatchObject({ registryType: "npm", identifier: pkg.name, version: pkg.version, transport: { type: "stdio" } });
+    const env = Object.fromEntries(server.packages[0].environmentVariables.map((v: { name: string }) => [v.name, v]));
+    expect(env.SHELLMAIL_API_URL).toMatchObject({ isRequired: false, isSecret: false });
+    expect(env.SHELLMAIL_TOKEN).toMatchObject({ isRequired: false, isSecret: true });
+  });
 });
