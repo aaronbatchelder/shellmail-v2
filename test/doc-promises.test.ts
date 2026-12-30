@@ -110,17 +110,17 @@ describe("a sign-in link from /go is valid for 24 hours", () => {
   });
 
   it("approves while it is valid", async () => {
-    const { link } = await startAndLink("human@example.com");
+    const { link, code } = await startAndLink("human@example.com");
     await env.DB.prepare("UPDATE owner_codes SET expires_at = ? WHERE purpose = 'link'").bind(new Date(Date.now() + 60_000).toISOString()).run();
-    expect((await approve(link)).status).toBe(200);
+    expect((await approve(link, {}, { confirm_code: code })).status).toBe(200);
     expect(await env.DB.prepare("SELECT status FROM start_sessions").first<string>("status")).toBe("approved");
   });
 
   it("opens nothing and decides nothing once expired, even while its session is still pending", async () => {
-    const { link } = await startAndLink("human@example.com");
+    const { link, code } = await startAndLink("human@example.com");
     await env.DB.prepare("UPDATE owner_codes SET expires_at = ? WHERE purpose = 'link'").bind(ago(1000)).run();
     expect((await page("GET", link)).status).toBe(404);
-    expect((await approve(link)).status).toBe(404);
+    expect((await approve(link, {}, { confirm_code: code })).status).toBe(404);
     expect((await page("POST", link, { action: "deny" })).status).toBe(404);
     const s = await env.DB.prepare("SELECT status, expires_at FROM start_sessions").first<{ status: string; expires_at: string }>();
     expect(s!.status).toBe("pending");
@@ -142,8 +142,8 @@ describe("HTML pages escape every value they show", () => {
   });
 
   it("the page after approving shows it escaped too", async () => {
-    const { link } = await startAndLink(EMAIL);
-    const r = await approve(link);
+    const { link, code } = await startAndLink(EMAIL);
+    const r = await approve(link, {}, { confirm_code: code });
     expect(r.status).toBe(200);
     expect(r.text).not.toContain(EMAIL);
   });
@@ -218,7 +218,7 @@ describe("the owner key never reaches an agent", () => {
     for (const token of [unclaimed.demo?.agent_token, agent_token].filter(Boolean) as string[]) {
       for (const key of keys) {
         const [method, template] = key.split(" ") as [string, string];
-        const path = template.replace(":id", ids[template] ?? inbox.inbox_id).replace(":code", unclaimed.user_code).replace(":token", "a".repeat(32));
+        const path = template.replace(":id", ids[template] ?? inbox.inbox_id).replace(":token", "a".repeat(32));
         const r = method === "GET" || method === "DELETE"
           ? await call(method, path, { token })
           : await call(method, path, { token, body: method === "POST" && template === "/v2/inboxes" ? { for: "acme.com" } : {} });
@@ -425,8 +425,9 @@ describe("secrets are stored as hashes only", () => {
     const linkToken = link.split("/").at(-1)!;
     const pendingLink = JSON.stringify((await env.DB.prepare("SELECT * FROM owner_codes").all()).results);
     expect(pendingLink).not.toContain(linkToken); // stored as a hash while it waits
-    await approve(link);
-    const secrets = [owner_key, agent_token, extra, session.session_secret, session.demo.agent_token, linkToken];
+    await approve(link, {}, { confirm_code: session.user_code });
+    const verifyToken = new URL(session.verify_url).pathname.split("/").at(-1)!;
+    const secrets = [owner_key, agent_token, extra, session.session_secret, session.demo.agent_token, linkToken, verifyToken];
     const tables = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all<{ name: string }>()).results;
     for (const { name } of tables) {
       const text = JSON.stringify((await env.DB.prepare(`SELECT * FROM "${name}"`).all()).results);
@@ -451,10 +452,10 @@ describe("owner codes and sign-in links are deleted once used", () => {
   });
 
   it("removes the sign-in link when the human decides, and keeps it while they have not", async () => {
-    const { link } = await startAndLink("human@example.com");
+    const { link, code } = await startAndLink("human@example.com");
     await page("GET", link);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes WHERE purpose = 'link'").first<number>("n")).toBe(1);
-    await approve(link);
+    await approve(link, {}, { confirm_code: code });
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM owner_codes WHERE purpose = 'link'").first<number>("n")).toBe(0);
   });
 });
@@ -467,7 +468,7 @@ describe("Worker logs carry ids, domains, counts and error names only", () => {
     }
     const { owner_key, agent_token } = await signup("owner-person@example.com");
     const { session, link } = await startAndLink("human-person@example.com");
-    await approve(link);
+    await approve(link, {}, { confirm_code: session.user_code });
     const inbox = (await create(agent_token, { for: "acme.com" })).json;
     const mail = (from: string, auth?: string) =>
       deliver({ from, fromName: "Sender Name Marker", to: inbox.address, subject: "Subject marker Qz7", text: "Your code is 482913\n\nBody marker Kp4", auth });
@@ -494,8 +495,8 @@ describe("Worker logs carry ids, domains, counts and error names only", () => {
 
 describe("a first-run session stores no raw IP", () => {
   it("keeps an HMAC of the network, never the address, anywhere in D1", async () => {
-    const { link } = await startAndLinkFrom("203.0.113.77");
-    await approve(link, { ip: "203.0.113.77" });
+    const { link, code } = await startAndLinkFrom("203.0.113.77");
+    await approve(link, { ip: "203.0.113.77" }, { confirm_code: code });
     const tables = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all<{ name: string }>()).results;
     for (const { name } of tables) {
       const text = JSON.stringify((await env.DB.prepare(`SELECT * FROM "${name}"`).all()).results);
@@ -508,6 +509,6 @@ describe("a first-run session stores no raw IP", () => {
 async function startAndLinkFrom(ip: string) {
   const s = await call("POST", "/v2/start", { body: {}, ip });
   const go = new URL(s.json.verify_url).pathname;
-  await page("POST", go, { email: "human@example.com" }, { ip });
-  return { link: linkPath("human@example.com") };
+  await page("POST", go, { email: "human@example.com", confirm_code: s.json.user_code }, { ip });
+  return { link: linkPath("human@example.com"), code: s.json.user_code as string };
 }

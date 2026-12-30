@@ -311,14 +311,14 @@ describe("each tool", () => {
   });
 
   it("wait_for_approval: an env token still waiting for approval is reported as such", async () => {
-    const me = { status: "waiting_for_approval", claimed: false, verify_url: "https://api.test/go/WXYZ-BCDF", next_step: "Ask your human to open it." };
+    const me = { status: "waiting_for_approval", claimed: false, verify_url: "https://api.test/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e", next_step: "Ask your human to open it." };
     await withToken({ "GET /v2/me": { status: 200, body: me } });
     expect(await h!.call("wait_for_approval")).toMatchObject({ isError: false, json: me });
   });
 
   it("wait_for_approval: passes poll errors through", async () => {
     const api = fakeApi({
-      "POST /v2/start": { status: 201, body: { session_secret: "sms_x", user_code: "WXYZ-BCDF", verify_url: "https://api.test/go/WXYZ-BCDF", expires_at: "e", demo: null } },
+      "POST /v2/start": { status: 201, body: { session_secret: "sms_x", user_code: "WXYZ-BCDF", verify_url: "https://api.test/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e", expires_at: "e", demo: null } },
       "POST /v2/start/poll": { status: 429, body: err("rate_limited") },
     });
     h = await connect(api.fetch);

@@ -7,7 +7,7 @@ export const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ENTITIES[ch]!);
 
 const STYLE =
   "body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:2rem auto;padding:0 1rem;color:#111;background:#fff}" +
-  "h1{font-size:1.4rem}.code{font:600 1.6rem/1.2 ui-monospace,monospace;letter-spacing:.1em}" +
+  "h1{font-size:1.4rem}" +
   "label{display:block;margin:.8rem 0 .2rem}input{font:inherit;padding:.4rem;width:100%;box-sizing:border-box}" +
   "button{font:inherit;padding:.5rem 1rem;margin:.8rem .5rem 0 0;cursor:pointer}" +
   ".error{border-left:4px solid #b00020;padding:.2rem .8rem;background:#fdecee}" +

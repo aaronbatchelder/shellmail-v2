@@ -5,7 +5,8 @@ import { audit } from "../audit";
 import { ApiError, errorBody } from "../lib/errors";
 import { ROUTES, authenticate, authorize, claimRequired, type Principal } from "../policy";
 import { nowIso } from "../lib/time";
-import { formatUserCode } from "../start";
+import { rateKeySecret } from "../lib/ratekeys";
+import { verifyTokenFor, verifyUrlFor } from "../start";
 import { report } from "../sentry";
 
 export type AppEnv = {
@@ -30,11 +31,11 @@ export function createApp(): Hono<AppEnv> {
 
 // The link a token's human should open to approve it, if its session is still pending; else null.
 export async function pendingVerifyUrl(c: Context<AppEnv>, tokenId: string): Promise<string | null> {
-  const code = await c.env.DB
-    .prepare("SELECT user_code FROM start_sessions WHERE token_id = ? AND status = 'pending' AND expires_at > ?")
+  const id = await c.env.DB
+    .prepare("SELECT id FROM start_sessions WHERE token_id = ? AND status = 'pending' AND expires_at > ?")
     .bind(tokenId, nowIso())
-    .first<string>("user_code");
-  return code ? `${new URL(c.req.url).origin}/go/${formatUserCode(code)}` : null;
+    .first<string>("id");
+  return id ? verifyUrlFor(new URL(c.req.url).origin, await verifyTokenFor(rateKeySecret(c.env), id)) : null;
 }
 
 // An unclaimed token is told which link its human should open, if its session is still pending.

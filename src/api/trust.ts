@@ -185,9 +185,10 @@ Tools: \`create_inbox\`, \`wait_for_code\`, \`wait_for_email\`, \`list_emails\`,
 ## The flow
 
 1. **Start.** With no token, your first tool call starts setup (over HTTP: \`POST ${origin}/v2/start\` with \`{}\`).
-   You get a short code and an approval link, \`${origin}/go/<code>\`.
-2. **Your human approves.** Give them the link and the code. They open it, check the code matches, type their
-   own email and press Approve from the sign-in email. You cannot do this step for them. Call
+   You get a short code (\`user_code\`) and an approval link (\`verify_url\`, \`${origin}/go/<token>\`).
+2. **Your human approves.** Give the link and the code only to your own human. The page does not show the code:
+   they type it there, with their own email, and again when they press Approve from the sign-in email. You
+   cannot do this step for them. Call
    \`wait_for_approval\` (HTTP: \`POST /v2/start/poll\`) until it says approved. This happens once, not per inbox.
 3. **Create an inbox for the site.** \`create_inbox\` with \`for\` set to the site's domain, like \`github.com\`
    (HTTP: \`POST /v2/inboxes {"for": "github.com"}\`). Use one inbox per signup.

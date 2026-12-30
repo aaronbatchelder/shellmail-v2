@@ -23,9 +23,12 @@ describe("first run with no token", () => {
 
     expect(r.isError).toBe(false);
     expect(r.json.status).toBe("approval_needed");
-    expect(r.json.verify_url).toBe(`${API}/go/WXYZ-BCDF`);
+    expect(r.json.verify_url).toBe(`${API}/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e`);
     expect(r.json.user_code).toBe("WXYZ-BCDF");
-    expect(String(r.json.message)).toContain(`${API}/go/WXYZ-BCDF`);
+    expect(String(r.json.message)).toContain(`${API}/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e`);
+    // The page never shows the code: the human types it, so it goes only to the agent's own human.
+    expect(String(r.json.message)).toContain("type the code WXYZ-BCDF");
+    expect(String(r.json.message)).toContain("only to your own human");
     expect(String(r.json.next_step)).toContain("wait_for_approval");
     expect(r.json.demo_inbox).toMatchObject({ inbox_id: "ibx_demoaaaaaaaaaaaa", address: "x@try.test" });
     expect(r.text).not.toContain("sms_");
@@ -58,7 +61,7 @@ describe("first run with no token", () => {
 
     const pending = await h.call("wait_for_approval", { wait_seconds: 20 });
     expect(pending.isError).toBe(false);
-    expect(pending.json).toMatchObject({ status: "pending", verify_url: `${API}/go/WXYZ-BCDF`, user_code: "WXYZ-BCDF" });
+    expect(pending.json).toMatchObject({ status: "pending", verify_url: `${API}/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e`, user_code: "WXYZ-BCDF" });
     const poll = api.calls.find((c) => c.path === "/v2/start/poll")!;
     expect(poll.body).toEqual({ session_secret: START_REPLY.body.session_secret, wait: 20 });
 
@@ -92,7 +95,7 @@ describe("first run with no token", () => {
   });
 
   it("uses the demo token before approval and passes the server's claim_required through", async () => {
-    const claim = { error: "claim_required", message: "Not approved yet.", next_step: `Ask your human to open ${API}/go/WXYZ-BCDF and approve this agent.`, verify_url: `${API}/go/WXYZ-BCDF` };
+    const claim = { error: "claim_required", message: "Not approved yet.", next_step: `Ask your human to open ${API}/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e and approve this agent.`, verify_url: `${API}/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e` };
     const api = fakeApi({
       "POST /v2/start": START_REPLY,
       "POST /v2/start/poll": PENDING_REPLY,
@@ -103,7 +106,7 @@ describe("first run with no token", () => {
     const first = await h.call("list_inboxes");
     // The first call of a first run also carries the approval link.
     expect(first.json.inboxes).toHaveLength(1);
-    expect((first.json.first_run as Record<string, unknown>).verify_url).toBe(`${API}/go/WXYZ-BCDF`);
+    expect((first.json.first_run as Record<string, unknown>).verify_url).toBe(`${API}/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e`);
     expect(api.calls.find((c) => c.path === "/v2/inboxes")!.headers.authorization).toBe("Bearer sma_demotoken");
 
     const r = await h.call("create_inbox", { for: "github.com" });
@@ -118,7 +121,8 @@ describe("first run with no token", () => {
     expect(start.json.demo_inbox).toBeNull();
     const r = await h.call("wait_for_code", { inbox_id: "ibx_aaaaaaaaaaaaaaaa" });
     expect(r.isError).toBe(true);
-    expect(r.json).toMatchObject({ error: "approval_pending", verify_url: `${API}/go/WXYZ-BCDF`, user_code: "WXYZ-BCDF" });
+    expect(r.json).toMatchObject({ error: "approval_pending", verify_url: `${API}/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e`, user_code: "WXYZ-BCDF" });
+    expect(String(r.json.next_step)).toContain("type the code WXYZ-BCDF");
     expect(String(r.json.next_step)).toContain("wait_for_approval");
     expect(api.count("GET /v2/inboxes/ibx_aaaaaaaaaaaaaaaa/code")).toBe(0);
   });

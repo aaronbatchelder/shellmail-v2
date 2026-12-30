@@ -41,6 +41,13 @@ export const SESSION_SECRET = /^sms_[a-z2-7]{32}$/;
 // return the same token after approval. Only the session secret's holder can compute it.
 export const agentTokenFor = async (sessionSecret: string) => `sma_${await hmacBase32(sessionSecret, "shellmail-agent-token")}`;
 
+// The approval page's address, /go/<token>. Derived from the session id with a server secret
+// (rateKeySecret), so poll can return the same URL while only sha256 of it is stored (start_sessions.verify_hash).
+// It never carries the user code: the human types that code on the page, from what their own agent shows.
+export const VERIFY_TOKEN = /^[a-z2-7]{32}$/;
+export const verifyTokenFor = (serverSecret: string, sessionId: string) => hmacBase32(serverSecret, `shellmail go verify v1:${sessionId}`);
+export const verifyUrlFor = (origin: string, token: string) => `${origin}/go/${token}`;
+
 // "<channel>/<version>", as the ShellMail-Client header. Shown to the human on the approval page, so nothing
 // else (no spaces, markup or prose) is kept.
 const CLIENT_RE = /^[a-z][a-z0-9-]{0,30}\/[0-9A-Za-z.+-]{1,32}$/;

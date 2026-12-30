@@ -87,7 +87,7 @@ export const START_REPLY = {
   body: {
     session_secret: "sms_abcdefghijklmnopqrstuvwxyz234567",
     user_code: "WXYZ-BCDF",
-    verify_url: `${API}/go/WXYZ-BCDF`,
+    verify_url: `${API}/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e`,
     expires_at: "2026-12-30T00:00:00.000Z",
     poll_interval_s: 2,
     demo: { agent_token: "sma_demotoken", inbox_id: "ibx_demoaaaaaaaaaaaa", address: "x@try.test", expires_at: "2026-12-27T01:00:00.000Z" },
@@ -100,4 +100,4 @@ export const APPROVED_REPLY = {
   body: { status: "approved", agent_token: "sma_demotoken", profile: "sandbox", approved_by: "a•••@example.com", message: "Approved by a•••@example.com." },
 };
 
-export const PENDING_REPLY = { status: 200, body: { status: "pending", expires_at: "2026-12-30T00:00:00.000Z", verify_url: `${API}/go/WXYZ-BCDF`, poll_interval_s: 2 } };
+export const PENDING_REPLY = { status: 200, body: { status: "pending", expires_at: "2026-12-30T00:00:00.000Z", verify_url: `${API}/go/7kq2xv4mz3hd5npw6rbt2yfj4cs3ga5e`, poll_interval_s: 2 } };

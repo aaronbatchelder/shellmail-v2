@@ -20,7 +20,7 @@ export async function whoAmI(c: Context<AppEnv>) {
       claimed: false,
       verify_url: url,
       next_step: url
-        ? `Ask your human to open ${url} and approve this agent. Once they do, this same token works on every Sandbox route; no new token is issued.`
+        ? `Give your human, and no one else, ${url} and your user_code: the page asks them to type the code to approve this agent. Once they do, this same token works on every Sandbox route; no new token is issued.`
         : "This session can no longer be approved. Start a new one (POST /v2/start).",
     });
   }

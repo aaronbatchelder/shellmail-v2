@@ -97,10 +97,10 @@ describe("error messages", () => {
 });
 
 describe("route templates", () => {
-  it("templates the approval pages' codes and links", () => {
+  it("templates the approval pages' links", () => {
     const out = scrubEvent({
       transaction: "POST /go/link/abcdefghijklmnopqrstuvwxyz234567",
-      request: { method: "GET", url: "https://shellmail.test/go/WXYZ-BCDF?email=owner%40example.com" },
+      request: { method: "GET", url: "https://shellmail.test/go/abcdefghijklmnopqrstuvwxyz234567?email=owner%40example.com" },
     } as unknown as Sentry.ErrorEvent);
     expect(out.transaction).toBe("POST /go/link/:param");
     expect(out.request!.url).toBe("https://shellmail.test/go/:param");
