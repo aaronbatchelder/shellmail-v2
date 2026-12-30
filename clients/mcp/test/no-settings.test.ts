@@ -43,11 +43,13 @@ function checkTools(tools: Tool[]) {
     for (const [prop, schema] of Object.entries(t.inputSchema.properties ?? {})) {
       expect((schema as { description?: string }).description, `${t.name}.${prop}`).toBeTruthy();
     }
-    expect(t.inputSchema.required ?? [], t.name).not.toContain("for");
   }
+  // `for` is required on create_inbox (null only with any_sender: true), and only there.
+  for (const t of tools) if (t.name !== "create_inbox") expect(t.inputSchema.required ?? [], t.name).not.toContain("for");
   const create = tools.find((t) => t.name === "create_inbox")!;
-  expect(create.description).toContain("Always set `for`");
-  expect((create.inputSchema.properties!.for as { description: string }).description).toContain("Strongly recommended");
+  expect(create.inputSchema.required).toContain("for");
+  expect(create.description).toContain("`for` is required");
+  expect((create.inputSchema.properties!.for as { description: string }).description).toMatch(/^Required\./);
 }
 
 describe("with no settings (in process)", () => {
