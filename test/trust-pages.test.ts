@@ -153,7 +153,7 @@ describe.each([
     expect(r.text).toContain("Server: https://shellmail.test");
     expect(r.text).toContain("`shellmail.test`");
     expect(r.text).toContain("claude mcp add shellmail --scope user -e SHELLMAIL_API_URL=https://shellmail.test -- node");
-    expect(r.text).toContain("https://shellmail.test/go/<code>");
+    expect(r.text).toContain("https://shellmail.test/go/<token>");
     for (const s of ["create_inbox", "wait_for_code", "wait_for_approval", "`for`", "next_step", "held_for_owner", "arrived_unrequested"]) {
       expect(r.text).toContain(s);
     }

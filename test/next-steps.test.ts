@@ -80,7 +80,7 @@ describe("approval says the same token keeps working", () => {
 
   it("poll refuses an approved session more than 7 days after approval, even if retention has not run", async () => {
     const { session, link } = await startAndLink("late@example.com");
-    await approve(link);
+    await approve(link, {}, { confirm_code: session.user_code });
     const old = new Date(Date.now() - 7 * 24 * 3_600_000 - 1000).toISOString();
     await env.DB.prepare("UPDATE start_sessions SET approved_at = ? WHERE status = 'approved'").bind(old).run();
     const p = await poll(session.session_secret);
@@ -90,7 +90,7 @@ describe("approval says the same token keeps working", () => {
 
   it("poll says token_revoked, not that the token works, once the human revoked it", async () => {
     const { session, link } = await startAndLink("rev@example.com");
-    await approve(link);
+    await approve(link, {}, { confirm_code: session.user_code });
     await env.DB.prepare("UPDATE tokens SET revoked_at = ? WHERE id = (SELECT token_id FROM start_sessions WHERE status = 'approved')").bind(new Date().toISOString()).run();
     const p = await poll(session.session_secret);
     expect(p.status).toBe(410);
@@ -100,7 +100,7 @@ describe("approval says the same token keeps working", () => {
 
   it("the approved poll says agent_token is the same token, already working", async () => {
     const { session, link } = await startAndLink("same@example.com");
-    await approve(link);
+    await approve(link, {}, { confirm_code: session.user_code });
     const p = await poll(session.session_secret);
     expect(p.json.agent_token).toBe(session.demo.agent_token);
     expect(p.json.message).toMatch(/same token/);

@@ -20,7 +20,9 @@ describe("POST /v2/start", () => {
     const j = r.json;
     expect(j.session_secret).toMatch(/^sms_[a-z2-7]{32}$/);
     expect(j.user_code).toMatch(new RegExp(`^[${USER_CODE_ALPHABET}]{4}-[${USER_CODE_ALPHABET}]{4}$`));
-    expect(j.verify_url).toBe(`https://shellmail.test/go/${j.user_code}`);
+    // The link carries no code: the human types the code on the page.
+    expect(j.verify_url).toMatch(/^https:\/\/shellmail\.test\/go\/[a-z2-7]{32}$/);
+    expect(j.message).toContain("only to your own human");
     expect(Date.parse(j.expires_at) - Date.now()).toBeGreaterThan(71.9 * HOUR);
     expect(j.poll_interval_s).toBe(2);
     expect(j.demo.agent_token).toMatch(/^sma_[a-z2-7]{32}$/);

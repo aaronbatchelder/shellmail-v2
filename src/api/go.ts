@@ -14,15 +14,15 @@ import { ApiError } from "../lib/errors";
 import { DAY, HOUR, takeRate } from "../lib/ratelimit";
 import { ipBuckets, rateKeySecret } from "../lib/ratekeys";
 import { isoIn, nowIso } from "../lib/time";
-import { LINK_TTL_MS, formatUserCode, parseUserCode } from "../start";
+import { LINK_TTL_MS, VERIFY_TOKEN, parseUserCode } from "../start";
 import { turnstile, turnstileMode, type TurnstileExpect } from "../turnstile";
 import { errorBox, esc, paragraph, renderPage } from "../web/pages";
 import { normEmail, rateLimitCodes, takeMailBudget } from "./owners";
 import { funnel } from "./start";
 
-// Approve-page attempts per user code in a day: link requests (failed Turnstile checks included) and decisions.
+// Approve-page attempts per session in a day: link requests (failed Turnstile and code checks included) and decisions.
 const ATTEMPTS_PER_CODE = 10;
-// Lookups of a code or link that matches nothing, per /24 or /48 in an hour: guessing codes is slow.
+// Lookups of a /go link that matches nothing, per /24 or /48 in an hour: guessing links is slow.
 const MISSES_PER_NETWORK = 30;
 // And across everyone: past this, the pages answer 503 for an hour and the flood is reported once.
 const MISSES_GLOBAL_PER_HOUR = 2000;
@@ -53,7 +53,7 @@ class PageError extends Error {
   }
 }
 
-const notFound = () => new PageError(404, "Link not found", "This code or link has expired, was already used, or does not exist. Ask your agent to start again.");
+const notFound = () => new PageError(404, "Link not found", "This link has expired, was already used, or does not exist. Ask your agent to start again.");
 
 // Errors become pages: an ApiError (rate limits, mailer_busy, ...) shows its message and next step.
 export function pageRoute(handler: (c: Context<AppEnv>) => Promise<Response>): Handler<AppEnv> {
@@ -72,29 +72,38 @@ async function countMiss(c: Context<AppEnv>): Promise<never> {
   if (!(await takeRate(c.env.DB, "go-miss-global", MISSES_GLOBAL_PER_HOUR, HOUR))) {
     track(c.env, "go_abuse", { kind: "miss_flood" });
     if (await takeRate(c.env.DB, "go-miss-flood-reported", 1, HOUR)) report.message("go_miss_flood");
-    throw new PageError(503, "Busy", "Too many codes or links that match nothing are being tried right now. Try again in an hour.");
+    throw new PageError(503, "Busy", "Too many links that match nothing are being tried right now. Try again in an hour.");
   }
   const { wide } = await ipBuckets(ipOf(c), rateKeySecret(c.env));
   if (!(await takeRate(c.env.DB, `go-miss:${wide}`, MISSES_PER_NETWORK, HOUR))) {
-    throw new PageError(429, "Too many tries", "Too many codes or links that match nothing came from your network. Wait an hour and try again.");
+    throw new PageError(429, "Too many tries", "Too many links that match nothing came from your network. Wait an hour and try again.");
   }
   throw notFound();
 }
 
+// The session behind /go/<token> (verify_url), found by the token's hash. The URL never holds the user code.
 async function pendingSession(c: Context<AppEnv>): Promise<Session> {
-  const code = parseUserCode(c.req.param("code") ?? "");
-  const s = code
+  const token = c.req.param("token") ?? "";
+  const s = VERIFY_TOKEN.test(token)
     ? await c.env.DB
-        .prepare(`SELECT ${SESSION_COLUMNS} FROM start_sessions s WHERE s.user_code = ? AND s.status = 'pending' AND s.expires_at > ?`)
-        .bind(code, nowIso())
+        .prepare(`SELECT ${SESSION_COLUMNS} FROM start_sessions s WHERE s.verify_hash = ? AND s.status = 'pending' AND s.expires_at > ?`)
+        .bind(await sha256Hex(token), nowIso())
         .first<Session>()
     : null;
   return s ?? countMiss(c);
 }
 
+// The human types the code their agent shows. No /go page shows it, so only someone who sees the agent can.
+const typedCodeMatches = (s: Session, typed: string) => parseUserCode(typed) === s.user_code;
+const WRONG_CODE = "That is not the code your agent shows. Check it and try again, or close this page.";
+
+const codeField = () =>
+  `<label for="confirm_code">Type the code your agent shows you</label>` +
+  `<input id="confirm_code" name="confirm_code" autocomplete="off" required maxlength="12" placeholder="WXYZ-BCDF">`;
+
 async function spendAttempt(c: Context<AppEnv>, s: Session): Promise<void> {
   if (!(await takeRate(c.env.DB, `go-code:${s.id}`, ATTEMPTS_PER_CODE, DAY))) {
-    throw new PageError(429, "Too many tries", "This code has been tried too many times today. Ask your agent to start again.");
+    throw new PageError(429, "Too many tries", "This approval has been tried too many times today. Ask your agent to start again.");
   }
 }
 
@@ -105,13 +114,9 @@ const unavailable = () =>
     "This ShellMail server has no Turnstile keys, so it cannot send sign-in links. Sign up with POST /v2/owners instead, or ask whoever runs it to set TURNSTILE_SITE_KEY and TURNSTILE_SECRET.",
   );
 
-// `showCode: false` on the page that adds an agent to an existing account: there the owner must type the
-// code their own agent shows, so the page must not show it.
-const describeAgent = (s: Session, showCode = true) =>
-  (showCode
-    ? `<p>An agent${s.client ? ` (<code>${esc(s.client)}</code>)` : ""} asked to use ShellMail. Check that your agent shows this code:</p>` +
-      `<p class="code">${esc(formatUserCode(s.user_code))}</p>`
-    : `<p>An agent${s.client ? ` (<code>${esc(s.client)}</code>)` : ""} asked to be added to your ShellMail account.</p>`) +
+// Never the code: the human must type it from what their own agent shows.
+const describeAgent = (s: Session, existing = false) =>
+  `<p>An agent${s.client ? ` (<code>${esc(s.client)}</code>)` : ""} asked ${existing ? "to be added to your ShellMail account" : "to use ShellMail"}.</p>` +
   (s.country ? paragraph(`The request came from country ${s.country}.`) : "");
 
 const expectFor = (c: Context<AppEnv>, action: TurnstileExpect["action"]): TurnstileExpect => ({ hostname: new URL(c.req.url).hostname, action });
@@ -137,7 +142,9 @@ function startForm(c: Context<AppEnv>, s: Session, opts: { email?: string; error
   const body =
     describeAgent(s) +
     (opts.error ? errorBox(opts.error) : "") +
-    `<form method="post" action="/go/${esc(formatUserCode(s.user_code))}">` +
+    // Posts back to this same /go/<token> address.
+    `<form method="post">` +
+    codeField() +
     `<label for="email">Your email</label>` +
     `<input id="email" name="email" type="email" autocomplete="email" required maxlength="254" value="${esc(email)}">` +
     (mode === "on" ? widget(c, "go-link") : "") +
@@ -166,8 +173,7 @@ function linkMail(c: Context<AppEnv>, s: Session, token: string) {
   return {
     subject: "Approve your agent on ShellMail",
     text:
-      // Never the code: approving into an existing account means typing the code the owner's own agent shows,
-      // and the same mail goes to new and existing accounts alike.
+      // Never the code: every approval means typing the code the human's own agent shows.
       `An agent${s.client ? ` (${s.client})` : ""} asked to use ShellMail.\n\n` +
       `If that was your agent, open this link to approve or deny it:\n${url}\n\n` +
       "The link expires in 24 hours. If you did not ask for this, ignore this email: nothing happens until someone presses Approve.",
@@ -178,7 +184,7 @@ const alreadySentElsewhere = () =>
   new PageError(
     409,
     "A sign-in link was already sent",
-    "A sign-in link for this code was already sent to another address. If that wasn't you, ask your agent to start again for a new code.",
+    "A sign-in link for this agent was already sent to another address. If that wasn't you, ask your agent to start again.",
   );
 
 export const sendLink = pageRoute(async (c) => {
@@ -198,8 +204,10 @@ export const sendLink = pageRoute(async (c) => {
   if (mode === "on" && !(await turnstile.verify(c.env, field("cf-turnstile-response"), ipOf(c), expectFor(c, "go-link")))) {
     return startForm(c, s, { email, error: "The check that you are a person did not pass. Try again.", status: 403 });
   }
-  // Once a link went to one address, a code someone else has seen can't send another to theirs: the
-  // approval stays with the first email. The agent can start a new session.
+  // Checked before anything is claimed or sent: a wrong code leaves the session as it was (the attempt is spent).
+  if (!typedCodeMatches(s, field("confirm_code"))) return startForm(c, s, { email, error: WRONG_CODE, status: 400 });
+  // Once a link went to one address, no other address can get one: the approval stays with the first
+  // email. The agent can start a new session.
   if (s.link_sent_at && s.email !== email) throw alreadySentElsewhere();
   await rateLimitCodes(c, email);
   // A blocked owner (scripts/block-owner.mjs) is sent nothing, with the same page as anyone else.
@@ -306,7 +314,7 @@ async function linkForm(c: Context<AppEnv>, s: LinkedSession, opts: { error?: st
   const existing = await c.env.DB.prepare("SELECT 1 FROM owners WHERE email = ? AND tier = 'verified'").bind(s.link_email).first();
   const check = turnstileMode(c.env) === "on" && !(await sameBrowser(c, s));
   const body =
-    describeAgent(s, !existing) +
+    describeAgent(s, Boolean(existing)) +
     (existing
       ? `<p class="error" role="alert"><strong>Someone may have sent you this link to get into your account.</strong> ` +
         `Approve only if your own agent asked for it just now and shows you a code. Approving gives that agent ` +
@@ -314,10 +322,7 @@ async function linkForm(c: Context<AppEnv>, s: LinkedSession, opts: { error?: st
       : paragraph(`Approve creates your ShellMail account for ${s.link_email}, with this agent on it.`)) +
     (opts.error ? errorBox(opts.error) : "") +
     `<form method="post">` +
-    (existing
-      ? `<label for="confirm_code">Type the code your agent shows you</label>` +
-        `<input id="confirm_code" name="confirm_code" autocomplete="off" required maxlength="12" placeholder="WXYZ-BCDF">`
-      : "") +
+    codeField() +
     (check ? paragraph("This is not the browser that asked for the link, so please confirm you are a person.") + widget(c, "go-approve") : "") +
     `<button type="submit" name="action" value="approve">Approve</button>` +
     `<button type="submit" name="action" value="deny" formnovalidate>Deny</button></form>` +
@@ -376,13 +381,13 @@ async function approveSession(c: Context<AppEnv>, s: LinkedSession, confirmCode:
   if (await isBlockedEmail(c, s.link_email)) {
     throw new PageError(403, "This account is blocked", "The ShellMail account for this email is blocked, so it can't approve agents.");
   }
-  const existing = await c.env.DB.prepare("SELECT id FROM owners WHERE email = ? AND tier = 'verified'").bind(s.link_email).first<string>("id");
-  if (!existing) return createOwnerFrom(c, s);
-  // The page doesn't show the code: only someone who sees the requesting agent can type it.
-  if (parseUserCode(confirmCode) !== s.user_code) {
+  // Every approval, new account or existing: no page shows the code, so only someone who sees the
+  // requesting agent can type it.
+  if (!typedCodeMatches(s, confirmCode)) {
     return linkForm(c, s, { error: "That is not the code your agent shows. Check it, or press Deny.", status: 400 });
   }
-  return addToOwner(c, s, existing);
+  const existing = await c.env.DB.prepare("SELECT id FROM owners WHERE email = ? AND tier = 'verified'").bind(s.link_email).first<string>("id");
+  return existing ? addToOwner(c, s, existing) : createOwnerFrom(c, s);
 }
 
 // The email has an owner: the session's token (and its demo inbox) move to that owner. Its owner key is

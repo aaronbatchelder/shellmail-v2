@@ -31,8 +31,8 @@ export const ROUTES: Record<string, RouteRule> = {
   "POST /v2/start": { auth: "none" },
   "POST /v2/start/poll": { auth: "none" },
   // HTML pages for the human (src/api/go.ts).
-  "GET /go/:code": { auth: "none" },
-  "POST /go/:code": { auth: "none" },
+  "GET /go/:token": { auth: "none" },
+  "POST /go/:token": { auth: "none" },
   "GET /go/link/:token": { auth: "none" },
   "POST /go/link/:token": { auth: "none" },
   "GET /go/notice/:token": { auth: "none" },
@@ -98,7 +98,7 @@ export const claimRequired = (verifyUrl?: string) =>
     "claim_required",
     "This agent has not been approved by its human yet, so only the demo inbox works.",
     // The token itself is what gets approved (src/api/go.ts): it is never replaced.
-    `Ask your human to open ${verifyUrl ?? "the verify_url your session start returned"} and approve this agent. After that this same token works here; no new token is issued.`,
+    `Give your human, and no one else, ${verifyUrl ?? "the verify_url your session start returned"} and your user_code: the page asks them to type the code to approve this agent. After that this same token works here; no new token is issued.`,
     verifyUrl ? { verify_url: verifyUrl } : {},
   );
 

@@ -61,7 +61,7 @@ describe("a blocked owner", () => {
     await block();
     memoryOutbox.length = 0;
     const s = await start();
-    const sent = await page("POST", goPath(s.json.verify_url), { email: EMAIL });
+    const sent = await page("POST", goPath(s.json.verify_url), { confirm_code: s.json.user_code, email: EMAIL });
     expect(sent.status).toBe(200);
     expect(memoryOutbox.filter((m) => m.to === EMAIL)).toEqual([]);
     const tier = await env.DB.prepare("SELECT tier FROM owners WHERE email = ?").bind(EMAIL).first<string>("tier");
@@ -72,7 +72,7 @@ describe("a blocked owner", () => {
     await signup(EMAIL);
     memoryOutbox.length = 0;
     const s = await start();
-    await page("POST", goPath(s.json.verify_url), { email: EMAIL });
+    await page("POST", goPath(s.json.verify_url), { confirm_code: s.json.user_code, email: EMAIL });
     const link = linkPath(EMAIL);
     await block();
     const r = await approve(link, {}, { confirm_code: s.json.user_code });

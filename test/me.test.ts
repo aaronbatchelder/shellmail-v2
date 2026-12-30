@@ -50,8 +50,8 @@ describe("GET /v2/me", () => {
 
   it("shows the same token as approved, masked, once the human approves", async () => {
     const s = await start();
-    await page("POST", goPath(s.json.verify_url), { email: "new@example.com" });
-    await approve(linkPath("new@example.com"));
+    await page("POST", goPath(s.json.verify_url), { confirm_code: s.json.user_code, email: "new@example.com" });
+    await approve(linkPath("new@example.com"), {}, { confirm_code: s.json.user_code });
     const r = await me(s.json.demo.agent_token);
     expect(r.json).toMatchObject({ status: "approved", claimed: true, profile: "sandbox", owner: "n•••@example.com" });
     expect(r.json).not.toHaveProperty("verify_url");
