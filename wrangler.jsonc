@@ -31,8 +31,35 @@
   "triggers": { "crons": ["17 * * * *", "41 3 * * MON"] },
   // Staging: a separate Worker, database and bucket on a test subdomain. Never route shellmail.ai itself here (v1 is live).
   "env": {
+    // Production (wrangler deploy --env production): the API and approval pages on api.shellmail.ai (a custom domain
+    // attached in Cloudflare, not here), inbox addresses on shellmail.email. No workers.dev or preview addresses.
+    "production": {
+      "name": "shellmail-v2",
+      "workers_dev": false,
+      "preview_urls": false,
+      "d1_databases": [
+        { "binding": "DB", "database_name": "shellmail-v2", "database_id": "ac1b4e95-36d7-4600-86e0-b0b3ef5810c3", "migrations_dir": "migrations" }
+      ],
+      "r2_buckets": [{ "binding": "MAIL", "bucket_name": "shellmail-v2-mail" }],
+      "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "shellmail_v2_events" }],
+      "vars": {
+        "DOMAIN": "shellmail.email",
+        "MAIL_FROM": "ShellMail <noreply@shellmail.ai>",
+        // The service's own domains are never owner emails.
+        "RESERVED_EMAIL_DOMAINS": "shellmail.ai,shellmail.dev",
+        "OWNER_MAIL_DAILY_CAP": "1000",
+        "TURNSTILE_SITE_KEY": "0x4AAAAAAHJjFlTTNaIxsJK_",
+        "TRUSTED_AUTHSERV_ID": "mx.cloudflare.net",
+        "MAILER_MODE": "resend",
+        "SENTRY_ENVIRONMENT": "production"
+      },
+      "observability": { "enabled": true },
+      "triggers": { "crons": ["17 * * * *", "41 3 * * MON"] }
+    },
     "staging": {
       "name": "shellmail-v2-staging",
+      // Staging keeps its workers.dev address until it gets a custom domain.
+      "workers_dev": true,
       "d1_databases": [
         { "binding": "DB", "database_name": "shellmail-v2-staging", "database_id": "5c1f574a-db3e-4e5b-a97b-1e592fc9d69c", "migrations_dir": "migrations" }
       ],

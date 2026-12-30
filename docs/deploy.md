@@ -128,3 +128,17 @@ Limits:
 Retention runs two more steps, `unclaimed` and `start_sessions` (both reported to Sentry by name on failure): unclaimed owners past 72 hours (or denied) lose their inboxes, mail, links, sessions, audit rows, tokens and owner row. Those that never had an inbox go in bulk, up to 1,000 a run in six statements; those with a demo inbox at most 100 and `RETENTION_MAX_INBOXES` a run. Approved sessions are kept until 7 days after approval (poll refuses them after that), then go with their links.
 
 Funnel counters: the `start_funnel` event (steps `start_created`, `demo_issued`, `demo_code_sent`, `demo_code_returned`, `link_sent`, `approved`, `denied`, `expired_unapproved`, by client channel), `owner_code_email` purposes `link` and `notice`, and `go_abuse{miss_flood}`. The weekly readout prints a "First run" line.
+
+## Hosted production
+
+The hosted service is `wrangler deploy --env production` (Worker `shellmail-v2`): the API and approval pages on
+`api.shellmail.ai`, attached as a Workers custom domain in Cloudflare, and inbox addresses on `shellmail.email`,
+whose Email Routing catch-all sends mail to the Worker. It has no workers.dev or preview address.
+
+1. `wrangler d1 migrations apply shellmail-v2 --env production --remote`
+2. Secrets, each with `wrangler secret put <NAME> --env production`: `RATE_KEY_SECRET` (random, 32+ bytes),
+   `TURNSTILE_SECRET` (the widget for `api.shellmail.ai`), `RESEND_API_KEY` (a key whose account has the
+   `MAIL_FROM` domain verified) and `SENTRY_DSN`.
+3. `wrangler deploy --env production`
+4. Attach `api.shellmail.ai` to the Worker, and point `shellmail.email`'s Email Routing catch-all at it.
+5. Check `https://api.shellmail.ai/health`, then run a first-run approval and a real signup end to end.
