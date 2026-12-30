@@ -1,4 +1,5 @@
-// src/turnstile.ts — Cloudflare Turnstile on the /go pages, where a browser is present.
+// src/turnstile.ts — Cloudflare Turnstile on the /go pages and on owner signup and recovery (POST /v2/owners,
+// /v2/owners/recover and their /signup and /recover pages).
 // "on": both keys are set. "dev": neither is needed, because the mailer only writes to memory (tests, local
 // dev). "unavailable": a real mailer without Turnstile; the pages that send mail fail closed (docs/deploy.md).
 import type { Env } from "./env";
@@ -20,7 +21,7 @@ const MAX_TOKEN = 2048;
 // check, a token solved on another site using our (public) site key, or on another of our pages, would pass.
 export interface TurnstileExpect {
   hostname: string;
-  action: "go-link" | "go-approve" | "go-notice";
+  action: "go-link" | "go-approve" | "go-notice" | "owner-signup" | "owner-recover";
 }
 
 // An object, so tests can replace verify(). Any failure (network, timeout, a bad answer) is a failed check.

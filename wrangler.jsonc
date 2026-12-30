@@ -20,7 +20,7 @@
   // in a rolling window, deleted ones included. LIVE_INBOX_CAP (default 10, at most 500): live inboxes per owner.
   // No-signup first run (docs/deploy.md): optional vars TRY_DOMAIN (demo inboxes; unset = no demo), START_DEMO_DAILY_CAP
   // (default 1000), START_HOURLY_CAP (default 200), DEMO_FROM (default demo@DOMAIN), TURNSTILE_SITE_KEY, and secret TURNSTILE_SECRET. Without both
-  // Turnstile keys the sign-in link page fails closed (it works keyless only with MAILER_MODE=memory).
+  // Turnstile keys the sign-in link page and owner signup and recovery fail closed (they work keyless only with MAILER_MODE=memory).
   "vars": {
     "DOMAIN": "shellmail.ai",
     "TRUSTED_AUTHSERV_ID": "mx.cloudflare.net",

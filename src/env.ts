@@ -37,7 +37,7 @@ export interface Env {
   START_DEMO_DAILY_CAP?: string;
   // Sender of the demo code mail, and the only address a demo inbox accepts mail from (default demo@DOMAIN).
   DEMO_FROM?: string;
-  // Turnstile on the /go approval pages. Both are needed; see docs/deploy.md for running without them.
+  // Turnstile on the /go approval pages and owner signup and recovery. Both are needed; see docs/deploy.md for running without them.
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET?: string;
   // Worker secret keying the IP and per-email rate-limit buckets (HMAC). Optional only for local dev: hosted must set it.

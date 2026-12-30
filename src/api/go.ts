@@ -111,7 +111,7 @@ const unavailable = () =>
   new PageError(
     503,
     "Sign-in by link is not available",
-    "This ShellMail server has no Turnstile keys, so it cannot send sign-in links. Sign up with POST /v2/owners instead, or ask whoever runs it to set TURNSTILE_SITE_KEY and TURNSTILE_SECRET.",
+    "This ShellMail server has no Turnstile keys, so it cannot send sign-in links. Ask whoever runs it to set TURNSTILE_SITE_KEY and TURNSTILE_SECRET.",
   );
 
 // Never the code: the human must type it from what their own agent shows.
@@ -160,7 +160,7 @@ export const showStart = pageRoute(async (c) => {
 });
 
 // The submitted form's text fields (files and repeated fields count as empty).
-async function formOf(c: Context<AppEnv>): Promise<(name: string) => string> {
+export async function formOf(c: Context<AppEnv>): Promise<(name: string) => string> {
   const form = await c.req.parseBody();
   return (name) => {
     const v = form[name];

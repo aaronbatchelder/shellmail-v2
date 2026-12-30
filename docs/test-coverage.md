@@ -90,6 +90,7 @@ Test files are under `test/` unless they start with `clients/` or `scripts/`.
 | Existing account: warning, typed code, notice email with a POST-only revoke | `review-regressions.test.ts` (I-5) | covered | covered |
 | Deny revokes the token at once | `go.test.ts` (deny revokes the token) | covered | covered |
 | Reserved and ShellMail domains are refused as owner emails | `signup-gate.test.ts` (reserved owner emails), `demo.test.ts` | covered | covered |
+| Turnstile on `POST /v2/owners` and `/v2/owners/recover` and their `/signup` and `/recover` pages, failing closed without keys on a real mailer; no limit or budget spent without a passing token | `owners-turnstile.test.ts` | not covered | covered |
 | Signup and recovery answer the same whether or not the account exists | `owners.test.ts`, `owners-security.test.ts`, `signup-gate.test.ts` | covered | covered |
 | HTML pages escape every value they show | `go.test.ts` (escapes what was typed), `trust-pages.test.ts` (escapes config), `doc-promises.test.ts` (HTML pages escape every value they show) | partly | covered |
 | HTML pages send no-store, no-referrer and a strict CSP | `go.test.ts` (sends safe headers) | covered | covered |

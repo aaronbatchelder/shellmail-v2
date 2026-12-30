@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryOutbox } from "../src/mailer";
 import { ipPrefixes, rateIdentity } from "../src/lib/ratekeys";
+import { turnstile } from "../src/turnstile";
 import { call, emailKey, signup } from "./helpers";
 
 const start = (email: string, opts: Parameters<typeof call>[2] = {}) => call("POST", "/v2/owners", { ...opts, body: { email } });
@@ -403,7 +404,9 @@ describe("RATE_KEY_SECRET with a real mailer", () => {
     const logs = vi.spyOn(console, "error").mockImplementation(() => {});
     const fetched = vi.fn(async () => new Response("{}"));
     vi.stubGlobal("fetch", fetched);
-    const hosted = { MAILER_MODE: "resend" as const, RESEND_API_KEY: "k", RATE_KEY_SECRET: secret };
+    // A real mailer needs Turnstile on signup and recovery; the check itself is stubbed to pass.
+    vi.spyOn(turnstile, "verify").mockResolvedValue(true);
+    const hosted = { MAILER_MODE: "resend" as const, RESEND_API_KEY: "k", RATE_KEY_SECRET: secret, TURNSTILE_SITE_KEY: "site", TURNSTILE_SECRET: "secret" };
     for (const [path, body] of [["/v2/owners", { email: "h@example.com" }], ["/v2/owners/recover", { email: "h@example.com" }], ["/v2/owners/verify", { email: "h@example.com", code: "123456" }]] as const) {
       const r = await call("POST", path, { body, ip: "203.0.113.5", env: hosted });
       expect(r.status).toBe(503);

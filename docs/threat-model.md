@@ -148,7 +148,7 @@ flowchart LR
 | Threat | Mitigation | Residual risk |
 |---|---|---|
 | **Consent phishing.** Getting a human to approve the attacker's agent into the human's existing account | The email is typed by the human, never prefilled. Turnstile on the sign-in page, and on approvals from a different browser. Only a POST decides, so mail scanners that open links approve nothing. For an existing account: a warning, the code must be typed from the owner's own agent, a notice email with a revoke link, and 24 hours of probation (3 live inboxes) | A human who approves a session they did not start, and confirms the code, has approved it |
-| **Using ShellMail to email people** | Sign-in links from `/go` need Turnstile (the page fails closed without it on a real mailer). All owner mail (`/go` links and the 6-digit codes from `POST /v2/owners` and `POST /v2/owners/recover`) is limited per address (5 an hour, 10 a day), per network (20 an hour per /32 or /64, 80 per /24 or /48), and by a service-wide daily budget (`OWNER_MAIL_DAILY_CAP`). ShellMail addresses and reserved domains (`.invalid`, `.test` and similar) are refused | **`POST /v2/owners` has no Turnstile.** A script can make it send a setup code to any address that is not refused, within the limits above, and can use up the service-wide budget. `POST /v2/owners/recover` mails only existing accounts but spends the budget either way. An empty budget blocks new sign-ups and recoveries for up to a day (a deliberate trade, see [deploy notes](deploy.md)) |
+| **Using ShellMail to email people** | Sign-in links from `/go`, and the 6-digit codes from `POST /v2/owners` and `POST /v2/owners/recover` (and their `/signup` and `/recover` pages), need Turnstile; each fails closed without it on a real mailer, and a request without a passing check spends no limit and no budget. All owner mail (`/go` links and the 6-digit codes from `POST /v2/owners` and `POST /v2/owners/recover`) is limited per address (5 an hour, 10 a day), per network (20 an hour per /32 or /64, 80 per /24 or /48), and by a service-wide daily budget (`OWNER_MAIL_DAILY_CAP`). ShellMail addresses and reserved domains (`.invalid`, `.test` and similar) are refused | Turnstile slows scripts but does not stop someone who passes it again and again. Within the limits above they can make ShellMail send codes to addresses that are not refused, and use up the service-wide budget. `POST /v2/owners/recover` mails only existing accounts but spends the budget either way. An empty budget blocks new sign-ups and recoveries for up to a day (a deliberate trade, see [deploy notes](deploy.md)) |
 
 ### Operator and platform
 
@@ -231,10 +231,10 @@ are secret, and finding a way past a mitigation described above is still a valid
 14. **It does not protect what happens after the code.** ShellMail does not see the account the agent creates,
     the password it chooses, or what it does next.
 
-15. **The signup API can be used to send setup codes without a human check.** `POST /v2/owners` has no
-    Turnstile, so a script can make ShellMail email a 6-digit code to any address it does not refuse, within the
-    per-address and per-network limits, and can use up the service-wide daily mail budget. The `/go` sign-in
-    page does need Turnstile.
+15. **The shared mail budget can still run out.** Signup, recovery and `/go` sign-in links all need
+    Turnstile, but someone who passes it many times, from many networks, can still use up the service-wide
+    daily mail budget within the per-address and per-network limits. Until it frees up, new sign-ups and
+    recoveries answer `503 mailer_busy`.
 
 ## What the operator can see
 

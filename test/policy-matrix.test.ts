@@ -58,6 +58,11 @@ const MATRIX: Record<string, Row> = {
   "POST /v2/owners": open([202]),
   "POST /v2/owners/verify": open([400, "invalid_code"]),
   "POST /v2/owners/recover": open([202]),
+  // HTML pages; a POST without an email shows the form again.
+  "GET /signup": open(OK),
+  "POST /signup": open([400]),
+  "GET /recover": open(OK),
+  "POST /recover": open([400]),
   // Off unless TELEMETRY_RECEIVER is on (only the hosted service receives); test/telemetry-route.test.ts covers it on.
   "POST /v2/telemetry": open([404, "not_found"]),
   // Public; a domain that can't be opted out is refused before anything is fetched (test/site-optout.test.ts).

@@ -85,7 +85,7 @@ read -s CANARY_EMAIL && export CANARY_EMAIL   # a mailbox you control, used for 
 
 - [ ] **Canary owner:**
       ```bash
-      curl -s -X POST "$API/v2/owners" -H 'Content-Type: application/json' -d "{\"email\":\"$CANARY_EMAIL\"}"
+      open "$API/signup"                        # type the canary email, pass the check, press the button
       read -s CODE                              # the 6-digit code from the email
       curl -s -X POST "$API/v2/owners/verify" -H 'Content-Type: application/json' \
         -d "{\"email\":\"$CANARY_EMAIL\",\"code\":\"$CODE\",\"intended_use\":\"codes\"}" | tee /dev/tty | pbcopy
